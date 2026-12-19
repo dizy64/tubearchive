@@ -24,6 +24,7 @@ from tubearchive.shared.validators import VIDEO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
+SPLIT_PARTS_MARKER: Final = ".tubearchive-parts"
 REMOTE_MOUNT_PREFIXES: Final[tuple[Path, ...]] = (Path("/Volumes"), Path("/mnt"))
 NETWORK_SPEED_WARNING_THRESHOLD_MBPS: Final[float] = 30.0
 SPEED_CHECK_SAMPLE_BYTES: Final[int] = 8 * 1024 * 1024
@@ -184,9 +185,15 @@ def _scan_directory(directory: Path) -> list[Path]:
     """디렉토리 재귀 스캔."""
     video_files = []
 
-    for path in directory.rglob("*"):
-        if path.is_file() and _is_video_file(path):
-            video_files.append(path)
+    for root, dirs, files in directory.walk():
+        # 자동 생성된 분할 폴더도 직접 지정하면 입력으로 사용할 수 있다.
+        if root != directory and (root / SPLIT_PARTS_MARKER).is_file():
+            dirs.clear()
+            continue
+        for name in files:
+            path = root / name
+            if _is_video_file(path) and path.is_file():
+                video_files.append(path)
 
     return video_files
 

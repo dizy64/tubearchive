@@ -269,6 +269,11 @@ class VideoSplitter:
 
         cmd.extend(
             [
+                # 단일 파일 직접 분할도 트랜스코더와 같은 첫 오디오를 선택한다.
+                "-map",
+                "0:V:0",
+                "-map",
+                "0:a:0?",
                 "-reset_timestamps",
                 "1",
                 "-c",

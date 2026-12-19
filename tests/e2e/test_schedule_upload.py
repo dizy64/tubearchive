@@ -356,3 +356,34 @@ def test_single_upload_uses_only_new_segments(
     assert [call.kwargs["title"] for call in send.call_args_list] == [
         f"20261219 공연 (Part {n}/{len(parts)})" for n in range(1, len(parts) + 1)
     ]
+
+
+def test_retry_directory_does_not_rescan_generated_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e2e_db: Path
+) -> None:
+    from tubearchive.app.cli.main import main
+    from tubearchive.domain.media.scanner import scan_videos
+
+    monkeypatch.chdir(tmp_path)
+    source = create_test_video(tmp_path / "source.mp4", duration=1.0)
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "tubearchive",
+            "--upload",
+            "--split-duration",
+            "1h",
+            "--config",
+            str(tmp_path / "empty.toml"),
+        ],
+    )
+    with patch("tubearchive.app.cli.upload.upload_to_youtube", return_value="local-id") as send:
+        main()
+        first = send.call_args.kwargs["file_path"]
+        assert [item.path for item in scan_videos([tmp_path])] == [source.resolve()]
+        assert [item.path for item in scan_videos([first.parent])] == [first.resolve()]
+        main()
+    assert send.call_count == 2
+    assert send.call_args.kwargs["file_path"] != first

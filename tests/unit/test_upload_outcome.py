@@ -256,3 +256,35 @@ def test_upload_rejects_mismatched_output(video: Path, send: MagicMock) -> None:
     with pytest.raises(ValueError, match="병합 이력"):
         upload._upload_after_pipeline(video.with_name("other.mp4"), args, merge_job_id=job_id)
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["--upload", "--upload-only"])
+@pytest.mark.parametrize("split", ["--split-size=", "--split-duration=  "])
+def test_blank_split_arguments_are_rejected(mode: str, split: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        create_parser().parse_args([mode, "input.mp4", split])
+    assert error.value.code == 2
+
+
+def test_watch_rejects_aliased_output_directory(tmp_path: Path) -> None:
+    from tubearchive.app.cli.validators import validate_args
+
+    watch_root = tmp_path / "Videos"
+    watch_root.mkdir()
+    alias = tmp_path / "videos"
+    if not alias.exists():
+        alias.symlink_to(watch_root, target_is_directory=True)
+    (alias / "parts").mkdir()
+    args = create_parser().parse_args(
+        [
+            "--watch",
+            str(watch_root),
+            "--upload",
+            "--split-size",
+            "1G",
+            "--output-dir",
+            str(alias / "parts"),
+        ]
+    )
+    with pytest.raises(ValueError, match="감시"):
+        validate_args(args)

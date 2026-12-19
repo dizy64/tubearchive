@@ -82,7 +82,7 @@ from tubearchive.domain.media.ordering import (
     print_video_list,
     sort_videos,
 )
-from tubearchive.domain.media.scanner import scan_videos
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, scan_videos
 from tubearchive.domain.models.video import FadeConfig, VideoFile
 from tubearchive.domain.services.external_audio import (
     analyze_long_external_audio,
@@ -618,6 +618,7 @@ def run_pipeline(
             part_dir = Path(
                 tempfile.mkdtemp(prefix="parts-", dir=_resolve_output_path(validated_args).parent)
             )
+            (part_dir / SPLIT_PARTS_MARKER).touch(exist_ok=False)
             _run_splitting(
                 source,
                 validated_args,
