@@ -87,3 +87,22 @@ def test_replaced_motion_file_is_neither_used_nor_deleted(tmp_path):
         assert not transform
     (remaining,) = tmp_path.iterdir()
     assert remaining.read_text() == "external"
+
+
+def test_motion_file_creation_failure_skips_only_stabilization(tmp_path, monkeypatch, caplog):
+    def no_space(**kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("tubearchive.domain.media.analyzers.vidstab.NamedTemporaryFile", no_space)
+    executor = Mock(spec=FFmpegExecutor)
+    analyzer = VidstabAnalyzer(executor)
+    with (
+        pytest.raises(OSError, match="encoder failed"),
+        analyzer.transform_filter(
+            Path("a.mov"), tmp_path, StabilizeStrength.LIGHT, StabilizeCrop.CROP
+        ) as transform,
+    ):
+        assert not transform
+        raise OSError("encoder failed")
+    assert "No space left on device" in caplog.text
+    executor.run_analysis.assert_not_called()

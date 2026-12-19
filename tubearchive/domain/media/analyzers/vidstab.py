@@ -3,7 +3,7 @@
 import logging
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -50,9 +50,16 @@ class VidstabAnalyzer:
         self, media_path: Path, temp_dir: Path, strength: StabilizeStrength, crop: StabilizeCrop
     ) -> Iterator[str]:
         """인코더 재시도까지 같은 파일을 사용하고 분석 실패 시에는 보정을 생략한다."""
-        with NamedTemporaryFile(
-            dir=temp_dir, prefix="vidstab_", suffix=".trf", delete=False
-        ) as trf:
+        with ExitStack() as stack:
+            try:
+                trf = stack.enter_context(
+                    NamedTemporaryFile(dir=temp_dir, prefix="vidstab_", suffix=".trf", delete=False)
+                )
+            except OSError as exc:
+                logger.warning("Vidstab analysis failed, skipping stabilization: %s", exc)
+                yield ""
+                return
+
             path = Path(trf.name)
             owned = os.fstat(trf.fileno())
             try:

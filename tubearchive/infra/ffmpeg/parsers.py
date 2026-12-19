@@ -22,9 +22,12 @@ _LOUDNORM_JSON_PATTERN = re.compile(
     re.DOTALL,
 )
 
-# 무음 구간 감지를 위한 정규표현식 패턴
-_SILENCE_START_PATTERN = re.compile(r"silence_start:\s*([^\s|]+)")
-_SILENCE_END_PATTERN = re.compile(r"silence_end:\s*([^\s|]+)")
+# 제목·코멘트에 포함된 문자열은 건너뛰고 필터 이벤트 줄에서만 값을 읽는다.
+_ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+_SILENCE_EVENT = re.compile(
+    r"^\s*(?:\[(?:Parsed_silencedetect_\d+|silencedetect)\s+@ [^\]]+\]\s*)?"
+    r"silence_(start|end):\s*([^\s|]+)"
+)
 
 
 @dataclass(frozen=True)
@@ -103,21 +106,22 @@ def parse_silence_segments(ffmpeg_output: str) -> list[SilenceSegment]:
     segments: list[SilenceSegment] = []
     current_start: float | None = None
 
-    for line in ffmpeg_output.split("\n"):
-        # silence_start 매칭
-        start_match = _SILENCE_START_PATTERN.search(line)
-        if start_match:
-            current_start = _silence_time(start_match.group(1))
+    for line in ffmpeg_output.splitlines():
+        if "silence_" not in line:
             continue
-
-        # silence_end 매칭
-        end_match = _SILENCE_END_PATTERN.search(line)
-        if end_match and current_start is not None:
-            end = _silence_time(end_match.group(1))
+        event = _SILENCE_EVENT.match(_ANSI_COLOR.sub("", line))
+        if not event:
+            continue
+        kind, token = event.groups()
+        if kind == "start":
+            current_start = _silence_time(token)
+        elif current_start is not None:
+            end = _silence_time(token)
             if end < current_start:
                 raise ValueError("silencedetect interval ends before it starts")
-            duration = end - current_start
-            segments.append(SilenceSegment(start=current_start, end=end, duration=duration))
+            segments.append(
+                SilenceSegment(start=current_start, end=end, duration=end - current_start)
+            )
             current_start = None
 
     return segments

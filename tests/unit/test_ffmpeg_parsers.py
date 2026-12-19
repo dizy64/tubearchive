@@ -71,3 +71,18 @@ def test_effects_reexports_same_parsers_and_result_types():
     assert effects.SilenceSegment is parsers.SilenceSegment
     assert effects.parse_loudnorm_stats is parsers.parse_loudnorm_stats
     assert effects.parse_silence_segments is parsers.parse_silence_segments
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "[silencedetect @ 0x0] ", "\x1b[1;32m[Parsed_silencedetect_0 @ 0x01] \x1b[0m"],
+)
+def test_silence_ignores_metadata_and_reads_filter_events(prefix):
+    stderr = (
+        "    title : silence_start: prelude\n"
+        "    comment : silence_start: 42\n"
+        "    description : silence_end: 46\n"
+        f"frame=0 time=00:00:00.00\r{prefix}silence_start: 0\n"
+        f"{prefix}silence_end: 3 | silence_duration: 3\n"
+    )
+    assert effects.parse_silence_segments(stderr) == [effects.SilenceSegment(0, 3, 3)]
