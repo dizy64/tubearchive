@@ -187,7 +187,6 @@ class VideoRepository(BaseRepository[VideoRecord]):
             (device_model, video_id),
         )
 
-    @transactional
     def delete_by_ids(self, video_ids: list[int]) -> int:
         """여러 영상을 ID 목록으로 일괄 삭제한다.
 
@@ -197,14 +196,7 @@ class VideoRepository(BaseRepository[VideoRecord]):
         Returns:
             삭제된 행 수
         """
-        if not video_ids:
-            return 0
-        placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"DELETE FROM videos WHERE id IN ({placeholders})",
-            video_ids,
-        )
-        return cursor.rowcount
+        return self._delete_matching("id", video_ids)
 
 
 class TranscodingJobRepository(BaseRepository[TranscodingJob]):
@@ -420,7 +412,6 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             (JobStatus.MERGED.value, job_id),
         )
 
-    @transactional
     def delete_by_video_ids(self, video_ids: list[int]) -> int:
         """여러 영상의 트랜스코딩 작업을 video_id 목록으로 일괄 삭제한다.
 
@@ -430,14 +421,7 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
         Returns:
             삭제된 행 수
         """
-        if not video_ids:
-            return 0
-        placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"DELETE FROM transcoding_jobs WHERE video_id IN ({placeholders})",
-            video_ids,
-        )
-        return cursor.rowcount
+        return self._delete_matching("video_id", video_ids)
 
     def get_active_with_paths(self, limit: int = 10) -> list[ActiveTranscodingJob]:
         """진행 중(pending/processing) 트랜스코딩 작업과 원본 영상 경로를 함께 조회한다.
@@ -472,23 +456,22 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             for row in cursor
         ]
 
-    @transactional
     def mark_merged_results(self, results: list[tuple[int, Path]]) -> int:
         """같은 작업 ID의 경로가 다른 실행에서 바뀌었으면 해당 완료본을 건드리지 않는다."""
         if not results:
             return 0
-        cursor = self.conn.executemany(
-            "UPDATE transcoding_jobs SET status = ? "
-            "WHERE id = ? AND temp_file_path = ? AND status = ?",
-            (
-                (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value)
-                for job_id, path in results
-            ),
-        )
+        with self.transaction():
+            cursor = self.conn.executemany(
+                "UPDATE transcoding_jobs SET status = ? "
+                "WHERE id = ? AND temp_file_path = ? AND status = ?",
+                (
+                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value)
+                    for job_id, path in results
+                ),
+            )
         return cursor.rowcount
 
     @deprecated("병합한 작업 ID와 경로를 mark_merged_results()에 전달하세요.", category=None)
-    @transactional
     def mark_merged_by_video_ids(self, video_ids: list[int]) -> int:
         """
         이전 호출 호환용. 같은 영상의 모든 완료 기록을 바꾸므로 병합에 사용하지 않는다.
@@ -502,11 +485,12 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
         if not video_ids:
             return 0
         placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"UPDATE transcoding_jobs SET status = ? "
-            f"WHERE video_id IN ({placeholders}) AND status = ?",
-            [JobStatus.MERGED.value, *video_ids, JobStatus.COMPLETED.value],
-        )
+        with self.transaction():
+            cursor = self.conn.execute(
+                f"UPDATE transcoding_jobs SET status = ? "
+                f"WHERE video_id IN ({placeholders}) AND status = ?",
+                [JobStatus.MERGED.value, *video_ids, JobStatus.COMPLETED.value],
+            )
         return cursor.rowcount
 
     def get_stats(self, period: str | None = None) -> dict[str, object]:
@@ -774,14 +758,9 @@ class MergeJobRepository(BaseRepository[MergeJob]):
     def delete(self, job_id: int) -> int:
         return super().delete(job_id)
 
-    @transactional
     def delete_by_output_path(self, output_path: Path) -> int:
         """출력 경로로 병합 작업 삭제. 삭제된 행 수 반환."""
-        cursor = self.conn.execute(
-            "DELETE FROM merge_jobs WHERE output_path = ?",
-            (str(output_path),),
-        )
-        return cursor.rowcount
+        return self._delete_matching("output_path", [str(output_path)])
 
     @staticmethod
     def _row_to_entity(row: sqlite3.Row) -> MergeJob:

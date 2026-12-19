@@ -209,3 +209,71 @@ def test_read_only_session_can_query_but_cannot_change_records(db: sqlite3.Conne
             reader.delete(key)
         assert not conn.in_transaction
     assert projects.get_by_id(key) is not None
+
+
+def test_whole_transaction_rollback_rejects_subsequent_writes(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    merges = MergeJobRepository(db)
+    db.execute("""
+        CREATE TRIGGER cancel_all BEFORE INSERT ON projects WHEN NEW.name = 'bad' BEGIN
+            SELECT RAISE(ROLLBACK, 'aborted');
+        END
+    """)
+    with pytest.raises(sqlite3.OperationalError), projects.transaction():
+        projects.create("first")
+        with pytest.raises(sqlite3.IntegrityError, match="aborted"):
+            projects.create("bad")
+        merges.create(Path("must-not-commit.mp4"), [])
+    with closing(get_connection()) as reader:
+        assert ProjectRepository(reader).count() == 0
+        assert MergeJobRepository(reader).count() == 0
+    projects.create("fresh")
+    assert projects.count() == 1
+
+
+@pytest.mark.parametrize("target", ["videos", "transcoding_jobs", "merge_jobs"])
+def test_partial_reset_rolls_back_even_when_another_merge_was_deleted(
+    db: sqlite3.Connection,
+    video_id: int,
+    tmp_path: Path,
+    target: str,
+) -> None:
+    output = (tmp_path / "duplicate.mp4").resolve()
+    merges = MergeJobRepository(db)
+    jobs = TranscodingJobRepository(db)
+    old = merges.create(output, [])
+    current = merges.create(output, [video_id])
+    job_id = jobs.create(video_id)
+    keep = {"videos": video_id, "transcoding_jobs": job_id, "merge_jobs": current}[target]
+    db.execute(f"""
+        CREATE TRIGGER keep_one BEFORE DELETE ON {target} WHEN OLD.id = {keep} BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    with pytest.raises(RuntimeError, match="삭제하지 못했습니다"):
+        cmd_reset_build(str(output))
+    assert merges.get_by_id(old) is not None
+    assert merges.get_by_id(current) is not None
+    assert jobs.get_by_id(job_id) is not None
+    assert VideoRepository(db).get_by_id(video_id) is not None
+
+
+def test_empty_batches_do_not_need_a_write_lock(db: sqlite3.Connection) -> None:
+    with ProjectRepository(db).transaction(), closing(get_connection()) as other:
+        other.execute("PRAGMA busy_timeout=0")
+        jobs = TranscodingJobRepository(other)
+        assert jobs.mark_merged_results([]) == 0
+        assert jobs.mark_merged_by_video_ids([]) == 0
+        assert jobs.delete_by_video_ids([]) == 0
+        assert VideoRepository(other).delete_by_ids([]) == 0
+
+
+def test_batch_delete_tolerates_missing_and_duplicate_ids(
+    db: sqlite3.Connection,
+    video_id: int,
+) -> None:
+    ids = [video_id, video_id, video_id + 10]
+    jobs = TranscodingJobRepository(db)
+    jobs.create(video_id)
+    assert jobs.delete_by_video_ids(ids) == 1
+    assert VideoRepository(db).delete_by_ids(ids) == 1
