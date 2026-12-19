@@ -410,6 +410,35 @@ def _print_quality_report(
                 print(f"    경고: {err}")
 
 
+def _timelapse_path(video_path: Path, args: ValidatedArgs) -> Path:
+    directory = args.output_dir or video_path.parent
+    return directory / f"{video_path.stem}_timelapse_{args.timelapse_speed}x{video_path.suffix}"
+
+
+def check_preset_outputs(video_path: Path, args: ValidatedArgs) -> None:
+    """프리셋이 자동 요청하는 부가 파일까지 처리 전에 경로 충돌을 확인한다."""
+    from tubearchive.infra.ffmpeg.thumbnail import (
+        DEFAULT_PERCENTAGES,
+        generate_thumbnail_paths,
+        parse_timestamp,
+    )
+
+    paths = [video_path]
+    if args.timelapse_speed:
+        paths.append(_timelapse_path(video_path, args))
+    if args.thumbnail:
+        # 잘못된 시각이 모두 무시되면 기본 개수로 바뀌므로 경로 검사 전에 거부한다.
+        for ts in args.thumbnail_timestamps or ():
+            parse_timestamp(ts)
+        count = len(args.thumbnail_timestamps or DEFAULT_PERCENTAGES)
+        paths.extend(generate_thumbnail_paths(video_path, count, args.output_dir))
+    for path in paths:
+        if path.exists() or path.is_symlink():
+            raise ValueError(
+                f"프리셋 출력 경로에 파일이나 링크가 있습니다. 다른 경로를 지정하세요. {path}"
+            )
+
+
 def _generate_timelapse(
     video_path: Path,
     validated_args: ValidatedArgs,
@@ -430,11 +459,7 @@ def _generate_timelapse(
     if validated_args.timelapse_speed is None:
         return None
 
-    # 출력 경로 생성
-    stem = video_path.stem
-    suffix = video_path.suffix
-    output_dir = validated_args.output_dir or video_path.parent
-    output_path = output_dir / f"{stem}_timelapse_{validated_args.timelapse_speed}x{suffix}"
+    output_path = _timelapse_path(video_path, validated_args)
 
     try:
         logger.info(f"Generating {validated_args.timelapse_speed}x timelapse: {output_path.name}")

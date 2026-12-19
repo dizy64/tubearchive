@@ -58,7 +58,9 @@ def _read(table: dict[str, object], name: str) -> dict[str, object]:
     resolution = values.get("timelapse_resolution")
     if isinstance(resolution, str):
         try:
-            TimelapseGenerator.parse_resolution(resolution)
+            width, height = TimelapseGenerator.parse_resolution(resolution)
+            if width % 2 or height % 2:
+                raise ValueError("yuv420p requires even dimensions")
         except ValueError:
             raise ValueError(f"presets.{name}.timelapse_resolution 해상도를 확인하세요.") from None
     return values
@@ -78,6 +80,7 @@ def _apply(args: argparse.Namespace, provided: frozenset[str], values: dict[str,
             args.group, args.no_group = value, not value
         elif key == "bgm_path":
             args.bgm = value
+            args.preset_bgm = True
         else:
             setattr(args, key, value)
         if value is False:

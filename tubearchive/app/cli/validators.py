@@ -147,6 +147,7 @@ class ValidatedArgs:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
+    has_preset: bool = False
     watch: bool = False
     watch_paths: list[Path] = field(default_factory=list)
     watch_poll_interval: float = 1.0
@@ -299,6 +300,9 @@ def validate_args(
     watch_arg = getattr(args, "watch", None)
     watch_paths_raw = watch_arg if watch_arg is not None else list(get_default_watch_paths())
     watch_mode = bool(watch_paths_raw)
+    has_preset = bool(getattr(args, "preset", None))
+    if watch_mode and has_preset and args.dry_run:
+        raise ValueError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []
     for watch_path in watch_paths_raw:
         watch_target = Path(watch_path).expanduser()
@@ -520,6 +524,8 @@ def validate_args(
     if bgm_path_arg:
         bgm_path = expand_path(bgm_path_arg, "--bgm")
         if not bgm_path.is_file():
+            if getattr(args, "preset_bgm", False):
+                raise FileNotFoundError("프리셋의 bgm_path 파일이 없습니다.")
             raise FileNotFoundError(f"BGM file not found: {bgm_path_arg}")
     else:
         # 환경변수/설정파일에서 기본값
@@ -564,15 +570,20 @@ def validate_args(
     # 영상 분할 옵션
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
-    if watch_mode and (split_duration or split_size):
-        part_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
+    if watch_mode and (split_duration or split_size or has_preset):
+        main_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
+        watch_outputs = {main_dir}
+        if has_preset and getattr(args, "timelapse", None) and output_dir:
+            watch_outputs.add(output_dir.resolve())
         # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
         if any(
             parent.samefile(root)
+            for directory in watch_outputs
             for root in watch_paths
-            for parent in (part_dir, *part_dir.parents)
+            for parent in (directory, *directory.parents)
         ):
-            raise ValueError("분할 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
+            kind = "프리셋" if has_preset else "분할"
+            raise ValueError(f"{kind} 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
 
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)
@@ -784,6 +795,7 @@ def validate_args(
         device_luts=device_luts if device_luts else None,
         template_intro=template_intro,
         template_outro=template_outro,
+        has_preset=has_preset,
         watch=watch_mode,
         watch_paths=watch_paths,
         watch_poll_interval=watch_poll_interval,

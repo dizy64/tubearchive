@@ -318,6 +318,9 @@ def build_thumbnail_command(
         str(input_path),
         "-vframes",
         "1",
+        # image2가 경로의 %02d 등을 시퀀스 번호로 바꾸지 않도록 단일 파일을 지정한다.
+        "-update",
+        "1",
         "-q:v",
         str(quality),
         str(output_path),

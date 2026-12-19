@@ -143,6 +143,9 @@ def test_unknown_name_lists_available(
         'bgm_path = "private-value\\u0000"',
         'timelapse = "0x"',
         'timelapse_resolution = "0x1"',
+        'timelapse_resolution = "255x144"',
+        'timelapse_resolution = "256x143"',
+        'timelapse_resolution = "321x181"',
         "thumbnail_quality = 32",
         "parallel = 0",
         "parallel = false",
@@ -246,11 +249,14 @@ def test_queries_reject_combined_short_options(settings: Path, option: str) -> N
     assert error.value.code == 2
 
 
-def test_missing_preset_bgm_fails_without_error_hook(settings: Path) -> None:
+def test_missing_preset_bgm_fails_without_error_hook(
+    settings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (settings.parent / "music.mp3").unlink()
     with pytest.raises(SystemExit) as error:
         _invoke(settings, "--preset", "vlog", "--dry-run", str(settings.parent))
     assert error.value.code == 2
+    assert "music.mp3" not in capsys.readouterr().err
 
 
 def test_show_unicode_preset_round_trips(
@@ -321,3 +327,49 @@ def test_timelapse_speed_matches_cli_for_zero_padded_value(settings: Path) -> No
     settings.write_text('[presets.quick]\ntimelapse = "005X"\n')
     direct = _dry_run(settings, "--timelapse", "005X")
     assert _dry_run(settings, "--preset", "quick").timelapse_speed == direct.timelapse_speed == 5
+
+
+@pytest.mark.parametrize("source", ["cli", "env", "toml"])
+def test_preset_dry_run_cannot_start_watcher(settings: Path, source: str) -> None:
+    folder = str(settings.parent)
+    extra = ["--watch", folder] if source == "cli" else []
+    env = {config.ENV_WATCH_PATHS: folder} if source == "env" else {}
+    if source == "toml":
+        with settings.open("a") as file:
+            file.write(f"\n[watch]\npaths = ['{folder}']\n")
+    with patch("tubearchive.app.cli.main._run_watch_mode", side_effect=AssertionError):
+        with pytest.raises(SystemExit) as error:
+            _invoke(settings, "--preset", "travel", "--dry-run", "--upload", *extra, **env)
+        assert error.value.code == 2
+
+
+@pytest.mark.parametrize("option", ["--output-dir", "-o"])
+def test_preset_cannot_watch_its_own_outputs(settings: Path, option: str) -> None:
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    output = (inbox if option == "-o" else settings.parent) / "final.mp4"
+    extra = ["--output-dir", str(inbox)] if option == "--output-dir" else []
+    with patch("tubearchive.app.cli.main._run_watch_mode", side_effect=AssertionError):
+        with pytest.raises(SystemExit) as error:
+            _invoke(settings, "--preset", "drone", "--watch", str(inbox), "-o", str(output), *extra)
+        assert error.value.code == 2
+
+
+@pytest.mark.parametrize("collision", ["final.mp4", "final_timelapse_5x.mp4", "final_thumb_01.jpg"])
+def test_preset_rejects_existing_outputs_before_render(settings: Path, collision: str) -> None:
+    from tubearchive.app.cli.pipeline import run_pipeline
+
+    out = settings.parent / "final.mp4"
+    source = settings.parent / "original.mp4"
+    source.write_bytes(b"original")
+    existing = settings.parent / collision
+    existing.symlink_to(source)
+    args = _dry_run(settings, "--preset", "travel,drone", "-o", str(out))
+    args.dry_run = False
+    args.targets = [source]
+    with (
+        patch("tubearchive.app.cli.pipeline._prepare_video_assembly", side_effect=AssertionError),
+        pytest.raises(ValueError, match="출력"),
+    ):
+        run_pipeline(args)
+    assert existing.is_symlink() and source.read_bytes() == b"original"

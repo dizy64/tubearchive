@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -182,3 +183,46 @@ def test_cli_presets_control_rendered_timelapse(
     video = next(s for s in probe_video(fast)["streams"] if s["codec_type"] == "video")
     assert (video["width"], video["height"]) == (256, 144)
     assert get_audio_stream_count(fast) == 0
+
+
+def test_cli_presets_render_single_upload(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, tmp_path: Path
+) -> None:
+    """단일 파일도 처리한 결과와 실제 생성된 썸네일만 전송 단계에 전달한다."""
+    from tubearchive.app.cli.main import main
+
+    source = create_test_video(e2e_video_dir / "original.mp4", duration=3, width=320, height=180)
+    original = source.read_bytes()
+    settings = tmp_path / "config.toml"
+    settings.write_text('[presets.clip]\nthumbnail = true\ntimelapse = "2x"\n')
+    output = e2e_output_dir / "clip%02d.mp4"
+    protected = e2e_output_dir / "clip01_thumb_01.jpg"
+    protected.write_bytes(b"existing")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TUBEARCHIVE_")}
+    env.update(HOME=str(tmp_path), TUBEARCHIVE_DB_PATH=str(e2e_db))
+    argv = [
+        "tubearchive",
+        "--config",
+        str(settings),
+        "--preset",
+        "clip",
+        "--upload",
+        "-o",
+        str(output),
+        str(source),
+    ]
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("sys.argv", argv),
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.main._upload_after_pipeline") as upload,
+    ):
+        main()
+    upload.assert_called_once()
+    assert upload.call_args.args[0] == output
+    assert output.is_file() and source.read_bytes() == original
+    assert (e2e_output_dir / "clip%02d_timelapse_2x.mp4").is_file()
+    thumbnails = upload.call_args.kwargs["generated_thumbnail_paths"]
+    assert len(thumbnails) == 3
+    assert all(path.is_file() and "clip%02d" in path.name for path in thumbnails)
+    assert protected.read_bytes() == b"existing"

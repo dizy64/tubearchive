@@ -48,6 +48,7 @@ from tubearchive.app.cli.pipeline.postprocess import (
     _generate_thumbnails,
     _generate_timelapse,
     _print_quality_report,
+    check_preset_outputs,
 )
 from tubearchive.app.cli.pipeline.single_file import (
     handle_single_file_upload,
@@ -618,10 +619,14 @@ def run_pipeline(
         _detect_silence_only(video_files, validated_args)
         return Path()  # 빈 경로 반환
 
-    # 단일 파일 + --upload 시 빠른 경로
+    if validated_args.has_preset:
+        check_preset_outputs(_resolve_output_path(validated_args), validated_args)
+
+    # 프리셋을 선택한 경우에는 단일 파일도 효과를 적용한 결과물만 전달한다.
     if (
         len(video_files) == 1
         and validated_args.upload
+        and not validated_args.has_preset
         and validated_args.external_audio_path is None
         and validated_args.external_audio_dir is None
         and validated_args.template_intro is None
