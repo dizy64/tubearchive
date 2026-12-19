@@ -865,7 +865,7 @@ class SplitJobRepository:
             return
         try:
             ids = json.loads(row["youtube_ids"]) if row["youtube_ids"] else []
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             ids = []
         ids.append(youtube_id)
         self.conn.execute(
@@ -883,12 +883,12 @@ class SplitJobRepository:
         """Row를 SplitJob으로 변환."""
         try:
             output_files = [Path(p) for p in json.loads(row["output_files"])]
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             logger.warning(f"Failed to parse output_files for split_job {row['id']}")
             output_files = []
         try:
             youtube_ids = json.loads(row["youtube_ids"]) if row["youtube_ids"] else []
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             youtube_ids = []
         return SplitJob(
             id=row["id"],

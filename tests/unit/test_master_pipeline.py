@@ -514,10 +514,8 @@ def test_failure_keeps_originals_and_does_not_publish_candidate(case, monkeypatc
     monkeypatch.setattr("tubearchive.app.cli.pipeline.audio_master.run_command", execute)
     if failure == "hash":
         old = hashes.side_effect
-        hashes.side_effect = (
-            lambda path, duration, **kwargs: "bad"
-            if path.name == "candidate.mp4"
-            else old(path, duration, **kwargs)
+        hashes.side_effect = lambda path, duration, **kwargs: (
+            "bad" if path.name == "candidate.mp4" else old(path, duration, **kwargs)
         )
     with pytest.raises(ValueError):
         run_audio_master_pipeline(args)

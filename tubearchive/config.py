@@ -1735,14 +1735,14 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
     yt = doc["youtube"]
 
     if config.youtube.upload_privacy is not None:
-        yt["upload_privacy"] = config.youtube.upload_privacy  # type: ignore[index]
-    elif "upload_privacy" in yt:  # type: ignore[operator]
-        del yt["upload_privacy"]  # type: ignore[union-attr]
+        yt["upload_privacy"] = config.youtube.upload_privacy
+    elif "upload_privacy" in yt:
+        del yt["upload_privacy"]
 
     arr = tomlkit.array()
     for pid in config.youtube.playlist:
         arr.append(pid)
-    yt["playlist"] = arr  # type: ignore[index]
+    yt["playlist"] = arr
 
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".config_", suffix=".toml")
     try:

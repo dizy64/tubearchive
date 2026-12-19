@@ -118,7 +118,7 @@ class TestSetupFileObserver:
                 observer, _handler = _setup_file_observer([tmp_path], lambda p: None)
                 assert observer is mock_observer
                 mock_observer.start.assert_called_once()
-            except (ImportError, AttributeError):
+            except ImportError, AttributeError:
                 pytest.skip("watchdog not available")
 
 

@@ -193,7 +193,7 @@ def refresh_credentials(credentials: Credentials) -> Credentials:
     """
     if credentials.expired and credentials.refresh_token:
         logger.info("Refreshing expired credentials...")
-        credentials.refresh(Request())
+        credentials.refresh(Request())  # type: ignore[no-untyped-call]
     return credentials
 
 

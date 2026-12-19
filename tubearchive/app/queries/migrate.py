@@ -201,7 +201,7 @@ def _remap_paths(
                             [p.replace(src, dst) if isinstance(p, str) else p for p in paths],
                             ensure_ascii=False,
                         )
-                    except (json.JSONDecodeError, TypeError):
+                    except json.JSONDecodeError, TypeError:
                         pass
                 elif isinstance(val, str):
                     new_row[col] = val.replace(src, dst)

@@ -190,7 +190,7 @@ def _validate_environment(args: argparse.Namespace) -> None:
         directory = os.environ[config.ENV_OUTPUT_DIR]
         try:
             valid = bool(directory.strip()) and Path(directory).expanduser().is_dir()
-        except (OSError, RuntimeError):
+        except OSError, RuntimeError:
             valid = False
         if not valid:
             raise ValueError(f"--audio-master: invalid directory in {config.ENV_OUTPUT_DIR}")

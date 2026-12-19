@@ -306,7 +306,7 @@ def _extract_mono_pcm_segment(
             start_seconds=start_seconds,
             duration_seconds=duration_seconds,
         )
-    except (AudioSyncError, FileNotFoundError):
+    except AudioSyncError, FileNotFoundError:
         return []
 
 
@@ -339,7 +339,7 @@ def _raw_pcm_correlation_offset(
         return 0, 0.0
 
     ref_n = ref[:n]
-    ref_power = sum(map(operator.mul, ref_n, ref_n))
+    ref_power = sum(map(operator.mul, ref_n, ref_n, strict=False))
     if ref_power == 0.0:
         return 0, 0.0
 
@@ -349,14 +349,14 @@ def _raw_pcm_correlation_offset(
         end = offset + n
         if end > len(cand):
             continue
-        corr = sum(map(operator.mul, ref_n, cand[offset:end]))
+        corr = sum(map(operator.mul, ref_n, cand[offset:end], strict=False))
         if corr > best_corr:
             best_corr = corr
             best_lag = lag
 
     offset = center + best_lag
     cand_slice = cand[offset : offset + n]
-    cand_power = sum(map(operator.mul, cand_slice, cand_slice))
+    cand_power = sum(map(operator.mul, cand_slice, cand_slice, strict=False))
     denom = (ref_power * cand_power) ** 0.5
     confidence = best_corr / denom if denom > 0.0 else 0.0
 
@@ -636,7 +636,7 @@ def estimate_external_audio_segment(
     best_corr = -1.0
     for index in range(start_frame, end_frame):
         window = external_env[index : index + ref_len]
-        corr = sum(map(operator.mul, reference_env, window)) / ref_len
+        corr = sum(map(operator.mul, reference_env, window, strict=False)) / ref_len
         if corr > best_corr:
             best_corr = corr
             best_index = index
