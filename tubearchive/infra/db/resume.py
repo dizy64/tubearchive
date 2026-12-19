@@ -1,8 +1,7 @@
 """트랜스코딩 Resume 상태 관리.
 
 중단된 트랜스코딩 작업을 이어서 처리할 수 있도록
-진행률·임시 파일 경로를 DB에 저장하고, 재시작 시
-이전 진행 위치를 계산하여 반환한다.
+완료된 변환본과 중단된 작업 기록을 구분한다.
 """
 
 import logging
@@ -20,17 +19,18 @@ class ResumeManager:
 
     ``Transcoder`` 내부에서 사용되며, DB의 ``transcoding_jobs`` 테이블을
     통해 작업 진행률을 추적한다. 중단 후 재실행 시 ``PROCESSING`` 상태의
-    작업을 감지하여 이전 위치부터 이어서 처리한다.
+    작업은 같은 ID로 해당 클립 전체를 다시 인코딩한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, enabled: bool = True) -> None:
         """초기화."""
+        self.enabled = enabled
         self.conn = conn
         self.job_repo = TranscodingJobRepository(conn)
 
     def find_existing_result(self, video_id: int, path: Path) -> Path | None:
         """이미 처리 완료된 결과 파일을 찾는다. 없으면 None."""
-        if not self.is_video_processed(video_id):
+        if not self.enabled or not self.is_video_processed(video_id):
             return None
 
         jobs = self.job_repo.get_by_video_id(video_id)
@@ -56,21 +56,12 @@ class ResumeManager:
 
         return None
 
-    def prepare_transcode(
-        self, video_id: int, output_path: Path, duration: float
-    ) -> tuple[int, float | None]:
-        """기존 작업 상태에서 재개 지점을 읽고 이번 출력 경로와 시작 상태를 기록한다."""
+    def prepare_transcode(self, video_id: int, output_path: Path) -> int:
+        """완료되지 않은 클립은 첫 프레임부터 다시 인코딩한다."""
         job_id = self.get_or_create_job(video_id)
-        job = self.job_repo.get_by_id(job_id)
-        if job is None:
-            raise RuntimeError(f"Failed to create job for video {video_id}")
-
-        seek_start = None
-        if job.status == JobStatus.PROCESSING and job.progress_percent > 0:
-            seek_start = self.calculate_resume_position(job, duration)
-            logger.info("Resuming from %.2fs (%d%%)", seek_start, job.progress_percent)
+        # FFmpeg는 매번 새 파일을 쓴다. 진행률로 seek하면 앞부분이 영구히 누락된다.
         self.job_repo.mark_processing(job_id, output_path)
-        return job_id, seek_start
+        return job_id
 
     def save_progress(self, job_id: int, progress: int) -> None:
         """
@@ -107,14 +98,14 @@ class ResumeManager:
 
     def calculate_resume_position(self, job: TranscodingJob, total_duration: float) -> float:
         """
-        Resume 시작 위치 계산.
+        진행률에 해당하는 시각을 계산한다. 새 파일의 시작 위치로 사용하지 않는다.
 
         Args:
             job: 작업 객체
             total_duration: 영상 전체 길이 (초)
 
         Returns:
-            시작 위치 (초)
+            진행률에 해당하는 시각 (초)
         """
         return (job.progress_percent / 100.0) * total_duration
 
@@ -166,6 +157,9 @@ class ResumeManager:
         Returns:
             작업 ID
         """
+        if not self.enabled:
+            return self.job_repo.create(video_id)
+
         cursor = self.conn.execute(
             """
             SELECT id FROM transcoding_jobs

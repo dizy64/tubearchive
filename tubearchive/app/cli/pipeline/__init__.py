@@ -535,7 +535,13 @@ def _run_transcoding(
     if can_skip:
         logger.info(f"트랜스코딩 스킵 (stream-copy 모드): {skip_reason}")
         # 스킵이 가능한 경우 템플릿이 없음이 보장되므로 video_files == main_video_files.
-        return _run_skip_transcoding(main_video_files, temp_dir, metadata_cache, context=context)
+        return _run_skip_transcoding(
+            main_video_files,
+            temp_dir,
+            metadata_cache,
+            context=context,
+            no_resume=transcode_opts.no_resume,
+        )
     if parallel > 1:
         logger.debug(f"Skip not eligible: {skip_reason}")
         logger.info(f"Starting parallel transcoding (workers: {parallel})...")

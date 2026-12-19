@@ -283,7 +283,7 @@ class TestResumeManager:
         assert source.exists()
 
     @pytest.mark.parametrize("percent", [0, 25, 100])
-    def test_prepare_transcode_preserves_job_and_resume_progress(
+    def test_prepare_transcode_restarts_incomplete_clip_with_same_job(
         self,
         resume_mgr: ResumeManager,
         job_repo: TranscodingJobRepository,
@@ -296,11 +296,44 @@ class TestResumeManager:
             job_repo.update_status(existing, JobStatus.PROCESSING)
             resume_mgr.save_progress(existing, percent)
         output = tmp_path / "result.mp4"
-        job_id, seek_start = resume_mgr.prepare_transcode(sample_video_id, output, 80.0)
+        job_id = resume_mgr.prepare_transcode(sample_video_id, output)
         assert job_id == existing
-        assert seek_start == (percent * 0.8 if percent else None)
         job = job_repo.get_by_id(job_id)
         assert job is not None and job.status == JobStatus.PROCESSING
         assert job.temp_file_path == output
-        assert job.progress_percent == percent
+        assert job.progress_percent == 0
         assert job.started_at is not None
+
+    def test_no_resume_preserves_both_completed_and_interrupted_records(
+        self,
+        db_conn: sqlite3.Connection,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+    ) -> None:
+        complete = job_repo.create(sample_video_id)
+        output = tmp_path / "completed.mp4"
+        output.write_bytes(b"ready")
+        job_repo.mark_completed(complete, output)
+        pending = job_repo.create(sample_video_id)
+        job_repo.update_status(pending, JobStatus.PROCESSING)
+        job_repo.update_progress(pending, 70)
+        manager = ResumeManager(db_conn, enabled=False)
+        assert manager.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+        new = manager.prepare_transcode(sample_video_id, tmp_path / "new.mp4")
+        assert new not in {pending, complete}
+        assert job_repo.get_by_id(pending).progress_percent == 70
+        assert job_repo.get_by_id(complete).status == JobStatus.COMPLETED
+        assert output.read_bytes() == b"ready"
+
+    def test_processing_does_not_restart_a_concurrently_completed_job(
+        self, job_repo: TranscodingJobRepository, sample_video_id: int, tmp_path: Path
+    ) -> None:
+        job_id = job_repo.create(sample_video_id)
+        completed = tmp_path / "done.mp4"
+        job_repo.mark_completed(job_id, completed)
+        with pytest.raises(RuntimeError, match="start"):
+            job_repo.mark_processing(job_id, tmp_path / "replacement.mp4")
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == completed

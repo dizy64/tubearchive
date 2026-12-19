@@ -531,3 +531,27 @@ class TestCleanupTempPreservesSourceClips:
         assert source_file.exists(), "원본 클립이 삭제되었음 — _cleanup_temp 가드 누락"
         assert source_file.read_bytes() == b"original-data"
         assert not temp_dir.exists()
+
+
+@pytest.mark.parametrize("mode", ["skip", "sequential", "parallel"])
+def test_no_resume_reaches_every_transcoder(tmp_path: Path, mode: str) -> None:
+    from tubearchive.app.cli.pipeline import transcode
+
+    args = _make_validated_args(tmp_path)
+    args.no_resume = True
+    args.external_audio_scope = "single"
+    args.watermark = False
+    args.external_audio_path = None
+    opts = transcode._build_transcode_options(args, {}, None)
+    video = _make_video_file(tmp_path)
+    metadata = {video.path: _profile_sdr_metadata()}
+    with patch.object(transcode, "Transcoder") as factory:
+        instance = factory.return_value.__enter__.return_value
+        instance.transcode_video.return_value = (tmp_path / "out.mp4", 1, [])
+        if mode == "skip":
+            transcode._run_skip_transcoding([video], tmp_path, metadata, no_resume=opts.no_resume)
+        elif mode == "parallel":
+            transcode._transcode_parallel([video], tmp_path, 1, opts, metadata_cache=metadata)
+        else:
+            transcode._transcode_sequential([video], tmp_path, opts, metadata_cache=metadata)
+    factory.assert_called_once_with(temp_dir=tmp_path, no_resume=True)

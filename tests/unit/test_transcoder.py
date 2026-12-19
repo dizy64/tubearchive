@@ -817,13 +817,13 @@ class TestTranscoderFallback:
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
 
-    def test_resume_calculates_seek(
+    def test_resume_rebuilds_full_clip_without_seeking(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        """PROCESSING + progress>0 → seek_start 계산."""
+        """신규 파일에는 이어 붙일 앞부분이 없으므로 진행률로 입력을 건너뛰지 않는다."""
         from tubearchive.domain.models.job import JobStatus
 
         mock_job = MagicMock()
@@ -831,15 +831,13 @@ class TestTranscoderFallback:
         mock_job.progress_percent = 50
         mock_transcoder.job_repo.get_by_id.return_value = mock_job
 
-        with patch.object(
-            mock_transcoder.resume_mgr,
-            "calculate_resume_position",
-            wraps=mock_transcoder.resume_mgr.calculate_resume_position,
-        ) as calculate:
-            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
-        calculate.assert_called_once_with(mock_job, 60.0)
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
         build = mock_transcoder.executor.build_transcode_command
-        assert build.call_args.kwargs["seek_start"] == 30.0
+        build.assert_called_once()
+        assert build.call_args.kwargs.get("seek_start") is None
+        mock_transcoder.job_repo.mark_processing.assert_called_once_with(
+            1, mock_transcoder.temp_dir / "transcoded_1.mp4"
+        )
 
     @pytest.mark.parametrize(
         "drawtext_error",

@@ -269,13 +269,23 @@ class TranscodingJobRepository:
     def mark_processing(self, job_id: int, output_path: Path) -> None:
         """재개 시 이전 경로를 참조하지 않도록 작업 시작과 임시 경로를 함께 저장한다."""
         with self.conn:
-            self.conn.execute(
+            cursor = self.conn.execute(
                 """
                 UPDATE transcoding_jobs
-                SET status = ?, started_at = ?, temp_file_path = ? WHERE id = ?
+                SET status = ?, started_at = ?, temp_file_path = ?, progress_percent = 0
+                WHERE id = ? AND status IN (?, ?)
                 """,
-                (JobStatus.PROCESSING.value, datetime.now().isoformat(), str(output_path), job_id),
+                (
+                    JobStatus.PROCESSING.value,
+                    datetime.now().isoformat(),
+                    str(output_path),
+                    job_id,
+                    JobStatus.PENDING.value,
+                    JobStatus.PROCESSING.value,
+                ),
             )
+            if cursor.rowcount != 1:
+                raise RuntimeError(f"Cannot start missing or finished transcoding job {job_id}")
 
     def update_status(self, job_id: int, status: JobStatus) -> None:
         """상태 업데이트."""

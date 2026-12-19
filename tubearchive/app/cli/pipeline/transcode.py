@@ -104,6 +104,7 @@ class TranscodeOptions:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
+    no_resume: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,7 @@ def _build_transcode_options(
     클립별 ``external_audio_segments`` 로 대체되므로 ``None`` 으로 전달한다.
     """
     return TranscodeOptions(
+        no_resume=validated_args.no_resume,
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
         external_audio_path=(
@@ -272,7 +274,7 @@ def _transcode_single(
     external_audio_duration = external_segment.duration_seconds if external_segment else None
     sync_audio_clap = opts.sync_audio_clap and external_segment is None
 
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         metadata = (
             cached_metadata if cached_metadata is not None else detect_metadata(video_file.path)
         )
@@ -441,7 +443,7 @@ def _transcode_sequential(
     progress = MultiProgressBar(total_files=len(video_files))
     cache = metadata_cache or {}
 
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
             progress.start_file(video_file.path.name)
 
@@ -747,6 +749,8 @@ def _run_skip_transcoding(
     temp_dir: Path,
     metadata_cache: dict[Path, VideoMetadata],
     context: PipelineContext | None = None,
+    *,
+    no_resume: bool = False,
 ) -> list[TranscodeResult]:
     """트랜스코딩을 건너뛰고 원본 파일을 그대로 사용하는 결과를 생성한다.
 
@@ -759,6 +763,7 @@ def _run_skip_transcoding(
         metadata_cache: ``_can_skip_transcoding`` 이 채워둔 메타데이터 캐시.
             여기 누락된 경로는 fallback으로 ``detect_metadata``를 재호출한다.
         context: 파이프라인 진행률 컨텍스트.
+        no_resume: 이전 작업 ID를 재사용하지 않고 새 기록을 만든다.
 
     Returns:
         각 파일의 원본 경로를 ``output_path``로 갖는 :class:`TranscodeResult` 리스트.
@@ -767,7 +772,7 @@ def _run_skip_transcoding(
 
     results: list[TranscodeResult] = []
     total = len(video_files)
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
             _emit_progress(
                 context,

@@ -143,6 +143,8 @@ class Transcoder:
         self,
         db_path: Path | None = None,
         temp_dir: Path | None = None,
+        *,
+        no_resume: bool = False,
     ) -> None:
         """
         초기화.
@@ -150,6 +152,7 @@ class Transcoder:
         Args:
             db_path: 데이터베이스 경로 (None이면 기본값)
             temp_dir: 임시 파일 디렉토리 (필수, None이면 에러)
+            no_resume: 기존 완료본과 중단된 작업 ID를 재사용하지 않는다.
 
         Raises:
             ValueError: temp_dir이 None인 경우
@@ -159,7 +162,7 @@ class Transcoder:
 
         self.conn = init_database(db_path)
         self.video_repo = VideoRepository(self.conn)
-        self.resume_mgr = ResumeManager(self.conn)
+        self.resume_mgr = ResumeManager(self.conn, enabled=not no_resume)
         self.job_repo = self.resume_mgr.job_repo
         self.executor = FFmpegExecutor()
         self.temp_dir = temp_dir
@@ -186,7 +189,6 @@ class Transcoder:
         profile: EncodingProfile,
         video_filter: str,
         audio_filter: str,
-        seek_start: float | None,
         external_audio_path: Path | None,
         external_audio_offset: float,
         external_audio_mode: str,
@@ -208,7 +210,6 @@ class Transcoder:
             profile: 인코딩 프로파일 (코덱, 비트레이트, 색 공간).
             video_filter: FFmpeg 비디오 필터 문자열.
             audio_filter: FFmpeg 오디오 필터 문자열.
-            seek_start: Resume 시작 위치 (초). None이면 처음부터.
 
         Returns:
             FFmpeg 명령어 인자 리스트.
@@ -221,7 +222,6 @@ class Transcoder:
                 profile=profile,
                 filter_complex=video_filter,
                 audio_filter=audio_filter,
-                seek_start=seek_start,
                 has_audio=metadata.has_audio,
                 external_audio_path=external_audio_path,
                 external_audio_offset=external_audio_offset,
@@ -237,7 +237,6 @@ class Transcoder:
             profile=profile,
             video_filter=video_filter,
             audio_filter=audio_filter,
-            seek_start=seek_start,
             has_audio=metadata.has_audio,
             external_audio_path=external_audio_path,
             external_audio_offset=external_audio_offset,
@@ -389,9 +388,7 @@ class Transcoder:
             return existing, video_id, None
 
         output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
-        job_id, seek_start = self.resume_mgr.prepare_transcode(
-            video_id, output_path, metadata.duration_seconds
-        )
+        job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
 
         resolved_external_audio_path = external_audio_path
         resolved_external_audio_offset = external_audio_offset
@@ -599,7 +596,6 @@ class Transcoder:
                         output_path,
                         profile,
                         *filters,
-                        seek_start,
                         resolved_external_audio_path,
                         resolved_external_audio_offset,
                         external_audio_mode,
