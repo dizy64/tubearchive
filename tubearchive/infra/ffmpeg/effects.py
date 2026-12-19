@@ -144,6 +144,13 @@ VIDEO_DENOISE_HQDN3D_LEVELS: dict[str, str] = {
 }
 
 
+def _escape_filter_value(value: str, *, escape_comma: bool) -> str:
+    """FFmpeg 필터 파서에 넘기는 값의 기존 문자별 이스케이프 규칙을 유지한다."""
+    for ch in ("\\", "'", ":", ";"):
+        value = value.replace(ch, f"\\{ch}")
+    return value.replace(",", "\\,") if escape_comma else value
+
+
 def create_lut_filter(lut_path: str) -> str:
     """
     LUT(Look-Up Table) 적용 필터 생성.
@@ -169,13 +176,7 @@ def create_lut_filter(lut_path: str) -> str:
         supported = ", ".join(sorted(LUT_SUPPORTED_EXTENSIONS))
         raise ValueError(f"Unsupported LUT format: {ext} (supported: {supported})")
 
-    # FFmpeg 필터 파서의 특수문자를 백슬래시로 이스케이프한다.
-    # subprocess list 호출 시 shell 이스케이핑은 불필요하며,
-    # FFmpeg 내부 파서가 \, ', :, ; 를 특수문자로 취급한다.
-    escaped = str(path)
-    for ch in ("\\", "'", ":", ";"):
-        escaped = escaped.replace(ch, f"\\{ch}")
-    return f"lut3d=file={escaped}"
+    return f"lut3d=file={_escape_filter_value(str(path), escape_comma=False)}"
 
 
 def create_video_denoise_filter(level: str = "medium") -> str:
@@ -265,25 +266,10 @@ def create_portrait_layout_filter(
     Returns:
         FFmpeg filter_complex 문자열
     """
-    # 전경 스케일: 타겟 높이에 맞춤 (비율 유지)
-    fg_height = target_height
-    fg_width = int(source_width * (fg_height / source_height))
-
-    # 필터 체인 구성
-    # 1. 스트림을 배경(bg)과 전경(fg)으로 분할
-    # 2. 배경: 타겟 크기로 스케일 + crop + 블러
-    # 3. 전경: 높이에 맞춰 스케일
-    # 4. 배경 위에 전경을 중앙에 오버레이
-    filter_parts = [
-        "[0:v]split=2[bg][fg]",
-        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
-        f"crop={target_width}:{target_height},"
-        f"boxblur={blur_radius}:1[bg_blur]",
-        f"[fg]scale={fg_width}:{fg_height}[fg_scaled]",
-        "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2[v_out]",
-    ]
-
-    return ";".join(filter_parts)
+    layout = _portrait_layout(
+        source_width, source_height, target_width, target_height, blur_radius, limited_range=False
+    )
+    return f"[0:v]{layout}[v_out]"
 
 
 def _calculate_fade_params(
@@ -597,27 +583,10 @@ def create_watermark_filter(
 
     normalized_color = color.split("@", 1)[0].strip() or "white"
 
-    def _escape_param(value: str) -> str:
-        return (
-            value.replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace(":", "\\:")
-            .replace(",", "\\,")
-            .replace(";", "\\;")
-        )
-
-    escaped_text = (
-        text.replace("\\", "\\\\")
-        .replace("'", "\\'")
-        .replace(":", "\\:")
-        .replace(",", "\\,")
-        .replace(";", "\\;")
-        .replace("%", "%%")
-    )
-    normalized_font = font or "monospace"
-    font_expression = f"font='{_escape_param(normalized_font)}'"
-    if fontfile:
-        font_expression = f"fontfile='{_escape_param(fontfile)}'"
+    escaped_text = _escape_filter_value(text, escape_comma=True).replace("%", "%%")
+    font_key = "fontfile" if fontfile else "font"
+    font_value = _escape_filter_value(fontfile or font or "monospace", escape_comma=True)
+    font_expression = f"{font_key}='{font_value}'"
 
     normalized_position = position.strip().lower().replace("_", "-")
     padding = 24
@@ -751,127 +720,51 @@ def create_timelapse_audio_filter(speed: int) -> str:
     return ",".join(filters)
 
 
-def _build_portrait_video_filter(
+class _VideoFilterChain(NamedTuple):
+    """필드 순서가 두 레이아웃의 실제 실행 순서다. 비어 있는 단계만 생략한다."""
+
+    stabilize: str
+    denoise: str
+    lut_before_hdr: str
+    hdr_to_sdr: str
+    white_balance: str
+    layout: str
+    lut_after_layout: str
+    watermark: str
+    fade: str
+
+    def render(self) -> str:
+        return f"[0:v]{','.join(filter(None, self))}[v_out]"
+
+
+def _portrait_layout(
     source_width: int,
     source_height: int,
     target_width: int,
     target_height: int,
     blur_radius: int,
-    hdr_filter: str,
-    fade_filters: str,
-    stabilize_filter: str = "",
-    lut_filter: str = "",
-    lut_before_hdr: bool = False,
-    watermark_filter: str = "",
-    video_denoise_filter: str = "",
-    wb_filter: str = "",
+    *,
+    limited_range: bool,
 ) -> str:
-    """세로 영상용 filter_complex 문자열 생성.
-
-    기본: stabilize → [hqdn3d] → HDR → [colortemperature] → split → blur+overlay → LUT → fade
-    before: stabilize → [hqdn3d] → LUT → HDR → [colortemperature] → split → blur+overlay → fade
-    """
-    fg_height = target_height
-    fg_width = int(source_width * (fg_height / source_height))
-
-    # 입력 체인 구성. filter(None, [...])로 빈 문자열("")을 제거하여
-    # 선택적 필터(stabilize, lut, hdr)가 없을 때 쉼표가 남지 않게 한다.
-    # hqdn3d는 항상 HDR 변환 전, colortemperature는 항상 HDR 변환 후
-    if lut_before_hdr:
-        split_input = ",".join(
-            filter(
-                None,
-                [
-                    stabilize_filter,
-                    video_denoise_filter,  # hqdn3d: 항상 HDR 전
-                    lut_filter,
-                    hdr_filter,
-                    wb_filter,  # colortemperature: 항상 HDR 후
-                    "split=2[bg][fg]",
-                ],
-            )
-        )
-    else:
-        split_input = ",".join(
-            filter(
-                None,
-                [
-                    stabilize_filter,
-                    video_denoise_filter,  # hqdn3d: 항상 HDR 전
-                    hdr_filter,
-                    wb_filter,  # colortemperature: 항상 HDR 후
-                    "split=2[bg][fg]",
-                ],
-            )
-        )
-
-    # 배경: 스케일 → crop → blur
-    bg_chain = (
-        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase:out_range=tv,"
-        f"crop={target_width}:{target_height},"
-        f"boxblur={blur_radius}:1[bg_blur]"
+    """세로 화면의 배경과 전경은 overlay에서 합친 뒤 다음 단계를 적용한다."""
+    fg_width = int(source_width * (target_height / source_height))
+    # 단독 레이아웃 API는 입력 범위를 유지하고 표준화 체인에서는 양쪽을 변환한다.
+    out_range = ":out_range=tv" if limited_range else ""
+    return (
+        "split=2[bg][fg];"
+        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase{out_range},"
+        f"crop={target_width}:{target_height},boxblur={blur_radius}:1[bg_blur];"
+        f"[fg]scale={fg_width}:{target_height}{out_range}[fg_scaled];"
+        "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2"
     )
 
-    # 전경: 높이에 맞춰 스케일
-    fg_chain = f"[fg]scale={fg_width}:{fg_height}:out_range=tv[fg_scaled]"
 
-    # 합성: 중앙 오버레이 + (LUT after) + (fade)
-    overlay = "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2"
-    if not lut_before_hdr:
-        merge_chain = ",".join(filter(None, [overlay, lut_filter, watermark_filter, fade_filters]))
-    else:
-        merge_chain = ",".join(filter(None, [overlay, watermark_filter, fade_filters]))
-
-    return f"[0:v]{split_input};{bg_chain};{fg_chain};{merge_chain}[v_out]"
-
-
-def _build_landscape_video_filter(
-    target_width: int,
-    target_height: int,
-    hdr_filter: str,
-    fade_filters: str,
-    stabilize_filter: str = "",
-    lut_filter: str = "",
-    lut_before_hdr: bool = False,
-    watermark_filter: str = "",
-    video_denoise_filter: str = "",
-    wb_filter: str = "",
-) -> str:
-    """가로 영상용 -vf 필터 문자열 생성.
-
-    기본: stabilize → [hqdn3d] → HDR → [colortemperature] → scale+pad → LUT → fade
-    before: stabilize → [hqdn3d] → LUT → HDR → [colortemperature] → scale+pad → fade
-    """
+def _landscape_layout(target_width: int, target_height: int) -> str:
     # FFmpeg 6.0은 해상도와 픽셀 포맷이 같으면 -color_range tv만으로는 화소값을 변환하지 않는다.
-    scale_pad = (
+    return (
         f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease:out_range=tv,"
         f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2"
     )
-
-    if lut_before_hdr:
-        chain = [
-            stabilize_filter,
-            video_denoise_filter,  # hqdn3d: 항상 HDR 전
-            lut_filter,
-            hdr_filter,
-            wb_filter,  # colortemperature: 항상 HDR 후
-            scale_pad,
-            watermark_filter,
-            fade_filters,
-        ]
-    else:
-        chain = [
-            stabilize_filter,
-            video_denoise_filter,  # hqdn3d: 항상 HDR 전
-            hdr_filter,
-            wb_filter,  # colortemperature: 항상 HDR 후
-            scale_pad,
-            lut_filter,
-            watermark_filter,
-            fade_filters,
-        ]
-    parts = [p for p in chain if p]
-    return f"[0:v]{','.join(parts)}[v_out]"
 
 
 def create_combined_filter(
@@ -904,18 +797,10 @@ def create_combined_filter(
 ) -> tuple[str, str]:
     """영상·오디오 필터를 결합하여 최종 FFmpeg ``-filter_complex`` 문자열을 생성한다.
 
-    **비디오 필터 체인 흐름**::
-
-        입력 → [stabilize] → [HDR→SDR] → [세로: split→blur+overlay / 가로: scale+pad]
-        → [LUT] → [fade] → 출력
-
-    ``lut_before_hdr=True`` 일 때::
-
-        입력 → [stabilize] → [LUT] → [HDR→SDR] → [...] → [fade] → 출력
-
-    **오디오 필터 체인 흐름** (``create_audio_filter_chain`` 참조)::
-
-        입력 → [denoise(afftdn)] → [fade in/out] → [loudnorm 2nd pass] → 출력
+    영상은 _VideoFilterChain 순서로 조립한다. 노이즈 제거는 HDR 변환 전,
+    화이트밸런스는 변환 후에 적용한다. LUT는 기본적으로 레이아웃 합성 후에,
+    lut_before_hdr가 켜졌을 때는 HDR 변환 전에 한 번 적용한다.
+    오디오는 노이즈 제거, 무음 제거, 페이드, loudnorm 순으로 조립한다.
 
     Args:
         source_width: 원본 영상 너비
@@ -984,35 +869,29 @@ def create_combined_filter(
         fade_out_filter = f"fade=t=out:st={fade_out_start}:d={effective_fade_out}"
         fade_filters = ",".join(filter(None, [fade_filters, fade_out_filter]))
 
-    if is_portrait:
-        video_filter = _build_portrait_video_filter(
+    layout = (
+        _portrait_layout(
             source_width,
             source_height,
             target_width,
             target_height,
             blur_radius,
-            hdr_filter,
-            fade_filters,
-            stabilize_filter,
-            lut_filter=lut_filter_str,
-            watermark_filter=watermark_filter,
-            lut_before_hdr=lut_before_hdr,
-            video_denoise_filter=video_denoise_filter_str,
-            wb_filter=wb_filter_str,
+            limited_range=True,
         )
-    else:
-        video_filter = _build_landscape_video_filter(
-            target_width,
-            target_height,
-            hdr_filter,
-            fade_filters,
-            stabilize_filter,
-            lut_filter=lut_filter_str,
-            watermark_filter=watermark_filter,
-            lut_before_hdr=lut_before_hdr,
-            video_denoise_filter=video_denoise_filter_str,
-            wb_filter=wb_filter_str,
-        )
+        if is_portrait
+        else _landscape_layout(target_width, target_height)
+    )
+    video_filter = _VideoFilterChain(
+        stabilize=stabilize_filter,
+        denoise=video_denoise_filter_str,
+        lut_before_hdr=lut_filter_str if lut_before_hdr else "",
+        hdr_to_sdr=hdr_filter,
+        white_balance=wb_filter_str,
+        layout=layout,
+        lut_after_layout="" if lut_before_hdr else lut_filter_str,
+        watermark=watermark_filter,
+        fade=fade_filters,
+    ).render()
 
     audio_filter = create_audio_filter_chain(
         total_duration=total_duration,

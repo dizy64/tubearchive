@@ -1237,3 +1237,46 @@ class TestCombinedFilterWithWatermark:
         )
 
         assert "drawtext=" not in video_filter
+
+
+@pytest.mark.parametrize("portrait", [False, True])
+@pytest.mark.parametrize("before_hdr", [False, True])
+def test_filter_order_with_every_stage(tmp_path: Path, portrait: bool, before_hdr: bool) -> None:
+    """두 레이아웃은 같은 순서로 처리하고 LUT 위치만 선택한다."""
+    lut = tmp_path / "test.cube"
+    lut.touch()
+    video, audio = create_combined_filter(
+        1080 if portrait else 1920,
+        1920 if portrait else 1080,
+        12.0,
+        portrait,
+        color_transfer="smpte2084",
+        stabilize_filter="vidstabtransform=input=motion.trf",
+        video_denoise=True,
+        wb_kelvin=4500,
+        lut_path=str(lut),
+        lut_before_hdr=before_hdr,
+        watermark_text="archive",
+        denoise=True,
+        silence_remove=create_silence_remove_filter(),
+        loudnorm_analysis=LoudnormAnalysis(-15, -1, 2, -25, -0.2),
+    )
+    stages = ["vidstabtransform=", "hqdn3d="]
+    if before_hdr:
+        stages.append("lut3d=")
+    stages.extend(["colorspace=", "colortemperature="])
+    if portrait:
+        stages.extend(["split=2", "[bg]scale=", "boxblur=", "[fg]scale=", "overlay="])
+    else:
+        stages.extend(["scale=", "pad="])
+    if not before_hdr:
+        stages.append("lut3d=")
+    stages.extend(["drawtext=", "fade=t=in", "fade=t=out"])
+    assert video.startswith("[0:v]") and video.endswith("[v_out]")
+    assert video.count("lut3d=") == 1
+    assert video.count("out_range=tv") == (2 if portrait else 1)
+    assert [video.index(stage) for stage in stages] == sorted(
+        video.index(stage) for stage in stages
+    )
+    parts = ["afftdn=", "silenceremove=", "afade=t=in", "afade=t=out", "loudnorm="]
+    assert [audio.index(part) for part in parts] == sorted(audio.index(part) for part in parts)
