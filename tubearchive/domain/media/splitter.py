@@ -249,6 +249,10 @@ class VideoSplitter:
             str(input_path),
             "-f",
             "segment",
+            "-segment_list",
+            "pipe:1",
+            "-segment_list_type",
+            "flat",
         ]
 
         # 시간 기준 분할 (우선순위: duration > size)
@@ -335,8 +339,15 @@ class VideoSplitter:
             logger.error(f"FFmpeg stderr: {result.stderr}")
             raise RuntimeError(f"FFmpeg failed with exit code {result.returncode}: {result.stderr}")
 
-        # 생성된 분할 파일 목록 수집
-        split_files = sorted(output_dir.glob(f"{input_path.stem}_[0-9][0-9][0-9]*"))
+        # 폴더에서 이름으로 검색하면 이전 분할 작업의 파트까지 업로드할 수 있다.
+        split_files: list[Path] = []
+        for index, name in enumerate(result.stdout.splitlines()):
+            expected = f"{input_path.stem}_{index:03d}{input_path.suffix}"
+            if name != expected:
+                raise RuntimeError("Unexpected filename in FFmpeg segment list")
+            split_files.append(output_dir / expected)
+        if not split_files:
+            raise RuntimeError("FFmpeg returned an empty segment list")
 
         logger.info(f"Split into {len(split_files)} files")
         return split_files

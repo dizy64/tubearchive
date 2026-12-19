@@ -342,6 +342,11 @@ def cmd_upload_only(args: argparse.Namespace, hooks: HooksConfig | None = None) 
     from tubearchive.app.cli.parser import parse_schedule_datetime
     from tubearchive.app.cli.validators import _resolve_set_thumbnail_path
 
+    if getattr(args, "split_duration", None) or getattr(args, "split_size", None):
+        raise ValueError(
+            "--upload-only는 기존 파일만 전송합니다. 분할하려면 --upload를 사용하세요."
+        )
+
     file_path = Path(args.upload_only).expanduser()
 
     if not file_path.exists():
@@ -492,16 +497,17 @@ def _upload_split_files(
                 subtitle_path=subtitle_path,
                 subtitle_language=subtitle_language,
             )
-            # 파트별 youtube_id를 split_job에 저장
-            if video_id and split_job_id is not None:
+            # 경고 확인 단계에서 취소했다면 이후 파트도 보내지 않는다.
+            if video_id is None:
+                break
+            if split_job_id is not None:
                 try:
                     with database_session() as conn:
                         split_repo = SplitJobRepository(conn)
                         split_repo.append_youtube_id(split_job_id, video_id)
                 except Exception as e:
                     logger.warning(f"Failed to save youtube_id for part {i + 1}: {e}")
-            if video_id:
-                uploaded_ids.append(video_id)
+            uploaded_ids.append(video_id)
         except Exception as e:
             logger.error(f"Part {i + 1}/{total} upload failed: {e}")
             print(f"  ⚠️  Part {i + 1} 업로드 실패: {e}")
@@ -584,10 +590,12 @@ def _upload_after_pipeline(
     subtitle_language: str | None = None,
     explicit_thumbnail: Path | None = None,
     hooks: HooksConfig | None = None,
+    *,
+    merge_job_id: int | None = None,
 ) -> list[str]:
     """파이프라인 완료 후 YouTube 업로드를 수행한다.
 
-    DB에서 최신 merge_job을 조회하여 제목·설명을 가져온 뒤,
+    이번 실행에서 저장한 병합 이력으로 제목·설명을 가져온 뒤,
     분할 파일이 있으면 순차 업로드, 없으면 단일 업로드한다.
 
     Args:
@@ -616,23 +624,23 @@ def _upload_after_pipeline(
     else:
         logger.info("No thumbnail selected for upload.")
 
-    # 업로드할 파일을 결정하기 전에 병합 이력과 해당 작업의 분할 이력을 함께 확인한다.
-    with database_session() as conn:
-        job = MergeJobRepository(conn).get_by_output_path(output_path)
-        merge_job_id = job.id if job else None
-        split_jobs = (
-            SplitJobRepository(conn).get_by_merge_job_id(merge_job_id)
-            if merge_job_id is not None
-            else []
-        )
+    # 경로를 재사용하거나 DB 저장에 실패해도 예전 작업의 영상은 전송하지 않는다.
+    job = None
+    split_job = None
+    if merge_job_id is not None:
+        with database_session() as conn:
+            job = MergeJobRepository(conn).get_by_id(merge_job_id)
+            if not job or job.output_path != output_path:
+                raise ValueError("현재 업로드 대상과 병합 이력이 일치하지 않습니다.")
+            split_jobs = SplitJobRepository(conn).get_by_merge_job_id(merge_job_id)
+            if split_jobs:
+                split_job = split_jobs[-1]
 
     generated_title = job.title if job and job.title else output_path.stem
     title = getattr(args, "upload_title", None) or format_youtube_title(generated_title)
     description = (job.summary_markdown or "") if job else ""
     clips_info_json = job.clips_info_json if job else None
 
-    # 같은 병합 결과를 다시 분할했다면 마지막 작업의 파일과 ID를 함께 쓴다.
-    split_job = split_jobs[-1] if split_jobs else None
     split_files = split_job.output_files if split_job else []
     split_requested = getattr(args, "split_duration", None) or getattr(args, "split_size", None)
     if split_job and (split_job.status != JobStatus.COMPLETED or not split_files):

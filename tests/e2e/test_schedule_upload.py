@@ -167,6 +167,7 @@ class TestScheduleUploadIntegration:
         assert output_path.stat().st_size > 0
         assert mock_upload.call_count == 1
         assert mock_upload.call_args.kwargs["publish_at"] == future_schedule
+        assert mock_upload.call_args.kwargs["title"] == "E2E Test Video"
 
     @patch("tubearchive.infra.youtube.auth.get_authenticated_service")
     @patch("tubearchive.infra.youtube.auth.check_auth_status")
@@ -311,3 +312,47 @@ class TestScheduleUploadIntegration:
         # 병합 파일 생성 확인
         assert output_path.exists()
         assert output_path.stat().st_size > 0
+
+
+@pytest.mark.parametrize("option,value", [("--split-duration", "1s"), ("--split-size", "10M")])
+def test_single_upload_uses_only_new_segments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e2e_db: Path, option: str, value: str
+) -> None:
+    """단일 입력을 분할하면 같은 이름의 예전 파트는 전송하지 않는다."""
+    from tubearchive.app.cli.main import main
+
+    source = tmp_path / "source.mp4"
+    create_test_video(source, duration=2.0)
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    stale = output_dir / "source_999.mp4"
+    stale.write_bytes(b"old")
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "tubearchive",
+            str(source),
+            "--upload",
+            option,
+            value,
+            "--output-dir",
+            str(output_dir),
+            "--upload-title",
+            "20261219 공연",
+            "--config",
+            str(tmp_path / "isolated.toml"),
+        ],
+    )
+    with patch("tubearchive.app.cli.upload.upload_to_youtube", return_value="local-id") as send:
+        main()
+
+    parts = [call.kwargs["file_path"] for call in send.call_args_list]
+    assert parts
+    assert all(path.parent.parent == output_dir and path.is_file() for path in parts)
+    assert source not in parts and stale not in parts
+    assert stale.read_bytes() == b"old"
+    assert [call.kwargs["title"] for call in send.call_args_list] == [
+        f"20261219 공연 (Part {n}/{len(parts)})" for n in range(1, len(parts) + 1)
+    ]

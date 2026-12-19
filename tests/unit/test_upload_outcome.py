@@ -50,15 +50,14 @@ def _record_merge(video: Path, *, split: bool = False) -> int:
 @pytest.mark.parametrize("mode", ["only", "merged", "no-job", "split"])
 def test_explicit_title_is_preserved(video: Path, send: MagicMock, mode: str) -> None:
     title = "20260810 합주 | 원문 유지"
-    if mode in ("merged", "split"):
-        _record_merge(video, split=mode == "split")
+    job_id = _record_merge(video, split=mode == "split") if mode in ("merged", "split") else None
     flag = "--upload-only" if mode == "only" else "--upload"
     args = create_parser().parse_args([flag, str(video), "--upload-title", title])
 
     if mode == "only":
         upload.cmd_upload_only(args)
     else:
-        upload._upload_after_pipeline(video, args)
+        upload._upload_after_pipeline(video, args, merge_job_id=job_id)
 
     expected = [f"{title} (Part {n}/2)" for n in (1, 2)] if mode == "split" else [title]
     assert [call.kwargs["title"] for call in send.call_args_list] == expected
@@ -66,11 +65,10 @@ def test_explicit_title_is_preserved(video: Path, send: MagicMock, mode: str) ->
 
 @pytest.mark.parametrize("has_job", [True, False])
 def test_generated_title_still_formats_dates(video: Path, send: MagicMock, has_job: bool) -> None:
-    if has_job:
-        _record_merge(video)
+    job_id = _record_merge(video) if has_job else None
     args = create_parser().parse_args(["--upload", str(video)])
     notifier = MagicMock()
-    upload._upload_after_pipeline(video, args, notifier=notifier)
+    upload._upload_after_pipeline(video, args, merge_job_id=job_id, notifier=notifier)
 
     expected = "2026년 8월 8일 폴더" if has_job else "2026년 8월 9일 촬영"
     assert send.call_args.kwargs["title"] == expected
@@ -107,7 +105,9 @@ def test_split_completion_requires_all_parts(video: Path, send: MagicMock, succe
     )
 
     with patch.object(upload, "run_hooks") as hooks:
-        result = upload._upload_after_pipeline(video, args, notifier=notifier, hooks=HooksConfig())
+        result = upload._upload_after_pipeline(
+            video, args, merge_job_id=job_id, notifier=notifier, hooks=HooksConfig()
+        )
 
     assert result == ids
     with database_session() as conn:
@@ -127,14 +127,14 @@ def test_split_completion_requires_all_parts(video: Path, send: MagicMock, succe
 def test_missing_parts_do_not_turn_into_a_complete_upload(
     video: Path, send: MagicMock, missing: int
 ) -> None:
-    _record_merge(video, split=True)
+    job_id = _record_merge(video, split=True)
     for n in range(1, missing + 1):
         video.with_name(f"part-{n}.mp4").unlink()
 
     args = create_parser().parse_args(["--upload", str(video)])
     notifier = MagicMock()
     with pytest.raises(FileNotFoundError, match=r"part-1\.mp4"):
-        upload._upload_after_pipeline(video, args, notifier=notifier)
+        upload._upload_after_pipeline(video, args, merge_job_id=job_id, notifier=notifier)
 
     send.assert_not_called()
     notifier.notify.assert_not_called()
@@ -144,10 +144,10 @@ def test_missing_parts_do_not_turn_into_a_complete_upload(
 def test_requested_split_cannot_fall_back_to_whole_file(
     video: Path, send: MagicMock, split_args: list[str]
 ) -> None:
-    _record_merge(video)
+    job_id = _record_merge(video)
     args = create_parser().parse_args(["--upload", str(video), *split_args])
     with pytest.raises(ValueError, match="분할"):
-        upload._upload_after_pipeline(video, args)
+        upload._upload_after_pipeline(video, args, merge_job_id=job_id)
 
     send.assert_not_called()
 
@@ -160,7 +160,7 @@ def test_resplit_only_uploads_latest_parts(video: Path, send: MagicMock) -> None
         SplitJobRepository(conn).create(job_id, "duration", "2s", [replacement])
 
     args = create_parser().parse_args(["--upload", str(video), "--split-duration", "2s"])
-    upload._upload_after_pipeline(video, args)
+    upload._upload_after_pipeline(video, args, merge_job_id=job_id)
     send.assert_called_once()
     assert send.call_args.kwargs["file_path"] == replacement
     with database_session() as conn:
@@ -177,10 +177,11 @@ def test_reused_output_does_not_upload_previous_split(video: Path, send: MagicMo
         old_part = video.with_name("old-part.mp4")
         old_part.touch()
         SplitJobRepository(conn).create(old_id, "duration", "1h", [old_part])
-        repo.create(video, [], title="current")
+        job_id = repo.create(video, [], title="current")
+        assert repo.get_by_output_path(video).id == job_id
 
     args = create_parser().parse_args(["--upload", str(video)])
-    upload._upload_after_pipeline(video, args)
+    upload._upload_after_pipeline(video, args, merge_job_id=job_id)
     assert send.call_args.kwargs["file_path"] == video
     assert send.call_args.kwargs["title"] == "current"
 
@@ -191,5 +192,67 @@ def test_unreadable_split_list_does_not_upload_whole_file(video: Path, send: Mag
         SplitJobRepository(conn).create(job_id, "duration", "1h", [])
     args = create_parser().parse_args(["--upload", str(video)])
     with pytest.raises(ValueError, match="분할"):
-        upload._upload_after_pipeline(video, args)
+        upload._upload_after_pipeline(video, args, merge_job_id=job_id)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_split_cancel_stops_remaining_uploads(video: Path, completed: int) -> None:
+    parts = [video.with_name(f"part-{n}.mp4") for n in range(3)]
+    with (
+        patch.object(upload, "probe_duration", return_value=1.0),
+        patch.object(upload, "upload_to_youtube") as send,
+    ):
+        send.side_effect = ["ok"] * completed + [None, "unexpected", "unexpected"]
+        ids = upload._upload_split_files(parts, "공연", None, "private", None, [], 32)
+    assert send.call_count == completed + 1
+    assert ids == ["ok"] * completed
+
+
+def test_no_current_job_does_not_reuse_earlier_split(video: Path, send: MagicMock) -> None:
+    _record_merge(video, split=True)
+    args = create_parser().parse_args(["--upload", str(video)])
+    upload._upload_after_pipeline(video, args)
+    send.assert_called_once()
+    assert send.call_args.kwargs["file_path"] == video
+
+
+def test_upload_only_does_not_ignore_split_request(video: Path, send: MagicMock) -> None:
+    args = create_parser().parse_args(["--upload-only", str(video), "--split-size", "1G"])
+    with pytest.raises(ValueError, match="--upload-only"):
+        upload.cmd_upload_only(args)
+    send.assert_not_called()
+
+
+def test_blank_upload_title_is_rejected() -> None:
+    with pytest.raises(SystemExit) as error:
+        create_parser().parse_args(["--upload", "--upload-title", "  "])
+    assert error.value.code == 2
+
+
+def test_watch_cannot_requeue_its_own_upload_parts(tmp_path: Path) -> None:
+    from tubearchive.app.cli.validators import validate_args
+
+    nested = tmp_path / "parts"
+    nested.mkdir()
+    args = create_parser().parse_args(
+        [
+            "--watch",
+            str(tmp_path),
+            "--upload",
+            "--split-duration",
+            "1h",
+            "--output-dir",
+            str(nested),
+        ]
+    )
+    with pytest.raises(ValueError, match="감시"):
+        validate_args(args)
+
+
+def test_upload_rejects_mismatched_output(video: Path, send: MagicMock) -> None:
+    job_id = _record_merge(video, split=True)
+    args = create_parser().parse_args(["--upload", str(video)])
+    with pytest.raises(ValueError, match="병합 이력"):
+        upload._upload_after_pipeline(video.with_name("other.mp4"), args, merge_job_id=job_id)
     send.assert_not_called()

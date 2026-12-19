@@ -27,6 +27,12 @@ from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 logger = logging.getLogger(__name__)
 
 
+def _upload_title(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("업로드 제목을 입력하세요.")
+    return value
+
+
 def create_parser() -> argparse.ArgumentParser:
     """
     CLI 파서 생성.
@@ -142,7 +148,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--upload-title",
-        type=str,
+        type=_upload_title,
         default=None,
         help="YouTube 업로드 시 영상 제목 (기본: 파일명)",
     )

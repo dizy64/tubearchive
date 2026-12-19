@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -439,6 +440,8 @@ def _run_splitting(
     final_path: Path,
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
+    *,
+    output_dir: Path | None = None,
 ) -> list[Path]:
     """``--split-duration`` / ``--split-size`` 지정 시 병합 결과를 분할하고 DB에 기록한다.
 
@@ -462,7 +465,7 @@ def _run_splitting(
         ),
     )
 
-    split_output_dir = final_path.parent
+    split_output_dir = output_dir or final_path.parent
     split_criterion = "duration" if split_opts.duration else "size"
     split_value = validated_args.split_duration or validated_args.split_size or ""
     logger.info("Splitting video...")
@@ -570,7 +573,9 @@ def run_pipeline(
     Returns:
         최종 출력 파일 경로
     """
-    notifier = context.notifier if context else None
+    context = context or PipelineContext()
+    context.merge_job_id = None
+    notifier = context.notifier
     # 1. 파일 스캔
     logger.info("Scanning video files...")
     video_files = scan_videos(validated_args.targets)
@@ -607,7 +612,19 @@ def run_pipeline(
         and validated_args.template_intro is None
         and validated_args.template_outro is None
     ):
-        return handle_single_file_upload(video_files[0], validated_args)
+        source = handle_single_file_upload(video_files[0], validated_args, context)
+        if validated_args.split_duration or validated_args.split_size:
+            # 단일 입력과 같은 이름의 기존 녹화 파일을 덮어쓰지 않도록 별도 폴더에 분할한다.
+            part_dir = Path(
+                tempfile.mkdtemp(prefix="parts-", dir=_resolve_output_path(validated_args).parent)
+            )
+            _run_splitting(
+                source,
+                validated_args,
+                context.merge_job_id,
+                output_dir=part_dir,
+            )
+        return source
 
     # 1.5 입력 조립: 템플릿 삽입 + 시퀀스 그룹핑 + fade_map + 외부 오디오 세그먼트
     assembly = _prepare_video_assembly(validated_args, video_files)
@@ -730,6 +747,8 @@ def run_pipeline(
         main_video_ids,
         groups=groups,
     )
+
+    context.merge_job_id = merge_job_id
 
     # 4.1 프로젝트 연결 (--project 옵션 시)
     if validated_args.project and merge_job_id is not None:

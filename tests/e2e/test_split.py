@@ -50,9 +50,12 @@ class TestVideoSplit:
         split_dir.mkdir()
 
         splitter = VideoSplitter()
+        stale = split_dir / "merged_999.mp4"
+        stale.write_bytes(b"old")
         options = SplitOptions(duration=5)
         output_files = splitter.split_video(merged, split_dir, options)
 
+        assert stale not in output_files
         assert len(output_files) >= 2
         for f in output_files:
             assert f.exists()
