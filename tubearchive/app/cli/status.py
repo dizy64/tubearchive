@@ -53,6 +53,7 @@ def cmd_reset_build(path_arg: str) -> None:
             else:
                 print(f"⚠️ 해당 경로의 기록이 없습니다: {target_path}")
         else:
+            listed_version = repo.data_version()
             jobs = repo.get_all()
             if not jobs:
                 print("📋 빌드 기록이 없습니다.")
@@ -78,9 +79,9 @@ def cmd_reset_build(path_arg: str) -> None:
             if job.id is None:
                 raise ValueError("선택한 빌드 기록에 ID가 없습니다")
             with repo.transaction():
-                # 사용자 입력 중에는 쓰기 잠금을 잡지 않고 선택 후 같은 기록인지 확인한다.
-                if repo.get_by_id(job.id) != job:
-                    print("선택한 빌드 기록이 변경되었습니다. 목록을 다시 확인해 주세요.")
+                # 병합 기록이 같더라도 선택 도중 같은 영상의 새 변환이 시작될 수 있다.
+                if repo.data_version() != listed_version or repo.get_by_id(job.id) != job:
+                    print("목록을 연 뒤 DB가 변경되었습니다. 목록을 다시 확인해 주세요.")
                     return
                 _delete_build_records(conn, job.video_ids)
                 if repo.delete(job.id) != 1:

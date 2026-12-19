@@ -777,6 +777,10 @@ class MergeJobRepository(BaseRepository[MergeJob]):
             "total_duration": float(row["total_dur"]),
         }
 
+    def data_version(self) -> int:
+        """같은 연결에서 두 시점 사이에 다른 연결의 커밋이 있었는지 비교할 값."""
+        return int(self.conn.execute("PRAGMA data_version").fetchone()[0])
+
     def delete(self, job_id: int) -> int:
         return self._delete_jobs("id", job_id)
 
@@ -1278,10 +1282,12 @@ class ProjectRepository(BaseRepository[Project]):
             project_id: 프로젝트 ID
             merge_job_id: merge_job ID
         """
-        self.conn.execute(
+        inserted = self.conn.execute(
             "INSERT OR IGNORE INTO project_merge_jobs (project_id, merge_job_id) VALUES (?, ?)",
             (project_id, merge_job_id),
         )
+        if not inserted.rowcount and not self._has_merge_job(project_id, merge_job_id):
+            raise RuntimeError("프로젝트에 병합 기록을 연결하지 못했습니다")
         _refresh_project_dates(self.conn, [project_id])
 
     @transactional
@@ -1296,6 +1302,15 @@ class ProjectRepository(BaseRepository[Project]):
         )
         if deleted.rowcount:
             _refresh_project_dates(self.conn, [project_id])
+        elif self._has_merge_job(project_id, merge_job_id):
+            raise RuntimeError("프로젝트의 병합 기록 연결을 해제하지 못했습니다")
+
+    def _has_merge_job(self, project_id: int, merge_job_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM project_merge_jobs WHERE project_id = ? AND merge_job_id = ?",
+            (project_id, merge_job_id),
+        ).fetchone()
+        return row is not None
 
     def get_merge_job_ids(self, project_id: int) -> list[int]:
         """프로젝트에 연결된 merge_job ID 목록 조회."""

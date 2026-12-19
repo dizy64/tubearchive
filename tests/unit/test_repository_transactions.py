@@ -330,3 +330,53 @@ def test_removing_a_link_after_project_deletion_is_a_noop(db: sqlite3.Connection
     projects.delete(pid)
     projects.remove_merge_job(pid, key)
     assert projects.get_merge_job_ids(pid) == []
+
+
+def test_new_transcode_during_selection_is_not_deleted(
+    db: sqlite3.Connection,
+    video_id: int,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    merges = MergeJobRepository(db)
+    jobs = TranscodingJobRepository(db)
+    key = merges.create(tmp_path / "existing.mp4", [video_id])
+
+    def start_new_job(*args: object) -> int:
+        job_id = jobs.create(video_id)
+        jobs.mark_processing(job_id, tmp_path / "new.mp4")
+        return 0
+
+    with patch("tubearchive.app.cli.main._interactive_select", start_new_job):
+        cmd_reset_build("")
+    assert merges.get_by_id(key) is not None
+    assert jobs.get_latest_by_video_id(video_id).temp_file_path == tmp_path / "new.mp4"
+    assert "빌드 기록 삭제됨" not in capsys.readouterr().out
+
+
+def test_ignored_link_does_not_commit_empty_project(db: sqlite3.Connection) -> None:
+    from tubearchive.app.cli.pipeline.persistence import _link_merge_job_to_project
+
+    merge_id = MergeJobRepository(db).create(Path("clip.mp4"), [])
+    db.execute("""
+        CREATE TRIGGER refuse_link BEFORE INSERT ON project_merge_jobs BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    _link_merge_job_to_project("blocked", merge_id)
+    assert ProjectRepository(db).get_by_name("blocked") is None
+
+
+def test_ignored_unlink_preserves_existing_project(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    pid = projects.create("linked")
+    key = MergeJobRepository(db).create(Path("output.mp4"), [])
+    projects.add_merge_job(pid, key)
+    db.execute("""
+        CREATE TRIGGER refuse_unlink BEFORE DELETE ON project_merge_jobs BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    with pytest.raises(RuntimeError, match="연결"):
+        projects.remove_merge_job(pid, key)
+    assert projects.get_merge_job_ids(pid) == [key]
