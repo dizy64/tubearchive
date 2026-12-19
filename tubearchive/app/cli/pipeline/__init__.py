@@ -810,6 +810,11 @@ def run_pipeline(
     previous_output = output_stat(output_path) if scan is None else None
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
+        # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
+        if previous_output is not None and any(
+            os.path.samestat(previous_output, video.path.stat()) for video in assembly.video_files
+        ):
+            raise ValueError("출력 경로가 입력 파일과 같습니다.")
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 
