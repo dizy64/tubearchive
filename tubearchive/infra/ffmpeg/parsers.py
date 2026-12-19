@@ -127,3 +127,10 @@ def is_vidstab_fileformat_unsupported(message: str, stderr: str | None = None) -
     """vidstabdetect의 fileformat 옵션을 지원하지 않는 버전만 재시도한다."""
     text = f"{message}\n{stderr or ''}".lower()
     return "fileformat" in text and "option not found" in text
+
+
+def is_missing_drawtext_filter(message: str, stderr: str | None = None) -> bool:
+    """지원하지 않는 drawtext만 워터마크를 빼고 재시도한다."""
+    text = f"{message}\n{stderr or ''}".lower()
+    indicators = ("no such filter", "filter not found", "unable to find filter")
+    return "drawtext" in text and any(indicator in text for indicator in indicators)

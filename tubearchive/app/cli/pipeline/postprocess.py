@@ -200,13 +200,10 @@ def _apply_post_merge_loudnorm(
 
     Returns:
         정규화된 출력 파일 경로. 오디오 스트림이 없거나 분석이 실패하면
-        ``video_path``를 그대로 ``output_path``로 복사하여 반환한다.
+        원본 경로를 그대로 반환한다.
     """
-    from tubearchive.infra.ffmpeg.effects import (
-        create_loudnorm_analysis_filter,
-        create_loudnorm_filter,
-        parse_loudnorm_stats,
-    )
+    from tubearchive.domain.media.analyzers import LoudnormAnalyzer
+    from tubearchive.infra.ffmpeg.effects import create_loudnorm_filter
     from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
 
     # 스킵 경로(오디오 없음, 분석 실패)에서는 수 GB 파일을 굳이 복사하지 않고
@@ -216,17 +213,11 @@ def _apply_post_merge_loudnorm(
         logger.info("No audio stream in merged output, skipping loudnorm")
         return video_path
 
-    executor = FFmpegExecutor()
-    analysis_filter = create_loudnorm_analysis_filter(target_tp=POST_MERGE_AAC_TARGET_TP)
-    analysis_cmd = executor.build_loudness_analysis_command(
-        input_path=video_path,
-        audio_filter=analysis_filter,
-    )
-
     logger.info("Running post-merge loudnorm analysis pass")
     try:
-        stderr = executor.run_analysis(analysis_cmd)
-        analysis = parse_loudnorm_stats(stderr)
+        analysis = LoudnormAnalyzer(FFmpegExecutor()).analyze(
+            video_path, target_tp=POST_MERGE_AAC_TARGET_TP
+        )
     except (FFmpegError, ValueError) as e:
         logger.warning(f"Post-merge loudnorm analysis failed, skipping normalization: {e}")
         return video_path
@@ -283,35 +274,17 @@ def _detect_silence_only(
 
     각 영상의 무음 구간을 감지하고 콘솔에 출력한다.
     """
-    from tubearchive.infra.ffmpeg.effects import (
-        create_silence_detect_filter,
-        parse_silence_segments,
-    )
+    from tubearchive.domain.media.analyzers import SilenceAnalyzer
     from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
 
-    executor = FFmpegExecutor()
-
-    threshold = validated_args.silence_threshold
-    min_duration = validated_args.silence_min_duration
-
+    analyzer = SilenceAnalyzer(FFmpegExecutor())
     for video_file in video_files:
         print(f"\n🔍 분석 중: {video_file.path.name}")
-
-        # silencedetect 필터 생성
-        detect_filter = create_silence_detect_filter(
-            threshold=threshold,
-            min_duration=min_duration,
+        segments = analyzer.analyze(
+            video_file.path,
+            threshold=validated_args.silence_threshold,
+            min_duration=validated_args.silence_min_duration,
         )
-
-        # 분석 명령 실행
-        cmd = executor.build_silence_detection_command(
-            input_path=video_file.path,
-            audio_filter=detect_filter,
-        )
-        stderr = executor.run_analysis(cmd)
-
-        # 파싱
-        segments = parse_silence_segments(stderr)
 
         if not segments:
             print("  무음 구간 없음")

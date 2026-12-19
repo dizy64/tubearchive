@@ -297,8 +297,7 @@ class TestTranscoderVidstab:
             "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
         ):
             mock_transcoder.executor.run.return_value = None
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, stabilize=False)
+            mock_transcoder.transcode_video(video_file, stabilize=False)
 
         mock_transcoder.executor.build_vidstab_detect_command.assert_not_called()
 
@@ -314,10 +313,10 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
         ):
             mock_detect.return_value = "vidstabdetect=shakiness=5"
@@ -325,13 +324,12 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
         mock_detect.assert_called_once()
         mock_transcoder.executor.build_vidstab_detect_command.assert_called_once()
@@ -350,10 +348,10 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
             patch("tubearchive.domain.media.transcoder.create_combined_filter") as mock_combined,
         ):
@@ -363,17 +361,16 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
-        if mock_combined.call_args:
-            stabilize_arg = mock_combined.call_args.kwargs.get("stabilize_filter", "")
-            assert "vidstabtransform" in stabilize_arg
+        mock_combined.assert_called_once()
+        stabilize_arg = mock_combined.call_args.kwargs["stabilize_filter"]
+        assert "vidstabtransform" in stabilize_arg
 
     def test_vidstab_retries_without_fileformat_on_unsupported_option(
         self,
@@ -389,10 +386,10 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
         ):
             mock_detect.side_effect = [
@@ -413,13 +410,12 @@ class TestTranscoderVidstab:
                 ["ffmpeg", "-vf", "with_fileformat"],
                 ["ffmpeg", "-vf", "without_fileformat"],
             ]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="heavy",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="heavy",
+                stabilize_crop="crop",
+            )
 
         assert mock_detect.call_count == 2
         first_call_kwargs = mock_detect.call_args_list[0].kwargs
@@ -443,7 +439,7 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch("tubearchive.domain.media.transcoder.create_combined_filter") as mock_combined,
         ):
@@ -452,59 +448,104 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.side_effect = FFmpegError("vidstab failed")
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
         # combined_filter에 stabilize_filter=""로 전달 (스킵)
-        if mock_combined.call_args:
-            stabilize_arg = mock_combined.call_args.kwargs.get("stabilize_filter", "")
-            assert stabilize_arg == ""
+        mock_combined.assert_called_once()
+        stabilize_arg = mock_combined.call_args.kwargs["stabilize_filter"]
+        assert stabilize_arg == ""
 
+    @pytest.mark.parametrize("failure", [None, "filter", "analysis_interrupt", "encode"])
     def test_trf_temp_file_cleanup(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
         tmp_path: Path,
+        failure: str | None,
     ) -> None:
-        """vidstab trf 임시 파일이 정리된다."""
-        with (
-            patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ),
-            patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
-            ) as mock_detect,
-            patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
-            ) as mock_transform,
-        ):
-            mock_detect.return_value = "vidstabdetect=shakiness=5"
-            mock_transform.return_value = "vidstabtransform=smoothing=10"
-            mock_transcoder.executor.run.return_value = None
-            mock_transcoder.executor.run_analysis.return_value = ""
-            mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
+        """분석이 시작된 뒤 어느 단계에서 중단해도 이번 작업의 trf만 정리한다."""
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
 
-            # trf 파일 미리 생성 (실제 vidstab이 생성하는 파일 시뮬레이션)
-            trf_file = tmp_path / "vidstab_1.trf"
-            trf_file.write_text("dummy trf data")
+        paths: list[Path] = []
+        executor = mock_transcoder.executor
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+        def detect(command: list[str]) -> str:
+            path = Path(command[-1].split("result=")[1].split(":fileformat")[0])
+            paths.append(path)
+            path.write_text("motion data")
+            if failure == "analysis_interrupt":
+                raise KeyboardInterrupt
+            return ""
 
-        # trf 파일이 정리됐는지 확인 (temp_dir 기반)
-        # Note: 실제 trf_path는 mock_transcoder.temp_dir 기반이므로 직접 확인
-        # 여기서는 finally 블록의 존재와 동작을 간접적으로 검증
+        def encode(*args: object, **kwargs: object) -> None:
+            assert paths[0].read_text() == "motion data"
+            if failure == "encode":
+                raise FFmpegError("encoder failure")
+
+        executor.build_vidstab_detect_command.side_effect = lambda **kw: ["-vf", kw["video_filter"]]
+        executor.run_analysis.side_effect = detect
+        executor.run.side_effect = encode
+        errors = {
+            "filter": FileNotFoundError,
+            "analysis_interrupt": KeyboardInterrupt,
+            "encode": FFmpegError,
+        }
+        with pytest.raises(errors[failure]) if failure else contextlib.nullcontext():
+            mock_transcoder.transcode_video(
+                video_file,
+                metadata=mock_metadata,
+                stabilize=True,
+                lut_path=str(tmp_path / "missing.cube") if failure == "filter" else None,
+            )
+        assert len(paths) == 1 and not paths[0].exists()
+
+    def test_stabilization_preserves_existing_motion_data(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        previous = tmp_path / "vidstab_1.trf"
+        previous.write_text("previous")
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, stabilize=True)
+        assert previous.read_text() == "previous"
+
+    def test_stabilization_is_measured_once_across_both_retries(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        executor = mock_transcoder.executor
+        executor.run.side_effect = [
+            FFmpegError("No such filter: drawtext"),
+            FFmpegError("hardware unavailable"),
+            None,
+        ]
+        with patch.object(
+            mock_transcoder, "_build_transcode_cmd", return_value=["ffmpeg"]
+        ) as build:
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, stabilize=True, watermark_text="hello"
+            )
+
+        executor.run_analysis.assert_called_once()
+        assert [call.args[3].video_codec for call in build.call_args_list] == [
+            "hevc_videotoolbox",
+            "hevc_videotoolbox",
+            "libx265",
+        ]
+        videos = [call.args[4] for call in build.call_args_list]
+        assert "drawtext=" in videos[0] and "drawtext=" not in videos[1]
+        assert "vidstabtransform=" in videos[1] and videos[1] == videos[2]
+        mock_transcoder.job_repo.mark_completed.assert_called_once()
+        mock_transcoder.job_repo.mark_failed.assert_not_called()
 
     def test_stabilize_strength_parameter_passed(
         self,
@@ -520,10 +561,10 @@ class TestTranscoderVidstab:
                     return_value=mock_metadata,
                 ),
                 patch(
-                    "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                    "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
                 ) as mock_detect,
                 patch(
-                    "tubearchive.domain.media.transcoder.create_vidstab_transform_filter",
+                    "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter",
                 ) as mock_transform,
             ):
                 mock_detect.return_value = "vidstabdetect"
@@ -531,13 +572,12 @@ class TestTranscoderVidstab:
                 mock_transcoder.executor.run.return_value = None
                 mock_transcoder.executor.run_analysis.return_value = ""
                 mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-                with contextlib.suppress(Exception):
-                    mock_transcoder.transcode_video(
-                        video_file,
-                        stabilize=True,
-                        stabilize_strength=strength,
-                        stabilize_crop="crop",
-                    )
+                mock_transcoder.transcode_video(
+                    video_file,
+                    stabilize=True,
+                    stabilize_strength=strength,
+                    stabilize_crop="crop",
+                )
 
                 # StabilizeStrength enum으로 변환되어 전달되는지 확인
                 from tubearchive.infra.ffmpeg.effects import StabilizeStrength
@@ -618,17 +658,18 @@ class TestTranscoderSilenceAnalysis:
                 return_value=("vf", "af"),
             ),
             patch(
-                "tubearchive.infra.ffmpeg.effects.create_silence_detect_filter",
+                "tubearchive.domain.media.analyzers.silence.create_silence_detect_filter",
                 return_value="silencedetect",
             ),
-            patch("tubearchive.infra.ffmpeg.effects.parse_silence_segments", return_value=[]),
+            patch(
+                "tubearchive.domain.media.analyzers.silence.parse_silence_segments", return_value=[]
+            ),
         ):
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_silence_detection_command.return_value = ["ffmpeg"]
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             mock_transcoder.executor.build_silence_detection_command.assert_called_once()
 
@@ -652,8 +693,7 @@ class TestTranscoderSilenceAnalysis:
         ):
             mock_transcoder.executor.run.return_value = None
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             # 무음 분석 명령이 호출되지 않아야 함
             mock_transcoder.executor.build_silence_detection_command.assert_not_called()
@@ -676,7 +716,7 @@ class TestTranscoderSilenceAnalysis:
                 return_value=("vf", "af"),
             ),
             patch(
-                "tubearchive.infra.ffmpeg.effects.create_silence_detect_filter",
+                "tubearchive.domain.media.analyzers.silence.create_silence_detect_filter",
                 return_value="silencedetect",
             ),
         ):
@@ -684,8 +724,7 @@ class TestTranscoderSilenceAnalysis:
             mock_transcoder.executor.run_analysis.side_effect = FFmpegError("silence fail")
             mock_transcoder.executor.build_silence_detection_command.return_value = ["ffmpeg"]
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             # 실패해도 build_transcode_command는 호출됨 (트랜스코딩 진행)
             mock_transcoder.executor.build_transcode_command.assert_called()

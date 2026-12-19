@@ -25,7 +25,7 @@ from tubearchive.domain.media.detector import (
 from tubearchive.domain.media.transcoder import Transcoder
 from tubearchive.domain.models.clip import ClipInfo
 from tubearchive.domain.models.video import FadeConfig, VideoFile, VideoMetadata
-from tubearchive.infra.ffmpeg.effects import SilenceSegment
+from tubearchive.infra.ffmpeg.parsers import SilenceSegment
 from tubearchive.shared.progress import MultiProgressBar, ProgressInfo
 
 logger = logging.getLogger(__name__)
