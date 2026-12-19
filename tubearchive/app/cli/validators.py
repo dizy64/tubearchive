@@ -211,6 +211,22 @@ def _resolve_template_path(template_arg: str | Path | None) -> Path | None:
     return template
 
 
+def parse_timelapse_speed(value: str) -> int:
+    """CLI와 프리셋에서 같은 배속 범위와 숫자 형식을 적용한다."""
+    from tubearchive.infra.ffmpeg.effects import TIMELAPSE_MAX_SPEED, TIMELAPSE_MIN_SPEED
+
+    try:
+        speed = int(value.lower().rstrip("x"))
+    except ValueError:
+        raise ValueError(f"Invalid timelapse speed format: {value}") from None
+    if not TIMELAPSE_MIN_SPEED <= speed <= TIMELAPSE_MAX_SPEED:
+        raise ValueError(
+            f"Timelapse speed must be between {TIMELAPSE_MIN_SPEED}x and "
+            f"{TIMELAPSE_MAX_SPEED}x, got {speed}x"
+        )
+    return speed
+
+
 def validate_args(
     args: argparse.Namespace,
     device_luts: dict[str, str] | None = None,
@@ -221,7 +237,7 @@ def validate_args(
 ) -> ValidatedArgs:
     """CLI 인자를 검증하고 :class:`ValidatedArgs` 로 변환한다.
 
-    각 설정의 우선순위: **CLI 옵션 > 환경변수 > config.toml > 기본값**.
+    각 설정의 우선순위: **CLI 옵션 > 프리셋 > 환경변수 > config.toml > 기본값**.
     ``get_default_*()`` 헬퍼가 환경변수·config.toml을 이미 반영하므로,
     여기서는 CLI 인자가 명시되었는지만 확인한다.
 
@@ -305,6 +321,9 @@ def validate_args(
     if parallel < 1:
         parallel = 1
 
+    # 프리셋에서 직접 끈 효과는 이전 단계에서 물려받은 강도나 환경변수로 다시 켜지지 않는다.
+    disabled: set[str] = getattr(args, "preset_disabled", set())
+
     # denoise 설정 (CLI 인자 > 환경 변수 > 기본값)
     denoise_flag = bool(getattr(args, "denoise", False))
     denoise_level = getattr(args, "denoise_level", None)
@@ -316,9 +335,12 @@ def validate_args(
     if env_denoise_level is not None or env_denoise:
         denoise_flag = True
 
+    if "denoise" in disabled:
+        denoise_flag = False
+
     # normalize_audio 설정 (CLI 인자 > 환경 변수 > 기본값)
     normalize_audio = bool(getattr(args, "normalize_audio", False)) or get_default_normalize_audio()
-    if audio_master is not None:
+    if audio_master is not None or "normalize_audio" in disabled:
         normalize_audio = False
 
     # 외부 마이크 오디오 치환/싱크 옵션
@@ -496,7 +518,7 @@ def validate_args(
     bgm_path_arg = getattr(args, "bgm", None)
     bgm_path: Path | None = None
     if bgm_path_arg:
-        bgm_path = Path(bgm_path_arg).expanduser()
+        bgm_path = expand_path(bgm_path_arg, "--bgm")
         if not bgm_path.is_file():
             raise FileNotFoundError(f"BGM file not found: {bgm_path_arg}")
     else:
@@ -514,7 +536,7 @@ def validate_args(
         bgm_volume = env_bgm_volume if env_bgm_volume is not None else 0.2
 
     bgm_loop_arg = getattr(args, "bgm_loop", False)
-    bgm_loop = bgm_loop_arg or get_default_bgm_loop()
+    bgm_loop = bgm_loop_arg or ("bgm_loop" not in disabled and get_default_bgm_loop())
 
     # stabilize 설정 (CLI 인자 > 환경 변수 > 기본값)
     # --stabilize-strength 또는 --stabilize-crop 지정 시 암묵적으로 활성화
@@ -529,6 +551,8 @@ def validate_args(
         or stabilize_crop_arg is not None
         or env_stabilize
     )
+    if "stabilize" in disabled:
+        stabilize_flag = False
     resolved_stabilize_strength = stabilize_strength_arg or env_stabilize_strength or "medium"
     resolved_stabilize_crop = stabilize_crop_arg or env_stabilize_crop or "crop"
 
@@ -571,19 +595,7 @@ def validate_args(
     # 타임랩스 옵션 검증
     timelapse_speed: int | None = None
     if hasattr(args, "timelapse") and args.timelapse:
-        timelapse_str = args.timelapse.lower().rstrip("x")
-        try:
-            timelapse_speed = int(timelapse_str)
-        except ValueError:
-            raise ValueError(f"Invalid timelapse speed format: {args.timelapse}") from None
-
-        from tubearchive.infra.ffmpeg.effects import TIMELAPSE_MAX_SPEED, TIMELAPSE_MIN_SPEED
-
-        if timelapse_speed < TIMELAPSE_MIN_SPEED or timelapse_speed > TIMELAPSE_MAX_SPEED:
-            raise ValueError(
-                f"Timelapse speed must be between {TIMELAPSE_MIN_SPEED}x and "
-                f"{TIMELAPSE_MAX_SPEED}x, got {timelapse_speed}x"
-            )
+        timelapse_speed = parse_timelapse_speed(args.timelapse)
 
     timelapse_audio: bool = getattr(args, "timelapse_audio", False)
     timelapse_resolution: str | None = getattr(args, "timelapse_resolution", None)
@@ -605,7 +617,7 @@ def validate_args(
     auto_lut_flag = getattr(args, "auto_lut", None)
     no_auto_lut_flag = getattr(args, "no_auto_lut", False)
     # --no-auto-lut이 --auto-lut보다 우선 (명시적 비활성화)
-    if no_auto_lut_flag:
+    if no_auto_lut_flag or "auto_lut" in disabled:
         if auto_lut_flag:
             logger.warning("--auto-lut and --no-auto-lut both set; --no-auto-lut wins")
         auto_lut = False
@@ -626,6 +638,8 @@ def validate_args(
     resolved_video_denoise_level = video_denoise_level_arg or env_video_denoise_level or "medium"
     if video_denoise_level_arg is not None:
         video_denoise = True
+    if "video_denoise" in disabled:
+        video_denoise = False
 
     # 화이트밸런스 (CLI > 환경변수 > 기본값)
     # --wb-preset 지정 시 Kelvin 변환, --wb-kelvin은 직접 사용
@@ -647,7 +661,7 @@ def validate_args(
     auto_wb_flag = getattr(args, "auto_white_balance", None)
     no_auto_wb_flag = getattr(args, "no_auto_white_balance", False)
     # --no-auto-wb이 --auto-wb보다 우선 (명시적 비활성화)
-    if no_auto_wb_flag:
+    if no_auto_wb_flag or "auto_white_balance" in disabled:
         if auto_wb_flag:
             logger.warning("--auto-wb and --no-auto-wb both set; --no-auto-wb wins")
         auto_white_balance = False

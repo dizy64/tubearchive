@@ -104,7 +104,7 @@ class TimelapseGenerator:
 
         # 해상도 변환 (지정된 경우)
         if resolution:
-            target_width, target_height = self._parse_resolution(resolution)
+            target_width, target_height = self.parse_resolution(resolution)
             scale_filter = (
                 f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,"
                 f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2"
@@ -167,7 +167,8 @@ class TimelapseGenerator:
         logger.info(f"Timelapse generated: {output_path}")
         return output_path
 
-    def _parse_resolution(self, resolution: str) -> tuple[int, int]:
+    @staticmethod
+    def parse_resolution(resolution: str) -> tuple[int, int]:
         """
         해상도 문자열을 (width, height) 튜플로 변환.
 
