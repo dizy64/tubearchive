@@ -255,11 +255,22 @@ def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path) -> No
         ["--watch", str(watch), "--upload", "--codec", "vp9", "--output-dir", str(tmp_path)]
     )
     with patch("tubearchive.app.cli.watch.run_pipeline", return_value=Path()) as run:
-        for name in ("a.mp4", "b.mp4"):
+        for name in ("a.mp4", "가" * 83 + ".mp4"):
             _run_watch_pipeline(watch / name, parsed, validate_args(parsed))
     first, second = [call.args[0].output for call in run.call_args_list]
     assert first != second
     assert first.parent == second.parent == tmp_path
+    assert len(second.name.encode("utf-8")) <= 255
+
+
+def test_watch_upload_rejects_fixed_output_before_monitoring(tmp_path: Path) -> None:
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+    parsed = create_parser().parse_args(
+        ["--watch", str(watch), "--upload", "--codec", "vp9", "-o", str(tmp_path / "out.mp4")]
+    )
+    with pytest.raises(ValueError, match="--output-dir"):
+        validate_args(parsed)
 
 
 def test_single_codec_upload_dry_run_reports_no_reuse(

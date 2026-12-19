@@ -659,6 +659,8 @@ def validate_args(
                 archive = get_default_archive_destination()
             if archive is not None:
                 _check_watch_destination(watch_paths, archive)
+            if args.upload and output is not None:
+                raise ValueError("감시 업로드에서는 파일별로 출력하므로 --output-dir을 사용하세요.")
 
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)
