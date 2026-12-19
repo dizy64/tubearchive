@@ -623,7 +623,7 @@ class TestMerger:
         assert out.read_bytes() == b"new"
         assert out.stat().st_mode & 0o777 == 0o600
 
-    @pytest.mark.parametrize(("mode", "expected"), [(0o640, 0o600), (0o644, 0o644)])
+    @pytest.mark.parametrize(("mode", "expected"), [(0o640, 0o600), (0o604, 0o600), (0o644, 0o644)])
     def test_replacement_does_not_transfer_group_access(
         self, tmp_path: Path, mode: int, expected: int
     ) -> None:
@@ -641,6 +641,21 @@ class TestMerger:
 
         restrict_replacement_mode(os.stat_result(before), candidate)
         assert stat.S_IMODE(candidate.stat().st_mode) == expected
+
+    def test_link_candidate_cannot_change_target_permissions(self, tmp_path: Path) -> None:
+        from tubearchive.infra.storage import restrict_replacement_mode
+
+        previous = tmp_path / "out.mp4"
+        previous.touch()
+        previous.chmod(0o600)
+        target = tmp_path / "another.mp4"
+        target.touch()
+        target.chmod(0o644)
+        link = tmp_path / "subtitled.mp4"
+        link.symlink_to(target)
+        with pytest.raises(ValueError, match="일반 파일"):
+            restrict_replacement_mode(previous.stat(), link)
+        assert target.stat().st_mode & 0o777 == 0o644
 
     def test_failed_copy_does_not_replace_previous_output(
         self, merger: Merger, tmp_path: Path

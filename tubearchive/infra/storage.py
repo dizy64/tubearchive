@@ -2,6 +2,7 @@
 
 import logging
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -34,12 +35,15 @@ def network_mounts() -> list[Path]:
 
 def restrict_replacement_mode(previous: os.stat_result, candidate: Path) -> None:
     """교체 전 파일보다 새 파일의 POSIX 접근 권한을 넓히지 않는다."""
-    current = candidate.stat()
+    current = candidate.stat(follow_symlinks=False)
+    if not stat.S_ISREG(current.st_mode) or current.st_nlink != 1:
+        raise ValueError("교체할 임시 결과는 링크가 없는 일반 파일이어야 합니다.")
     if previous.st_uid != current.st_uid:
         raise PermissionError("소유자가 다른 출력은 교체할 수 없습니다.")
     mode = previous.st_mode & current.st_mode & 0o777
     if previous.st_gid != current.st_gid:
-        # 그룹이 바뀌면 일반 사용자에게도 열려 있던 권한까지만 허용한다.
-        mode &= 0o707 | ((mode & 0o007) << 3)
+        # 그룹이 바뀌면 이전 그룹과 그 밖의 사용자 양쪽에 허용된 권한만 남긴다.
+        shared = (mode >> 3) & mode & 0o007
+        mode = (mode & 0o700) | (shared << 3) | shared
     if mode != current.st_mode & 0o7777:
-        candidate.chmod(mode)
+        candidate.chmod(mode, follow_symlinks=False)
