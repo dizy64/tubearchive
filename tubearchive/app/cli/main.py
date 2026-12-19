@@ -554,6 +554,10 @@ def main() -> None:
             return
 
         if args.upload_only:
+            if args.codec is not None:
+                raise ValueError(
+                    "--upload-only는 변환 없이 전송하므로 --codec과 함께 쓸 수 없습니다."
+                )
             cmd_upload_only(args, hooks=config.hooks)
             return
 

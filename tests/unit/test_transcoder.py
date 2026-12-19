@@ -815,11 +815,63 @@ class TestTranscoderFallback:
             id=83, status=JobStatus.COMPLETED, temp_file_path=existing_path
         )
         mock_transcoder.video_repo.get_by_path.return_value = MagicMock(id=1)
-        result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
         assert result == (existing_path, 1, None)
         assert mock_transcoder.completed_job_id == 83
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
+
+    def test_resume_reencodes_when_switching_back_to_hevc(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+    ) -> None:
+        from tubearchive.domain.models.job import JobStatus
+
+        previous = tmp_path / "existing.mp4"
+        previous.touch()
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
+        )
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="av1"):
+            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+
+        assert mock_transcoder.completed_job_id == 1
+        mock_transcoder.executor.run.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("codec", "encoders"),
+        [
+            ("av1", ["av1_videotoolbox", "libsvtav1"]),
+            ("h264", ["h264_videotoolbox", "libx264"]),
+            ("vp9", ["libvpx-vp9"]),
+        ],
+    )
+    def test_encoder_retry_preserves_codec(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        codec: str,
+        encoders: list[str],
+    ) -> None:
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        mock_transcoder.executor.run.side_effect = [
+            FFmpegError("encoder unavailable", stderr="Unknown encoder"),
+            None,
+        ]
+        with patch("tubearchive.infra.ffmpeg.profiles._av1_hardware_available", return_value=True):
+            if codec == "vp9":
+                with pytest.raises(FFmpegError):
+                    mock_transcoder.transcode_video(video_file, metadata=mock_metadata, codec=codec)
+            else:
+                mock_transcoder.transcode_video(video_file, metadata=mock_metadata, codec=codec)
+        calls = mock_transcoder.executor.build_transcode_command.call_args_list
+        assert [call.kwargs["profile"].video_codec for call in calls] == encoders
 
     def test_resume_rebuilds_full_clip_without_seeking(
         self,

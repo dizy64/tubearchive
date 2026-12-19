@@ -11,6 +11,8 @@ from tubearchive.app.cli.audio_master_options import validate_audio_master_optio
 from tubearchive.app.cli.parser import DEFAULT_DUPLICATE_THRESHOLD, parse_schedule_datetime
 from tubearchive.config import (
     HooksConfig,
+    get_default_archive_destination,
+    get_default_archive_policy,
     get_default_auto_lut,
     get_default_auto_white_balance,
     get_default_backup_include_originals,
@@ -18,6 +20,7 @@ from tubearchive.config import (
     get_default_bgm_loop,
     get_default_bgm_path,
     get_default_bgm_volume,
+    get_default_codec,
     get_default_denoise,
     get_default_denoise_level,
     get_default_fade_duration,
@@ -161,22 +164,60 @@ class ValidatedArgs:
     has_preset: bool = False
     skip_duplicates: bool = False
     duplicate_threshold: float = DEFAULT_DUPLICATE_THRESHOLD
+    # 미지정 상태를 보존해 단일 파일 원본 업로드와 명시적 HEVC 변환을 구분한다.
+    codec: str | None = None
 
 
 class PresetError(ValueError):
     """프리셋 정의나 조합에 한정된 입력 오류."""
 
 
+def _check_watch_destination(watch_paths: list[Path], directory: Path) -> None:
+    """아직 생성되지 않은 보관 폴더도 실제 상위 경로로 감시 루트와 대조한다."""
+    directory = directory.resolve()
+    for parent in (directory, *directory.parents):
+        if parent.is_dir() and any(parent.samefile(root) for root in watch_paths):
+            raise ValueError(f"영상을 다시 처리하지 않도록 감시 폴더 밖에 저장하세요: {directory}")
+
+
 def direct_upload_if_single(args: ValidatedArgs) -> bool:
     """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
     return (
         args.upload
+        and args.codec is None
         and not args.skip_duplicates
         and args.external_audio_path is None
         and args.external_audio_dir is None
         and args.template_intro is None
         and args.template_outro is None
     )
+
+
+def _validate_watch_outputs(args: ValidatedArgs) -> None:
+    """감시 이벤트는 한 파일씩 처리하므로 원본 직접 전송 여부로 출력 위치를 판단한다."""
+    if args.detect_silence:
+        return
+
+    # 다른 실행이 남긴 중간 영상도 감시 대상에 들어오면 원본으로 전송될 수 있다.
+    from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
+
+    _check_watch_destination(args.watch_paths, TEMP_ROOT)
+    direct = direct_upload_if_single(args)
+    if not direct or args.split_duration or args.split_size:
+        directory = args.output.parent if args.output else args.output_dir or Path.cwd()
+        _check_watch_destination(args.watch_paths, directory)
+    if direct:
+        return
+
+    if args.timelapse_speed and args.output and args.output_dir:
+        _check_watch_destination(args.watch_paths, args.output_dir)
+    archive = args.archive_originals
+    if archive is None and get_default_archive_policy() == "move":
+        archive = get_default_archive_destination()
+    if archive is not None:
+        _check_watch_destination(args.watch_paths, archive)
+    if args.upload and args.output is not None:
+        raise ValueError("감시 업로드에서는 파일별로 출력하므로 --output-dir을 사용하세요.")
 
 
 def _resolve_set_thumbnail_path(
@@ -605,19 +646,10 @@ def validate_args(
     sort_key_str: str = getattr(args, "sort", None) or "time"
     reorder_flag: bool = getattr(args, "reorder", False)
 
-    # 영상 분할 옵션
+    # 자동 생성된 영상이 감시 입력으로 다시 들어가지 않도록 출력 경로를 확인한다.
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
-    if watch_mode and (split_duration or split_size):
-        part_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
-        # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
-        if any(
-            parent.samefile(root)
-            for root in watch_paths
-            for parent in (part_dir, *part_dir.parents)
-        ):
-            raise ValueError("분할 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
-
+    codec = getattr(args, "codec", None) or get_default_codec()
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)
     archive_originals: Path | None = None
@@ -759,6 +791,7 @@ def validate_args(
         skip_duplicates=skip_duplicates,
         duplicate_threshold=getattr(args, "duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD),
         keep_temp=args.keep_temp,
+        codec=codec,
         dry_run=args.dry_run,
         denoise=denoise_flag,
         denoise_level=resolved_denoise_level,
@@ -849,4 +882,6 @@ def validate_args(
         raise PresetError(
             "감시 중 원본 직접 업로드에는 프리셋이 적용되지 않습니다. --upload를 해제하세요."
         )
+    if watch_mode:
+        _validate_watch_outputs(validated)
     return validated

@@ -100,6 +100,7 @@ def _apply_post_merge_processing(
             burned_path = _apply_subtitle_burn(
                 input_path=final_path,
                 subtitle_path=subtitle_path,
+                codec=validated_args.codec,
             )
             # 원본을 burned 파일로 교체하여 --output 경로를 유지
             restrict_replacement_mode(final_path.stat(), burned_path)
@@ -349,16 +350,20 @@ def timelapse_output_path(video: Path, speed: int, directory: Path | None) -> Pa
 def _apply_subtitle_burn(
     input_path: Path,
     subtitle_path: Path,
+    codec: str | None = None,
 ) -> Path:
     """자막을 비디오에 하드코딩한다."""
     from tubearchive.domain.media.subtitle import build_subtitle_filter
+    from tubearchive.infra.ffmpeg.profiles import get_profiles
 
     output_path = subtitle_burn_path(input_path)
     subtitle_filter = build_subtitle_filter(subtitle_path)
 
     logger.info("Applying hardcoded subtitle: %s", output_path.name)
     last_stderr = ""
-    for codec in ("hevc_videotoolbox", "libx265"):
+    for profile in get_profiles(codec or "hevc"):
+        # 코덱 미지정 시 자막 인코더의 기본 품질 설정을 사용한다.
+        video_args = profile.video_args() if codec else ["-c:v", profile.video_codec]
         cmd = [
             "ffmpeg",
             "-y",
@@ -368,8 +373,7 @@ def _apply_subtitle_burn(
             subtitle_filter,
             "-c:a",
             "copy",
-            "-c:v",
-            codec,
+            *video_args,
             str(output_path),
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -377,8 +381,10 @@ def _apply_subtitle_burn(
             return output_path
         last_stderr = result.stderr
         output_path.unlink(missing_ok=True)
-        if codec == "hevc_videotoolbox":
-            logger.warning("VideoToolbox subtitle burn failed; trying libx265 fallback")
+        if "videotoolbox" in profile.video_codec:
+            logger.warning(
+                "Subtitle burn failed with %s, retrying in software", profile.video_codec
+            )
 
     from tubearchive.infra.ffmpeg.executor import FFmpegError
 

@@ -1,7 +1,7 @@
 """메타데이터 기반 FFmpeg 인코딩 프로파일.
 
 영상의 색 공간(BT.709 / BT.2020)과 전달 함수(SDR / HLG / PQ)를 기준으로
-적절한 HEVC 10-bit 인코딩 파라미터 세트를 제공한다.
+기본 HEVC 10-bit 프로파일과 코덱별 SDR 인코더를 제공한다.
 
 프로파일:
     - ``PROFILE_SDR``: BT.709 SDR (기본, concat 호환)
@@ -10,14 +10,16 @@
     - ``PROFILE_FALLBACK_LIBX265``: VideoToolbox 실패 시 소프트웨어 폴백
 """
 
-from dataclasses import dataclass
+import subprocess
+from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from tubearchive.infra.ffmpeg.effects import HDR_TRANSFER_HLG, HDR_TRANSFER_PQ
 
 
 @dataclass(frozen=True)
 class EncodingProfile:
-    """HEVC 인코딩 프로파일.
+    """영상·오디오 인코딩 프로파일.
 
     코덱·비트레이트·색 공간 등을 하나의 프로파일로 묶어
     :meth:`to_ffmpeg_args` 로 FFmpeg 명령줄 인자를 생성한다.
@@ -25,7 +27,7 @@ class EncodingProfile:
 
     name: str
     video_codec: str
-    video_bitrate: str
+    video_bitrate: str | None
     pixel_format: str
     audio_codec: str
     audio_bitrate: str
@@ -37,16 +39,9 @@ class EncodingProfile:
     extra_args: tuple[str, ...] = ()
 
     def to_ffmpeg_args(self) -> list[str]:
-        """FFmpeg 인자 목록 생성."""
-        args = [
-            "-c:v",
-            self.video_codec,
-            "-b:v",
-            self.video_bitrate,
-            "-pix_fmt",
-            self.pixel_format,
-            "-r",
-            self.frame_rate,
+        """영상과 AAC 오디오를 함께 인코딩한다."""
+        return [
+            *self.video_args(),
             "-c:a",
             self.audio_codec,
             "-b:a",
@@ -55,6 +50,12 @@ class EncodingProfile:
             self.audio_sample_rate,
         ]
 
+    def video_args(self) -> list[str]:
+        """자막을 입힐 때도 같은 영상 설정을 사용하고 오디오는 복사한다."""
+        args = ["-c:v", self.video_codec]
+        if self.video_bitrate is not None:
+            args.extend(["-b:v", self.video_bitrate])
+        args.extend(["-pix_fmt", self.pixel_format, "-r", self.frame_rate])
         if self.color_primaries:
             args.extend(["-color_primaries", self.color_primaries])
         if self.color_transfer:
@@ -156,6 +157,88 @@ def select_profile(
     return PROFILE_SDR
 
 
-def get_fallback_profile() -> EncodingProfile:
-    """VideoToolbox 실패 시 폴백 프로파일 반환."""
-    return PROFILE_FALLBACK_LIBX265
+# 앞에서부터 시도하며, 하드웨어 가속이 실패해도 같은 코덱으로만 재시도한다.
+CODEC_PROFILES: dict[str, tuple[EncodingProfile, ...]] = {
+    "hevc": (PROFILE_SDR, PROFILE_FALLBACK_LIBX265),
+    "av1": (
+        replace(
+            PROFILE_SDR,
+            name="AV1 VideoToolbox",
+            video_codec="av1_videotoolbox",
+            extra_args=("-color_range", "tv"),
+        ),
+        replace(
+            PROFILE_SDR,
+            name="SVT-AV1",
+            video_codec="libsvtav1",
+            video_bitrate=None,
+            pixel_format="yuv420p10le",
+            extra_args=("-crf", "30", "-preset", "6", "-color_range", "tv"),
+        ),
+    ),
+    "vp9": (
+        replace(
+            PROFILE_SDR,
+            name="VP9",
+            video_codec="libvpx-vp9",
+            video_bitrate="0",
+            pixel_format="yuv420p",
+            extra_args=("-crf", "31", "-cpu-used", "2", "-color_range", "tv"),
+        ),
+    ),
+    "h264": (
+        replace(
+            PROFILE_SDR,
+            name="H.264 VideoToolbox",
+            video_codec="h264_videotoolbox",
+            pixel_format="yuv420p",
+            extra_args=("-color_range", "tv"),
+        ),
+        replace(
+            PROFILE_SDR,
+            name="H.264 libx264",
+            video_codec="libx264",
+            video_bitrate=None,
+            pixel_format="yuv420p",
+            extra_args=("-crf", "23", "-preset", "medium", "-color_range", "tv"),
+        ),
+    ),
+}
+
+
+@lru_cache(maxsize=8)
+def _av1_hardware_available(ffmpeg_path: str) -> bool:
+    """목록에 있는 인코더도 장치 초기화에 실패할 수 있어 한 프레임으로 확인한다."""
+    cmd = [
+        ffmpeg_path,
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=3840x2160:r=30000/1001",
+        "-frames:v",
+        "1",
+        *CODEC_PROFILES["av1"][0].video_args(),
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=5).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def get_profiles(codec: str, *, ffmpeg_path: str = "ffmpeg") -> tuple[EncodingProfile, ...]:
+    """지원되는 인코더를 시도할 순서로 반환한다."""
+    profiles = CODEC_PROFILES[codec]
+    if codec == "av1" and not _av1_hardware_available(ffmpeg_path):
+        return profiles[1:]
+    return profiles
+
+
+def get_fallback_profile(codec: str = "hevc") -> EncodingProfile:
+    """선택한 코덱의 소프트웨어 프로파일을 반환한다."""
+    return CODEC_PROFILES[codec][-1]

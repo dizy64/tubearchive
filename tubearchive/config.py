@@ -29,11 +29,13 @@ from pathlib import Path
 from typing import Any, Literal, cast, get_args, get_origin, get_type_hints
 
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
+from tubearchive.infra.ffmpeg.profiles import CODEC_PROFILES
 
 logger = logging.getLogger(__name__)
 
 # 환경변수 매핑
 ENV_OUTPUT_DIR = "TUBEARCHIVE_OUTPUT_DIR"
+ENV_CODEC = "TUBEARCHIVE_CODEC"
 ENV_PARALLEL = "TUBEARCHIVE_PARALLEL"
 ENV_DB_PATH = "TUBEARCHIVE_DB_PATH"
 ENV_YOUTUBE_CLIENT_SECRETS = "TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS"
@@ -88,6 +90,7 @@ ENV_NOTIFY_SLACK = "TUBEARCHIVE_NOTIFY_SLACK"
 ENV_SLACK_WEBHOOK_URL = "TUBEARCHIVE_SLACK_WEBHOOK_URL"
 
 
+OUTPUT_CODECS = tuple(CODEC_PROFILES)
 PROGRESS_MODES = ("simple", "rich", "tui")
 _LEVELS = ("light", "medium", "heavy")
 _CROPS = ("crop", "expand")
@@ -142,6 +145,7 @@ def _setting[T](
     env: str | None = None,
     *,
     choices: tuple[str, ...] = (),
+    strict_choices: bool = False,
     int_keywords: tuple[str, ...] = (),
     minimum: int | None = None,
     maximum: int | None = None,
@@ -160,6 +164,7 @@ def _setting[T](
         metadata={
             "env": env,
             "choices": choices,
+            "strict_choices": strict_choices,
             "int_keywords": int_keywords,
             "minimum": minimum,
             "maximum": maximum,
@@ -177,6 +182,10 @@ def _setting[T](
 
 @dataclass(frozen=True)
 class GeneralConfig:
+    # 잘못된 코덱을 미지정으로 처리하면 단일 파일을 원본 그대로 전송할 수 있다.
+    codec: str | None = _setting(
+        None, ENV_CODEC, choices=OUTPUT_CODECS, strict_choices=True, pcm=True
+    )
     progress: str | None = _setting(None, choices=PROGRESS_MODES, pcm=True)
     output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, env_parse=_directory, pcm=True)
     # 일반 TOML은 기존대로 정수를 보존하고 작업자 수를 결정할 때와 PCM 검증에서만 양수를 요구한다.
@@ -414,6 +423,8 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
             return None
         raw = float(raw)
 
+    if spec.get("strict_choices") and raw not in spec["choices"]:
+        raise ValueError(f"{name}: {', '.join(spec['choices'])} 중 하나를 지정하세요.")
     # bool은 int의 하위 타입이지만 TOML에서는 서로 바꿔 쓸 수 없다.
     if type(raw) is not kind:
         _warn_type(name, kind.__name__, raw)
@@ -608,6 +619,10 @@ def load_config(
 
     general_data = raw.get("general", {})
     # [[general]] 오타로 master 요청이 사라져 일반 병합에 진입하지 않게 한다.
+    if isinstance(general_data, list) and any(
+        isinstance(item, dict) and "codec" in item for item in general_data
+    ):
+        raise ValueError("codec은 [[general]] 대신 [general]에 지정하세요.")
     sections = general_data if isinstance(general_data, list) else [general_data]
     config_master = any(
         isinstance(section, dict)
@@ -683,7 +698,9 @@ class ConfigDefaults[T]:
     def get(self) -> T:
         raw = os.environ.get(self.env_key)
         fallback = cast(T, self.spec.get("fallback"))
-        if raw is None or (raw == "" and self.kind is not bool):
+        if raw is None or (
+            raw == "" and self.kind is not bool and not self.spec.get("strict_choices")
+        ):
             return fallback
 
         # 환경변수 문자열을 TOML과 같은 타입으로 바꾼 후 동일한 제약을 적용한다.
@@ -708,12 +725,15 @@ class ConfigDefaults[T]:
                 return cast(T, convert(parsed))
             return cast(T, parsed)
         except ValueError, OverflowError:
+            if self.spec.get("strict_choices"):
+                raise
             logger.warning("%s 값 오류, 기본값 사용", self.env_key)
             return fallback
 
 
 # 기존 이름과 반환 타입은 정적으로 내보내고 옵션의 규칙과 기본값은 필드에서만 읽는다.
 get_default_output_dir = ConfigDefaults[Path | None].bind(GeneralConfig, "output_dir")
+get_default_codec = ConfigDefaults[str | None].bind(GeneralConfig, "codec")
 get_default_parallel = ConfigDefaults[int].bind(GeneralConfig, "parallel")
 get_default_denoise = ConfigDefaults[bool].bind(GeneralConfig, "denoise")
 get_default_denoise_level = ConfigDefaults[str | None].bind(GeneralConfig, "denoise_level")

@@ -719,6 +719,16 @@ def _run_ffprobe(video_path: Path, *, ffprobe_path: str = "ffprobe") -> dict[str
         raise RuntimeError(f"Failed to parse ffprobe output: {e}") from e
 
 
+def probe_video_codec(video_path: Path, *, ffprobe_path: str = "ffprobe") -> str | None:
+    """재개할 임시 영상의 코덱을 촬영 기기 분석 없이 확인한다."""
+    data = _run_ffprobe(video_path, ffprobe_path=ffprobe_path)
+    for stream in data.get("streams", []):
+        if stream.get("codec_type") == "video":
+            codec = stream.get("codec_name")
+            return codec if isinstance(codec, str) else None
+    return None
+
+
 def get_video_creation_time(video_path: Path) -> datetime | None:
     """영상 파일의 촬영 시각을 UTC datetime으로 반환한다.
 

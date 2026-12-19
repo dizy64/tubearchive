@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.app.tui.models import TuiOptionState
+from tubearchive.config import get_default_codec
 from tubearchive.shared.validators import parse_clip_adjust_list
 
 
@@ -171,8 +172,9 @@ def build_validated_args(
             if state.upload_playlists is not None
             else None
         ),
-        # 나머지 필드: TUI에서 미노출 → 기본값
         parallel=state.parallel,
+        # 대시보드에 코덱 선택기가 없어 설정 파일과 환경변수 값을 사용한다.
+        codec=get_default_codec(),
     )
 
 

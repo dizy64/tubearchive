@@ -71,6 +71,21 @@ def _make_validated_args(tmp_path: Path) -> MagicMock:
 class TestCanSkipTranscoding:
     """``_can_skip_transcoding`` 의 긍정·부정 분기 검증."""
 
+    @pytest.mark.parametrize("codec", ["av1", "h264", "vp9"])
+    def test_requested_codec_prevents_hevc_copy(self, tmp_path: Path, codec: str) -> None:
+        with patch(
+            "tubearchive.app.cli.pipeline.transcode.detect_metadata",
+            return_value=_profile_sdr_metadata(),
+        ):
+            can_skip, _, _ = _can_skip_transcoding(
+                [_make_video_file(tmp_path)],
+                TranscodeOptions(codec=codec),
+                _make_validated_args(tmp_path),
+                None,
+                None,
+            )
+        assert not can_skip
+
     def test_eligible_when_all_match(self, tmp_path: Path) -> None:
         """입력 메타가 모두 PROFILE_SDR과 정합 + 필터 비활성 → 스킵 가능."""
         files = [_make_video_file(tmp_path, "a.mp4"), _make_video_file(tmp_path, "b.mp4")]

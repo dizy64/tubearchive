@@ -1,7 +1,7 @@
 """영상 트랜스코딩 엔진.
 
 입력 영상을 HEVC 10-bit(p010le) BT.709 SDR 프로파일로 변환한다.
-VideoToolbox 하드웨어 가속을 우선 사용하고, 실패 시 libx265로 폴백한다.
+지원하는 코덱은 VideoToolbox를 우선 사용하고, 실패 시 같은 코덱의 소프트웨어 인코더를 사용한다.
 
 주요 기능:
     - 세로 영상 → 가로(3840x2160) 레이아웃 자동 변환 (블러 배경)
@@ -29,7 +29,7 @@ from tubearchive.domain.media.audio_sync import (
     calculate_clap_sync_offset,
     select_external_audio_candidate,
 )
-from tubearchive.domain.media.detector import detect_metadata
+from tubearchive.domain.media.detector import detect_metadata, probe_video_codec
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.infra.db.repository import VideoRepository
 from tubearchive.infra.db.resume import ResumeManager
@@ -46,7 +46,7 @@ from tubearchive.infra.ffmpeg.parsers import (
     is_input_error,
     is_missing_drawtext_filter,
 )
-from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR, EncodingProfile, get_fallback_profile
+from tubearchive.infra.ffmpeg.profiles import EncodingProfile, get_fallback_profile, get_profiles
 from tubearchive.shared.progress import ProgressInfo
 
 logger = logging.getLogger(__name__)
@@ -360,12 +360,14 @@ class Transcoder:
         watermark_color: str = "white",
         watermark_alpha: float = 1.0,
         progress_info_callback: Callable[[ProgressInfo], None] | None = None,
+        codec: str = "hevc",
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
         """
         단일 영상 트랜스코딩.
 
         Args:
             video_file: 입력 영상 파일
+            codec: 출력 영상 코덱
             target_width: 타겟 너비
             target_height: 타겟 높이
             fade_duration: 페이드 기본 지속 시간
@@ -419,11 +421,14 @@ class Transcoder:
         logger.info(f"Detected: {metadata.device_model}, {metadata.width}x{metadata.height}")
         video_id = self.register_video(video_file, metadata)
 
-        # 2. 이미 처리된 결과가 있으면 스킵
+        # 완료 기록은 입력별로 저장되므로 이전 실행과 출력 코덱이 다를 수 있다.
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
         if existing:
-            existing_path, self._completed_job_id = existing
-            return existing_path, video_id, None
+            existing_path, existing_job_id = existing
+            if probe_video_codec(existing_path, ffprobe_path=self.executor.ffprobe_path) == codec:
+                self._completed_job_id = existing_job_id
+                return existing_path, video_id, None
+            logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
         output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
         with self._transcode_job(video_id, output_path) as job_id:
@@ -617,7 +622,7 @@ class Transcoder:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
                 filters = _build_filters(transform, watermark_enabled)
-                profile = PROFILE_SDR
+                profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
                 retries_left = 2
                 while True:
@@ -656,8 +661,10 @@ class Transcoder:
                                 filters = _build_filters(transform, False)
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
-                                logger.warning("VideoToolbox failed, trying libx265 fallback")
-                                profile = get_fallback_profile()
+                                profile = get_fallback_profile(codec)
+                                logger.warning(
+                                    "VideoToolbox failed, retrying with %s", profile.video_codec
+                                )
                                 continue
                         raise
                     break

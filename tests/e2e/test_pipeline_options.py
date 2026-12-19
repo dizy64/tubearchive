@@ -36,6 +36,76 @@ pytestmark = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("codec", "encoder", "tag"),
+    [("av1", "libsvtav1", "av01"), ("vp9", "libvpx-vp9", "vp09"), ("h264", "libx264", "avc1")],
+)
+def test_selected_output_codec(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    codec: str,
+    encoder: str,
+    tag: str,
+) -> None:
+    encoders = subprocess.check_output(
+        ["ffmpeg", "-hide_banner", "-encoders"], text=True, timeout=10
+    )
+    if encoder not in encoders:
+        pytest.skip(f"FFmpeg build without {encoder}")
+
+    source = create_test_video(
+        e2e_video_dir / "source.mp4", duration=0.3, width=320, height=180, audio=False
+    )
+    output = e2e_output_dir / f"{codec}.mp4"
+    args = make_pipeline_args(
+        [source],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        codec=codec,
+        fade_duration=0,
+        normalize_audio=False,
+    )
+    run_pipeline(args)
+    video, audio = probe_video(output)["streams"]
+    assert (video["codec_name"], video["codec_tag_string"]) == (codec, tag)
+    assert (video["width"], video["height"], video["color_range"]) == (3840, 2160, "tv")
+    assert (audio["codec_name"], audio["sample_rate"]) == ("aac", "48000")
+
+
+def test_single_upload_converts_current_source_even_after_interrupted_merge(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+    source = create_test_video(e2e_video_dir / "clip.mp4", duration=0.3, width=320, height=180)
+    prior = e2e_output_dir / "previous"
+    prior.mkdir()
+    with Transcoder(db_path=e2e_db, temp_dir=prior) as worker:
+        worker.transcode_video(scanner.scan_videos([source])[0], codec="h264", fade_duration=0)
+
+    create_test_video(source, duration=1.0, width=320, height=180)
+    output = e2e_output_dir / "new.mp4"
+    args = make_pipeline_args(
+        [source],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        codec="h264",
+        upload=True,
+        fade_duration=0,
+        normalize_audio=False,
+    )
+    # 전송 직전까지 실행하고 실제 YouTube 요청은 보내지 않는다.
+    assert run_pipeline(args) == output
+    video = probe_video(output)["streams"][0]
+    assert video["codec_name"] == "h264"
+    assert int(video["nb_frames"]) >= 29
+
+
 class TestDryRun:
     """dry-run 옵션 테스트."""
 
