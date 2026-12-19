@@ -296,3 +296,15 @@ def test_reject_watch_before_two_inputs_can_share_an_output(
         main()
     start.assert_not_called()
     assert error.value.code != 0
+
+
+def test_skip_duplicates_stops_when_source_stamp_is_unavailable(source: Path) -> None:
+    from tubearchive.app.cli.duplicates import find_duplicates
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+
+    video = _to_video_file(source)
+    with (
+        patch("tubearchive.app.cli.duplicates._stamp", side_effect=OSError("disconnected")),
+        pytest.raises(OSError, match="disconnected"),
+    ):
+        find_duplicates([video], 0.9, skip=True)

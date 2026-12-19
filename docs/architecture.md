@@ -55,7 +55,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - `_transcode_single()`이 파일별 옵션과 진행 이벤트를 처리한다. 순차 실행은 변환기를 재사용하고 병렬 실행은 워커별로 연결을 열어 완료 순서와 무관하게 입력 순서로 결과를 돌려준다.
   - `_merge_videos()`는 템플릿을 포함해 병합한다. 본편 클립만 이력과 챕터, 원본 백업·보관 대상에 포함한다.
   - `_apply_post_merge_processing()`은 병합 결과에 loudnorm, BGM, 자막, 화질 리포트 순으로 적용한다.
-  - 중복 제외와 원본 백업을 함께 쓰면 각 원본을 백업에 넘기기 직전에 스캔 당시 파일과 대조한다. 확인할 수 없는 원본은 전송하지 않는다.
+  - 중복 제외와 원본 백업을 함께 쓰면 각 원본을 백업에 넘기기 직전에 스캔 당시 파일과 대조한다. 확인할 수 없는 원본은 전송하지 않고, 이후 접근이 복구돼도 이번 실행의 지문 저장과 원본 보관을 막는다.
   - `_record_merged_jobs()`는 임시 파일 보존 여부와 관계없이 병합한 변환 작업을 갱신한다. 중복 제외 시 원본이 바뀌었다면 지문을 확정하지 않고 보관 전에 중단한다.
 - `TranscodeOptions`: 트랜스코딩 공통 옵션 (denoise, stabilize, fade_map, lut_path, auto_lut, lut_before_hdr, device_luts 등 — `normalize_audio`는 병합 후 loudnorm 적용 여부 제어)
 - `TranscodeResult`: 단일 트랜스코딩 결과 (frozen dataclass)

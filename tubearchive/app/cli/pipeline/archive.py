@@ -25,7 +25,7 @@ def _run_backup(
 ) -> None:
     """병합/분할/타임랩스/원본 영상을 백업한다.
 
-    실패해도 파이프라인을 중단하지 않고 로그만 남긴다.
+    전송 실패는 경고로 남긴다. 스캔 원본 확인 실패는 최종 검증에서 보관을 막는다.
     """
     if not validated_args.backup_remote:
         return
@@ -54,7 +54,7 @@ def _run_backup(
             logger.warning("Timelapse file not found for backup: %s", timelapse_path)
 
     for original_path in original_paths_for_backup:
-        if original_path.exists():
+        if scan is not None or original_path.exists():
             backup_targets.append((original_path, "original"))
         else:
             logger.warning("Original file not found for backup: %s", original_path)
