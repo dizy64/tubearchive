@@ -11,8 +11,11 @@
     uv run pytest tests/e2e/test_audio_validation.py -v
 """
 
+import json
 import logging
 import shutil
+import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -23,9 +26,10 @@ from tubearchive.domain.media.merger import (
     probe_audio_sample_rate,
     probe_stream_durations,
 )
+from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
 
 from .conftest import (
-    create_audio_truncated_video,
+    create_mismatched_av_video,
     create_no_audio_video,
     create_test_video,
     create_test_video_with_sample_rate,
@@ -100,7 +104,7 @@ class TestProbeStreamDurations:
 
     def test_detects_duration_mismatch(self, tmp_path: Path) -> None:
         """오디오가 비디오보다 크게 짧은 파일: 실제 길이 차이 감지."""
-        video = create_audio_truncated_video(
+        video = create_mismatched_av_video(
             tmp_path / "truncated.mp4",
             video_duration=10.0,
             audio_duration=3.0,
@@ -194,7 +198,7 @@ class TestMergerDurationValidation:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """오디오가 비디오보다 7초 짧은 경우 경고 (임계값 5초 초과)."""
-        truncated = create_audio_truncated_video(
+        truncated = create_mismatched_av_video(
             tmp_path / "truncated.mp4",
             video_duration=10.0,
             audio_duration=3.0,
@@ -407,3 +411,79 @@ class TestLoudnormSampleRateRegression:
         assert audio_stream is not None
         actual_rate = int(audio_stream["sample_rate"])
         assert actual_rate == 48000
+
+
+def test_short_no_audio_clip_does_not_freeze_before_next_clip(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """중간 클립의 무음이 길어지면 전체 A/V 길이가 같아도 다음 장면이 늦게 시작한다."""
+    for i in range(3):
+        create_test_video(
+            e2e_video_dir / f"{i}.mp4", width=320, height=180, duration=0.4, audio=i != 1
+        )
+
+    result = run_pipeline(
+        make_pipeline_args(
+            [e2e_video_dir],
+            e2e_output_dir / "merged.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            sort_key="name",
+            fade_duration=0,
+        )
+    )
+    frames = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=best_effort_timestamp_time",
+            "-of",
+            "json",
+            str(result),
+        ],
+        timeout=30,
+    )
+    pts = [float(frame["best_effort_timestamp_time"]) for frame in json.loads(frames)["frames"]]
+    assert len(pts) == 36
+    # 29.97fps 프레임 간격에 AAC 지연과 MP4 시각 반올림만 허용한다.
+    assert max(b - a for a, b in pairwise(pts)) < 0.1
+
+
+def test_trim_excess_audio_preserves_video_packets(tmp_path: Path) -> None:
+    """-shortest가 정확히 끝나는 FFmpeg 버전에서도 초과 오디오 보정을 검증한다."""
+    clip = create_mismatched_av_video(tmp_path / "clip.mp4", video_duration=0.4, audio_duration=1.5)
+
+    def video_hash() -> bytes:
+        return subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(clip),
+                "-map",
+                "0:v:0",
+                "-c",
+                "copy",
+                "-f",
+                "streamhash",
+                "-hash",
+                "sha256",
+                "-",
+            ],
+            timeout=30,
+        )
+
+    before = video_hash()
+    FFmpegExecutor().trim_padded_audio(clip)
+
+    assert video_hash() == before
+    durations = probe_stream_durations(clip)
+    assert durations["audio"] == pytest.approx(0.4, abs=0.022)

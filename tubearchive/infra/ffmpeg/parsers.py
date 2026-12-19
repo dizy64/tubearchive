@@ -5,6 +5,45 @@ import math
 import re
 from dataclasses import dataclass
 
+# 48kHz AAC 한 패킷과 MP4 시각 반올림은 스트림 복사로 더 잘게 자를 수 없다.
+AAC_END_TOLERANCE = 1024 / 48000 + 0.001
+
+
+@dataclass(frozen=True)
+class ClipTiming:
+    """변환된 MP4의 공통 시간축에서 측정한 스트림 끝 시각(초)."""
+
+    video_end: float
+    audio_end: float
+    video_frames: int
+
+    @property
+    def has_excess_audio(self) -> bool:
+        return self.audio_end - self.video_end > AAC_END_TOLERANCE
+
+
+def parse_clip_timing(output: str) -> ClipTiming:
+    """make_zero와 AAC 인코더 지연으로 두 스트림의 시작 시각이 다를 수 있다."""
+    try:
+        streams = {s["codec_type"]: s for s in json.loads(output)["streams"]}
+        ends = {}
+        for kind in ("video", "audio"):
+            stream = streams[kind]
+            start = float(stream["start_time"])
+            duration = float(stream["duration"])
+            end = start + duration
+            if not math.isfinite(end) or duration <= 0 or not 0 < end < 1e9:
+                raise ValueError(kind)
+            ends[kind] = end
+        frames = int(streams["video"]["nb_frames"])
+        if frames <= 0:
+            raise ValueError("nb_frames")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            "변환본의 영상·오디오 종료 시각 또는 프레임 수를 확인할 수 없습니다."
+        ) from exc
+    return ClipTiming(ends["video"], ends["audio"], frames)
+
 
 @dataclass(frozen=True)
 class LoudnormAnalysis:

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from tubearchive.infra.ffmpeg import effects
+from tubearchive.infra.ffmpeg.parsers import parse_clip_timing
 
 
 def loudnorm_log(**overrides: object) -> str:
@@ -86,3 +87,33 @@ def test_silence_ignores_metadata_and_reads_filter_events(prefix):
         f"{prefix}silence_end: 3 | silence_duration: 3\n"
     )
     assert effects.parse_silence_segments(stderr) == [effects.SilenceSegment(0, 3, 3)]
+
+
+def test_clip_timing_accounts_for_different_stream_starts() -> None:
+    timing = parse_clip_timing("""{"streams":[
+        {"codec_type":"video","start_time":"0.066","duration":"0.4","nb_frames":"12"},
+        {"codec_type":"audio","start_time":"0.045","duration":"0.43"}
+    ]}""")
+    assert timing.video_end == pytest.approx(0.466)
+    assert timing.audio_end == pytest.approx(0.475)
+    assert not timing.has_excess_audio
+
+
+@pytest.mark.parametrize("duration", ["NaN", "inf", "-1", "0", "N/A"])
+def test_invalid_duration_cannot_set_trim_point(duration: str) -> None:
+    with pytest.raises(ValueError, match="종료 시각"):
+        parse_clip_timing(
+            json.dumps(
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "start_time": "0",
+                            "duration": duration,
+                            "nb_frames": "12",
+                        },
+                        {"codec_type": "audio", "start_time": "0", "duration": "1"},
+                    ]
+                }
+            )
+        )

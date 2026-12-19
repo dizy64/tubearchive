@@ -17,7 +17,9 @@ import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from tubearchive.infra.ffmpeg.parsers import AAC_END_TOLERANCE, ClipTiming, parse_clip_timing
 from tubearchive.infra.ffmpeg.profiles import EncodingProfile
 from tubearchive.shared.progress import ProgressInfo
 
@@ -280,7 +282,7 @@ class FFmpegExecutor:
         # 음수 타임스탬프 방지 (concat 병합 시 PTS 불연속 해결)
         cmd.extend(["-avoid_negative_ts", "make_zero"])
 
-        # apad와 anullsrc는 무한히 이어지므로 영상 끝에서 출력을 멈춘다.
+        # -shortest로 apad와 anullsrc의 생성을 멈춘 뒤 이미 출력된 초과분을 검사한다.
         # amix는 영상 필터를 지정했을 때만 더 짧은 스트림에 맞춰 종료한다.
         if pad_external_audio or (
             (not has_audio or mix_audio) and (filter_complex or video_filter)
@@ -291,6 +293,71 @@ class FFmpegExecutor:
         cmd.append(str(output_path))
 
         return cmd
+
+    def probe_clip_timing(self, path: Path) -> ClipTiming:
+        """변환본의 MP4 헤더에서 스트림 시각과 영상 프레임 수를 읽는다."""
+        result = subprocess.run(
+            [
+                self.ffprobe_path,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,start_time,duration,nb_frames",
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        return parse_clip_timing(result.stdout)
+
+    def trim_padded_audio(self, path: Path) -> None:
+        """-shortest로 회수할 수 없는 영상 끝 이후의 오디오 패킷을 제거한다."""
+        before = self.probe_clip_timing(path)
+        if not before.has_excess_audio:
+            return
+
+        # 입력 시각을 0으로 다시 맞추면 외부 녹음의 오프셋만큼 절단점이 어긋난다.
+        with TemporaryDirectory(dir=path.parent) as tmp:
+            trimmed = Path(tmp) / "trimmed.mp4"
+            result = subprocess.run(
+                [
+                    self.ffmpeg_path,
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-copyts",
+                    "-i",
+                    str(path),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-to",
+                    f"{before.video_end:.6f}",
+                    "-c",
+                    "copy",
+                    str(trimmed),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60 + before.video_end,
+            )
+            if result.returncode:
+                raise FFmpegError(f"초과 오디오 제거 실패: {path}", stderr=result.stderr)
+
+            after = self.probe_clip_timing(trimmed)
+            if (
+                after.video_frames != before.video_frames
+                or abs(after.video_end - before.video_end) > 0.001
+                or abs(after.audio_end - after.video_end) > AAC_END_TOLERANCE
+            ):
+                raise FFmpegError(f"오디오 보정 후 영상 프레임 수 또는 종료 시각 불일치: {path}")
+            trimmed.replace(path)
 
     def build_concat_command(
         self,

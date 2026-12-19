@@ -421,11 +421,23 @@ class Transcoder:
         logger.info(f"Detected: {metadata.device_model}, {metadata.width}x{metadata.height}")
         video_id = self.register_video(video_file, metadata)
 
-        # 완료 기록은 입력별로 저장되므로 이전 실행과 출력 코덱이 다를 수 있다.
+        # 카메라 오디오가 없는 mix 요청도 외부 오디오 단독 사용으로 처리된다.
+        padded_audio = not metadata.has_audio or (
+            external_audio_mode == "replace"
+            and (external_audio_path is not None or external_audio_dir is not None)
+        )
+
+        # 이전 실행에서 만든 변환본은 직접 수정하지 않는다.
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
         if existing:
             existing_path, existing_job_id = existing
-            if probe_video_codec(existing_path, ffprobe_path=self.executor.ffprobe_path) == codec:
+            existing_codec = probe_video_codec(
+                existing_path, ffprobe_path=self.executor.ffprobe_path
+            )
+            if existing_codec == codec and (
+                not padded_audio
+                or not self.executor.probe_clip_timing(existing_path).has_excess_audio
+            ):
                 self._completed_job_id = existing_job_id
                 return existing_path, video_id, None
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
@@ -672,6 +684,9 @@ class Transcoder:
             # 조각 단위 MP4는 중간에서 끊겨도 정상 EOF처럼 디코딩될 수 있다.
             if video_file.path.stat().st_size != video_file.size_bytes:
                 raise OSError(f"변환 중 원본 영상 크기가 변경됐습니다: {video_file.path}")
+
+            if padded_audio:
+                self.executor.trim_padded_audio(output_path)
 
         self._completed_job_id = job_id
         logger.info("Transcoding completed with %s: %s", profile.name, output_path)
