@@ -45,7 +45,7 @@ class Fingerprint:
     @classmethod
     def parse(cls, value: str) -> Fingerprint | None:
         """버전이 다르거나 손상된 기록은 자동 제외 근거로 사용하지 않는다."""
-        if len(value) > 8192:
+        if not isinstance(value, str) or len(value) > 8192:
             return None
         try:
             version, duration, bits, colors, tracks = value.split(":")

@@ -151,6 +151,7 @@ def test_run_pipeline_notifier_called_on_merge(
         args.output = None
         args.output_dir = None
         args.no_resume = False
+        args.skip_duplicates = False
         args.keep_temp = False
         args.dry_run = False
         args.audio_master = None
