@@ -730,8 +730,8 @@ async def test_pipeline_prompt_scrolls_without_hiding_input() -> None:
         listing = form.query_one(VerticalScroll)
         field = form.query_one(Input)
         assert field.has_focus and field.region.bottom <= 24
-        await pilot.press("tab", "end")
+        await pilot.press("d", "o", "tab", "end")
         assert listing.scroll_y > 0
         assert form.query_one(Label).region.height >= 2 * len(names.splitlines())
-        await pilot.press("tab", "d", "o", "n", "e", "enter")
+        await pilot.press("tab", "n", "e", "enter")
         assert answers == ["done"]

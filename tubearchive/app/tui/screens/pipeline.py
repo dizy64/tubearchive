@@ -111,7 +111,7 @@ class _PipelinePrompt(ModalScreen[str | None]):
         with Vertical():
             with VerticalScroll():
                 yield Label(self.message, markup=False)
-            yield Input(placeholder="입력 후 Enter · Esc로 작업 취소")
+            yield Input(placeholder="입력 후 Enter · Esc로 작업 취소", select_on_focus=False)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.dismiss(event.value.strip())
