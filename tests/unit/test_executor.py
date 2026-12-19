@@ -168,6 +168,25 @@ class TestFFmpegExecutor:
         assert cmd[cmd.index("-af") + 1] == (fade if has_camera_audio else f"{fade},apad")
         assert ("0:a:0" if has_camera_audio else "1:a:0") in cmd
 
+    @pytest.mark.parametrize("mode", ["mix", "replace"])
+    def test_external_audio_padding_ends_with_video_without_video_filter(
+        self, executor: FFmpegExecutor, mode: str
+    ) -> None:
+        cmd = executor.build_transcode_command(
+            input_path=Path("/input/silent.mp4"),
+            output_path=Path("/output/video.mp4"),
+            profile=PROFILE_SDR,
+            has_audio=False,
+            external_audio_path=Path("/input/mic.wav"),
+            external_audio_mode=mode,
+        )
+
+        assert "apad" in cmd[cmd.index("-af") + 1]
+        assert "-shortest" in cmd
+        assert "0:v:0" in cmd
+        assert "1:a:0" in cmd
+        assert "-vf" not in cmd
+
     def test_build_command_with_external_audio_mix_uses_amix(
         self, executor: FFmpegExecutor
     ) -> None:
