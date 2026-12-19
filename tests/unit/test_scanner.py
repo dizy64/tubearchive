@@ -187,6 +187,36 @@ class TestScanner:
         (folder / scanner.SPLIT_PARTS_MARKER).symlink_to(video)
         assert [item.path for item in scan_videos([tmp_path])] == [video.resolve()]
 
+    def test_scan_skips_only_known_system_directories(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        system = {
+            ".Spotlight-V100",
+            ".Trashes",
+            ".fseventsd",
+            ".DocumentRevisions-V100",
+            "#recycle",
+        }
+        for name in system:
+            (tmp_path / name).mkdir()
+        private = tmp_path / ".clips"
+        private.mkdir()
+        video = private / "holiday.mov"
+        video.touch()
+        scandir = os.scandir
+
+        def restricted(path: Path) -> object:
+            if Path(path).name in system:
+                raise PermissionError(path)
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", restricted)
+        assert [item.path for item in scan_videos([tmp_path])] == [video.resolve()]
+        with pytest.raises(PermissionError):
+            scan_videos([tmp_path / "#recycle"])
+
     def test_nested_read_error_does_not_yield_partial_input(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

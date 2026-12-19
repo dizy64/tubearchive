@@ -29,6 +29,10 @@ from tubearchive.shared.validators import VIDEO_EXTENSIONS
 logger = logging.getLogger(__name__)
 
 SPLIT_PARTS_MARKER: Final = ".tubearchive-parts"
+# 볼륨 관리 폴더와 공유 휴지통은 읽기 권한이 없거나 삭제된 영상을 포함할 수 있다.
+_SYSTEM_DIRECTORIES: Final = frozenset(
+    {".Spotlight-V100", ".Trashes", ".fseventsd", ".DocumentRevisions-V100", "#recycle"}
+)
 REMOTE_MOUNT_PREFIXES: Final[tuple[Path, ...]] = (Path("/Volumes"), Path("/mnt"))
 NETWORK_SPEED_WARNING_THRESHOLD_MBPS: Final[float] = 30.0
 SPEED_CHECK_SAMPLE_BYTES: Final[int] = 8 * 1024 * 1024
@@ -156,6 +160,8 @@ def _scan_directory(directory: Path) -> list[Path]:
         ):
             continue
         for entry in items:
+            if entry.name in _SYSTEM_DIRECTORIES:
+                continue
             path = Path(entry.path)
             if entry.is_dir(follow_symlinks=False):
                 pending.append(path)
