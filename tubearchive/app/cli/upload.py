@@ -754,7 +754,7 @@ def _upload_after_pipeline(
         context.check_cancelled()
     # 성공한 파트의 ID는 보존하되 전체 성공 시에만 완료를 알린다.
     if len(uploaded_ids) != (len(split_files) or 1):
-        # 진행 화면에서는 일부 성공을 전체 완료로 표시하지 않는다.
+        # CLI와 TUI는 경고 거절을 취소로, 일부 파트의 전송 실패를 작업 실패로 처리한다.
         if context is not None:
             if not split_files:
                 raise PipelineCancelledError("업로드를 취소했습니다.")

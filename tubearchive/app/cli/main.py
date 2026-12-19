@@ -604,6 +604,7 @@ def main() -> None:
             if output_path == Path():
                 return
             if validated_args.upload:
+                print(f"📹 출력 파일: {output_path}", flush=True)
                 upload_pipeline_output(
                     output_path,
                     validated_args,
@@ -613,7 +614,8 @@ def main() -> None:
                     cli_args=args,
                 )
         print("\n✅ 완료!")
-        print(f"📹 출력 파일: {output_path}")
+        if not validated_args.upload:
+            print(f"📹 출력 파일: {output_path}")
 
     except PipelineCancelledError as exc:
         logger.info("%s", exc)
