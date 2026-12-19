@@ -569,8 +569,23 @@ class TestMerger:
         assert source.samefile(alias)
         assert source.read_bytes() == b"original"
 
-    def test_output_lookup_failure_keeps_existing_file(
-        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_missing_original_does_not_block_local_replacement(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        original = tmp_path / "disconnected" / "source.mov"
+        local = tmp_path / "transcoded_1.mp4"
+        local.write_bytes(b"complete")
+        output = tmp_path / "final.mp4"
+        output.write_bytes(b"previous")
+
+        merger.merge([local], output, source_sizes={original: 1234})
+
+        assert output.read_bytes() == b"complete"
+        assert local.read_bytes() == b"complete"
+
+    @pytest.mark.parametrize("lookup", ["output.mp4", "original.mov"])
+    def test_lookup_failure_keeps_existing_file(
+        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lookup: str
     ) -> None:
         import errno
         import os
@@ -582,13 +597,13 @@ class TestMerger:
         original_stat = os.stat
 
         def unavailable(path: Path, **kwargs: bool) -> object:
-            if path == out:
+            if path == tmp_path / lookup:
                 raise OSError(errno.EIO, "mount unavailable")
             return original_stat(path, **kwargs)
 
         monkeypatch.setattr(os, "stat", unavailable)
         with pytest.raises(OSError, match="mount unavailable"):
-            merger.merge([source], out)
+            merger.merge([source], out, source_sizes={tmp_path / "original.mov": 1234})
         assert out.read_bytes() == b"previous"
 
     @pytest.mark.parametrize("link", [False, True])

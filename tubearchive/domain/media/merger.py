@@ -133,8 +133,14 @@ def _check_replacement(output: Path, candidate: Path, inputs: set[Path]) -> None
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
     # 변환본과 원본 경로가 다르고 대소문자가 달라도 같은 파일일 수 있다.
-    if any(os.path.samestat(info, path.stat()) for path in inputs):
-        raise ValueError("출력 경로가 입력 파일과 같습니다.")
+    for path in inputs:
+        try:
+            source = path.stat()
+        except FileNotFoundError:
+            # 로컬 변환을 마친 원본은 이미 마운트가 해제됐을 수 있다.
+            continue
+        if os.path.samestat(info, source):
+            raise ValueError("출력 경로가 입력 파일과 같습니다.")
     if not info.st_mode & 0o222 or not os.access(output, os.W_OK):
         raise PermissionError(f"출력 파일에 쓰기 권한이 없습니다: {output}")
     restrict_replacement_mode(info, candidate)
