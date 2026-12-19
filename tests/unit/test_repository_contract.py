@@ -123,6 +123,7 @@ def test_video_queries_keep_missing_original_and_column_access(
     assert item == repo.get_by_path(original)
     assert item.original_path == original
     assert item["original_path"] == str(original)
+    assert item["ID"] == key and item["Original_Path"] == str(original)
     assert item["id"] == item.id == key
     assert repo.get_missing_device_model()[0].original_path == original
     assert repo.count_all() == repo.count() == 1
@@ -178,3 +179,28 @@ def test_original_keyword_arguments_and_backup_aliases(db: sqlite3.Connection) -
     assert merges.delete(job_id=merge_id) == 1
     assert projects.delete(project_id=project_id) == 1
     assert backups.count() == 0
+
+
+def test_first_registration_reuses_a_concurrent_insert(
+    db: sqlite3.Connection,
+    video: tuple[VideoFile, VideoMetadata],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    with Transcoder(db_path=tmp_path / "catalog.db", temp_dir=tmp_path) as transcoder:
+        original = transcoder.video_repo.get_by_path
+        other = VideoRepository(db)
+        inserted = []
+
+        def get_then_insert(path: Path) -> VideoRecord | None:
+            found = original(path)
+            if not inserted:
+                inserted.append(other.create(*video))
+            return found
+
+        monkeypatch.setattr(transcoder.video_repo, "get_by_path", get_then_insert)
+        key = transcoder.register_video(*video)
+        assert [key] == inserted
+        assert other.count() == 1

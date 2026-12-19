@@ -26,6 +26,12 @@ class BaseRepository[T](ABC):
     def _row_to_entity(self, row: sqlite3.Row) -> T:
         """저장된 한 행을 도메인 객체로 변환한다."""
 
+    def _created_id(self, cursor: sqlite3.Cursor) -> int:
+        """INSERT가 무시되면 lastrowid에 이전 쓰기의 ID가 남는다."""
+        if cursor.rowcount != 1 or cursor.lastrowid is None:
+            raise RuntimeError(f"{self._table} 레코드를 생성하지 못했습니다")
+        return cursor.lastrowid
+
     def get_by_id(self, record_id: int, /) -> T | None:
         row = self.conn.execute(
             f"SELECT * FROM {self._table} WHERE id = ?", (record_id,)

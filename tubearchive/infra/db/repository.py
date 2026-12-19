@@ -94,7 +94,7 @@ class VideoRepository(BaseRepository[VideoRecord]):
                 metadata_json,
             ),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     insert = create
 
@@ -224,7 +224,7 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             "INSERT INTO transcoding_jobs (video_id) VALUES (?)",
             (video_id,),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> TranscodingJob | None:
         return super().get_by_id(job_id)
@@ -377,7 +377,7 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
                 path,
             ),
         )
-        if require_current and cursor.rowcount != 1:
+        if cursor.rowcount != 1:
             raise RuntimeError(f"Transcoding job {job_id} was superseded or removed")
 
     @transactional
@@ -647,7 +647,7 @@ class MergeJobRepository(BaseRepository[MergeJob]):
                 summary_markdown,
             ),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> MergeJob | None:
         return super().get_by_id(job_id)
@@ -794,6 +794,7 @@ class MergeJobRepository(BaseRepository[MergeJob]):
         rows = self.conn.execute(
             f"""SELECT DISTINCT pmj.project_id
                 FROM project_merge_jobs pmj
+                JOIN projects p ON p.id = pmj.project_id
                 JOIN merge_jobs m ON pmj.merge_job_id = m.id
                 WHERE m.{column} = ?""",
             (value,),
@@ -858,7 +859,7 @@ class SplitJobRepository(BaseRepository[SplitJob]):
                VALUES (?, ?, ?, ?, ?)""",
             (merge_job_id, split_criterion, split_value, output_json, status.value),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> SplitJob | None:
         return super().get_by_id(job_id)
@@ -971,7 +972,7 @@ class ArchiveHistoryRepository(BaseRepository[ArchiveHistory]):
                 str(destination_path) if destination_path else None,
             ),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     insert_history = create
 
@@ -1122,7 +1123,7 @@ class BackupHistoryRepository(BaseRepository[BackupHistory]):
                 error_message,
             ),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     insert_history = create
 
@@ -1201,7 +1202,7 @@ class ProjectRepository(BaseRepository[Project]):
                VALUES (?, ?, ?, ?)""",
             (name, description, now, now),
         )
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, project_id: int) -> Project | None:
         return super().get_by_id(project_id)

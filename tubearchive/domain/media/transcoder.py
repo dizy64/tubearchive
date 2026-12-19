@@ -188,7 +188,12 @@ class Transcoder:
         existing = self.video_repo.get_by_path(video_file.path)
         if existing:
             return existing.id
-        return self.video_repo.create(video_file, metadata)
+        # 잠금을 얻기 전에 다른 실행이 먼저 등록했을 수 있다.
+        with self.video_repo.transaction():
+            existing = self.video_repo.get_by_path(video_file.path)
+            if existing:
+                return existing.id
+            return self.video_repo.create(video_file, metadata)
 
     @contextmanager
     def _transcode_job(self, video_id: int, output_path: Path) -> Iterator[int]:

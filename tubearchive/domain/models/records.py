@@ -11,6 +11,8 @@ class _Record:
     """기존 열 이름 조회를 지원한다. 새 코드는 타입이 있는 속성을 사용한다."""
 
     def __getitem__(self, column: str) -> object:
+        if isinstance(column, str) and column.isascii():
+            column = column.lower()
         if column not in self.__dataclass_fields__:
             raise IndexError("No item with that key")
         value: object = getattr(self, column)

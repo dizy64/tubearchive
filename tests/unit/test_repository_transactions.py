@@ -1,5 +1,6 @@
 """실제 SQLite에서 저장 경계와 복합 작업의 실패 복구를 확인한다."""
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -305,6 +306,34 @@ def test_merge_delete_refreshes_only_linked_project_dates(
     assert projects.get_by_id(other) == unchanged
 
 
+def test_delete_merge_with_an_imported_orphan_link(db: sqlite3.Connection, tmp_path: Path) -> None:
+    """같은 이름의 프로젝트를 가져오며 남은 연결이 정상 프로젝트의 날짜 갱신을 막지 않는다."""
+    from tubearchive.app.queries.migrate import cmd_import_db
+
+    projects = ProjectRepository(db)
+    merges = MergeJobRepository(db)
+    pid = projects.create("concert")
+    early = merges.create(Path("early.mp4"), [], date="2026-01-01")
+    late = merges.create(Path("late.mp4"), [], date="2026-01-08")
+    projects.add_merge_job(pid, early)
+    projects.add_merge_job(pid, late)
+
+    data = tmp_path / "import.json"
+    tables = {
+        "projects": [{"id": pid + 1, "name": "concert"}],
+        "project_merge_jobs": [{"project_id": pid + 1, "merge_job_id": early}],
+    }
+    data.write_text(json.dumps({"format_version": 1, "tables": tables}))
+    cmd_import_db(data)
+    assert projects.get_by_id(pid + 1) is None
+    assert projects.get_merge_job_ids(pid + 1) == [early]
+
+    assert merges.delete_by_output_path(Path("early.mp4")) == 1
+    assert projects.get_merge_job_ids(pid) == [late]
+    assert projects.get_by_id(pid).date_range_start == "2026-01-08"
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_merge_delete_rolls_back_if_project_refresh_fails(db: sqlite3.Connection) -> None:
     projects = ProjectRepository(db)
     merges = MergeJobRepository(db)
@@ -380,3 +409,17 @@ def test_ignored_unlink_preserves_existing_project(db: sqlite3.Connection) -> No
     with pytest.raises(RuntimeError, match="연결"):
         projects.remove_merge_job(pid, key)
     assert projects.get_merge_job_ids(pid) == [key]
+
+
+def test_ignored_insert_never_returns_another_project(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    previous = projects.create("first")
+    db.execute("""
+        CREATE TRIGGER refuse_project BEFORE INSERT ON projects BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    with pytest.raises(RuntimeError, match="projects"):
+        projects.get_or_create("second")
+    assert projects.get_by_name("second") is None
+    assert projects.get_by_name("first").id == previous

@@ -601,3 +601,30 @@ def test_stream_copy_claim_and_completion_are_atomic(
         assert job is not None and job.status == JobStatus.COMPLETED
         assert job.temp_file_path == video.path
         assert ResumeManager(other).get_or_create_job(video_id) != key
+
+
+def test_stream_copy_rejected_completion_rolls_back_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
+    from tubearchive.infra.db.schema import init_database
+
+    path = tmp_path / "copy.db"
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(path))
+    video = _make_video_file(tmp_path)
+    with closing(init_database(path)) as observer:
+        observer.execute("""
+            CREATE TRIGGER refuse_completion BEFORE UPDATE ON transcoding_jobs
+            WHEN NEW.status = 'completed'
+            BEGIN SELECT RAISE(IGNORE); END
+        """)
+        with (
+            patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+            pytest.raises(RuntimeError, match="Transcoding job"),
+        ):
+            _run_skip_transcoding([video], tmp_path, {video.path: _profile_sdr_metadata()})
+        assert TranscodingJobRepository(observer).count() == 0
+        assert VideoRepository(observer).count() == 0
+        assert video.path.is_file()
