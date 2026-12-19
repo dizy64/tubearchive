@@ -7,7 +7,7 @@ ffprobe를 서브프로세스로 실행하여 영상 파일의 기술 메타데�
     - **코덱**: codec_name (hevc, h264 등)
     - **프레임레이트**: r_frame_rate → float 변환 (분수 ``30000/1001`` 지원)
     - **픽셀 포맷**: pix_fmt (yuv420p, yuv420p10le 등)
-    - **색 공간**: color_transfer, color_primaries, color_space
+    - **색 정보**: color_transfer, color_primaries, color_space, color_range
     - **길이**: duration (초)
     - **비트레이트**: bit_rate (bps)
 
@@ -446,6 +446,7 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
     color_space = video_stream.get("color_space")
     color_transfer = video_stream.get("color_transfer")
     color_primaries = video_stream.get("color_primaries")
+    color_range = video_stream.get("color_range")
     # tags와 stream_tags는 _find_metadata_location 내부에서 재사용
 
     location_raw = _find_metadata_location(video_path, probe_data)
@@ -506,6 +507,7 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         color_space=color_space,
         color_transfer=color_transfer,
         color_primaries=color_primaries,
+        color_range=color_range,
         location=location,
         has_audio=has_audio,
         sar=sar,

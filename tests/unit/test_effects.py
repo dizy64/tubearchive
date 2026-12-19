@@ -249,6 +249,19 @@ class TestHdrToSdrFilter:
         assert filter_str == ""
 
 
+@pytest.mark.parametrize("is_portrait", [False, True])
+def test_layout_scales_to_limited_range(is_portrait: bool) -> None:
+    """가로 영상과 세로 영상의 배경·전경 모두 인코딩 전에 범위를 변환한다."""
+    video_filter, _ = create_combined_filter(
+        source_width=1080 if is_portrait else 3840,
+        source_height=1920 if is_portrait else 2160,
+        total_duration=10.0,
+        is_portrait=is_portrait,
+    )
+
+    assert video_filter.count("out_range=tv") == (2 if is_portrait else 1)
+
+
 class TestCombinedFilterWithHdr:
     """HDR 소스에 대한 결합 필터 테스트."""
 

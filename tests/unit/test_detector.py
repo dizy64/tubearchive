@@ -134,6 +134,20 @@ class TestDetector:
         assert metadata.is_portrait is False
         assert metadata.is_vfr is False
 
+    @pytest.mark.parametrize("color_range", ["pc", "tv", None])
+    def test_video_color_range(
+        self, sample_ffprobe_output: dict, tmp_path: Path, color_range: str | None
+    ) -> None:
+        """영상의 색 범위를 보존하고 누락된 값은 추측하지 않는다."""
+        if color_range is not None:
+            sample_ffprobe_output["streams"][0]["color_range"] = color_range
+        with patch(
+            "tubearchive.domain.media.detector._run_ffprobe", return_value=sample_ffprobe_output
+        ):
+            metadata = detect_metadata(tmp_path / "clip.mp4")
+
+        assert metadata.color_range == color_range
+
     def test_audio_and_sar_fields(self, tmp_path: Path) -> None:
         """오디오 코덱·샘플레이트·채널 및 SAR 필드 감지."""
         ffprobe_output = {

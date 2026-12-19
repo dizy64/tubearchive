@@ -1,5 +1,6 @@
 """데이터베이스 테스트."""
 
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -113,6 +114,7 @@ class TestVideoRepository:
             color_space="bt2020nc",
             color_transfer="smpte2084",
             color_primaries="bt2020",
+            color_range="pc",
         )
 
     def test_insert_video(
@@ -139,6 +141,7 @@ class TestVideoRepository:
         assert row is not None
         assert row["original_path"] == str(sample_video.path)
         assert row["device_model"] == "NIKON Z 8"
+        assert json.loads(row["metadata_json"])["color_range"] == "pc"
 
     def test_get_video_by_path(
         self,
@@ -390,6 +393,24 @@ class TestTranscodingJobRepository:
 
         assert len(jobs) == 1
         assert jobs[0].id == job_id
+
+    def test_newest_job_first_when_created_in_same_second(
+        self,
+        db_conn: sqlite3.Connection,
+        job_repo: TranscodingJobRepository,
+        video_id: int,
+        tmp_path: Path,
+    ) -> None:
+        """같은 초에 생성된 복사 기록과 변환 결과 중 최신 변환 결과를 먼저 조회한다."""
+        db_conn.create_function("current_timestamp", 0, lambda: "2026-01-15 10:30:00")
+        copied = job_repo.create(video_id)
+        job_repo.mark_completed(copied, tmp_path / "sample.mp4")
+        converted = job_repo.create(video_id)
+        job_repo.mark_completed(converted, tmp_path / "transcoded.mp4")
+
+        jobs = job_repo.get_by_video_id(video_id)
+
+        assert [job.id for job in jobs] == [converted, copied]
 
     def test_mark_merged(
         self, job_repo: TranscodingJobRepository, video_id: int, tmp_path: Path

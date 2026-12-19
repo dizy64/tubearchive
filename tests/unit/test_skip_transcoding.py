@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from tubearchive.app.cli.pipeline import (
     TranscodeOptions,
     _can_skip_transcoding,
@@ -44,6 +46,7 @@ def _profile_sdr_metadata(**overrides: object) -> VideoMetadata:
         "color_space": "bt709",
         "color_transfer": "bt709",
         "color_primaries": "bt709",
+        "color_range": "tv",
         "has_audio": True,
         "sar": "1:1",
         "audio_codec": "aac",
@@ -82,6 +85,35 @@ class TestCanSkipTranscoding:
 
         assert can_skip is True
         assert "match PROFILE_SDR" in reason
+
+    @pytest.mark.parametrize("ranges", [("pc", "tv"), ("tv", "pc"), ("tv", None)])
+    def test_mixed_color_ranges(self, tmp_path: Path, ranges: tuple[str, str | None]) -> None:
+        """첫 클립의 범위가 뒤의 다른 클립에 적용되지 않도록 복사를 막는다."""
+        files = [_make_video_file(tmp_path, "a.mp4"), _make_video_file(tmp_path, "b.mp4")]
+        metadata = [_profile_sdr_metadata(color_range=value) for value in ranges]
+        with patch("tubearchive.app.cli.pipeline.transcode.detect_metadata", side_effect=metadata):
+            can_skip, reason, cache = _can_skip_transcoding(
+                files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
+            )
+
+        assert not can_skip
+        assert "heterogeneous color_range" in reason
+        assert [cache[file.path] for file in files] == metadata
+
+    @pytest.mark.parametrize("color_range", ["pc", None, "unknown"])
+    def test_requires_limited_range(self, tmp_path: Path, color_range: str | None) -> None:
+        """단일 입력도 limited range로 확인된 경우에만 복사할 수 있다."""
+        files = [_make_video_file(tmp_path)]
+        with patch(
+            "tubearchive.app.cli.pipeline.transcode.detect_metadata",
+            return_value=_profile_sdr_metadata(color_range=color_range),
+        ):
+            can_skip, reason, _ = _can_skip_transcoding(
+                files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
+            )
+
+        assert not can_skip
+        assert "color_range" in reason
 
     def test_blocked_by_denoise(self, tmp_path: Path) -> None:
         """오디오 denoise가 켜져 있으면 스킵 불가."""

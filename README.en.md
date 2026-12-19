@@ -50,7 +50,9 @@ The TUI includes a file browser, external audio picker, encoding options, preset
 
 ## Output Profile
 
-All inputs are normalized to **HEVC 50 Mbps 10-bit (p010le), 29.97 fps** for merge compatibility.
+The default re-encoding profile is **HEVC 50 Mbps 10-bit (p010le), 29.97 fps**.
+
+Starting with 0.6.3, TubeArchive skips re-encoding only when all clips report limited range (`color_range=tv`) and meet the other merge requirements. A single clip with full (`pc`) or unknown range triggers re-encoding for the entire batch, which can take longer. If full-range footage lacks range metadata, re-encoding may still produce incorrect brightness.
 
 | Device | Detection signal | Output profile |
 |--------|------------------|----------------|
