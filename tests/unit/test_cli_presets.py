@@ -249,10 +249,13 @@ def test_queries_reject_combined_short_options(settings: Path, option: str) -> N
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "path", ["~/missing/music.mp3", "~tubearchive-no-such-test-home/music.mp3"]
+)
 def test_missing_preset_bgm_fails_without_error_hook(
-    settings: Path, capsys: pytest.CaptureFixture[str]
+    settings: Path, capsys: pytest.CaptureFixture[str], path: str
 ) -> None:
-    (settings.parent / "music.mp3").unlink()
+    settings.write_text(PRESETS.replace("~/music.mp3", path))
     with pytest.raises(SystemExit) as error:
         _invoke(settings, "--preset", "vlog", "--dry-run", str(settings.parent))
     assert error.value.code == 2

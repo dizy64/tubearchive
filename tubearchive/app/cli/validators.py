@@ -546,9 +546,15 @@ def validate_args(
     bgm_path_arg = getattr(args, "bgm", None)
     bgm_path: Path | None = None
     if bgm_path_arg:
-        bgm_path = expand_path(bgm_path_arg, "--bgm")
+        preset_bgm = getattr(args, "preset_bgm", False)
+        try:
+            bgm_path = expand_path(bgm_path_arg, "--bgm")
+        except ValueError as exc:
+            if preset_bgm:
+                raise PresetError("프리셋의 bgm_path 경로를 확인하세요.") from exc
+            raise
         if not bgm_path.is_file():
-            if getattr(args, "preset_bgm", False):
+            if preset_bgm:
                 raise PresetError("프리셋의 bgm_path 파일이 없습니다.")
             raise FileNotFoundError(f"BGM file not found: {bgm_path_arg}")
     else:
