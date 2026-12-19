@@ -96,6 +96,21 @@ _FORMATS = ("srt", "vtt")
 _POLICIES = ("keep", "move", "delete")
 
 
+def _language(raw: str) -> str | None:
+    return raw.strip().lower() or None
+
+
+def _valid_commands(raw: object) -> bool:
+    items = raw if isinstance(raw, list) else [raw]
+    return all(isinstance(item, str) and item.strip() for item in items)
+
+
+def _valid_paths(raw: object) -> bool:
+    return isinstance(raw, list) and all(
+        isinstance(item, str) and item.strip() and "\x00" not in item for item in raw
+    )
+
+
 def _setting[T](
     default: T,
     env: str | None = None,
@@ -104,7 +119,10 @@ def _setting[T](
     minimum: int | None = None,
     maximum: int | None = None,
     positive: bool = False,
-    pcm: bool = False,
+    pcm: bool | Callable[[object], bool] = False,
+    normalize: Callable[[str], str | None] | None = None,
+    allow_scalar: bool = True,
+    strip_items: bool = False,
 ) -> T:
     """타입과 기본값은 dataclass에 두고 TOML의 제약과 환경변수 이름을 함께 선언한다."""
     return field(
@@ -116,6 +134,9 @@ def _setting[T](
             "maximum": maximum,
             "positive": positive,
             "pcm": pcm,
+            "normalize": normalize,
+            "allow_scalar": allow_scalar,
+            "strip_items": strip_items,
         },
     )
 
@@ -123,7 +144,9 @@ def _setting[T](
 @dataclass(frozen=True)
 class GeneralConfig:
     output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, pcm=True)
-    parallel: int | None = _setting(None, ENV_PARALLEL, pcm=True)
+    parallel: int | None = _setting(
+        None, ENV_PARALLEL, pcm=lambda value: isinstance(value, int) and value >= 1
+    )
     db_path: str | None = _setting(None, ENV_DB_PATH)
     denoise: bool | None = _setting(None, ENV_DENOISE, pcm=True)
     denoise_level: str | None = _setting(None, ENV_DENOISE_LEVEL, choices=_LEVELS, pcm=True)
@@ -142,7 +165,7 @@ class GeneralConfig:
         None, ENV_STABILIZE_STRENGTH, choices=_LEVELS, pcm=True
     )
     stabilize_crop: str | None = _setting(None, ENV_STABILIZE_CROP, choices=_CROPS, pcm=True)
-    subtitle_lang: str | None = _setting(None, ENV_SUBTITLE_LANG, pcm=True)
+    subtitle_lang: str | None = _setting(None, ENV_SUBTITLE_LANG, normalize=_language, pcm=True)
     subtitle_model: str | None = _setting(None, ENV_SUBTITLE_MODEL, choices=_MODELS, pcm=True)
     subtitle_format: str | None = _setting(None, ENV_SUBTITLE_FORMAT, choices=_FORMATS, pcm=True)
     subtitle_burn: bool | None = _setting(None, ENV_SUBTITLE_BURN, pcm=True)
@@ -187,12 +210,16 @@ class ColorGradingConfig:
     auto_lut: bool | None = _setting(None, ENV_AUTO_LUT, pcm=True)
     device_luts: dict[str, str] = field(default_factory=dict)
     auto_white_balance: bool | None = _setting(None, ENV_AUTO_WHITE_BALANCE, pcm=True)
-    device_wb: dict[str, str] = field(default_factory=dict)
+    device_wb: dict[str, str] = field(
+        default_factory=dict, metadata={"value_choices": tuple(WB_PRESETS)}
+    )
 
 
 @dataclass(frozen=True)
 class WatchConfig:
-    paths: tuple[str, ...] = _setting((), ENV_WATCH_PATHS, pcm=True)
+    paths: tuple[str, ...] = _setting(
+        (), ENV_WATCH_PATHS, allow_scalar=False, strip_items=True, pcm=_valid_paths
+    )
     poll_interval: float | None = _setting(None, ENV_WATCH_POLL_INTERVAL, positive=True, pcm=True)
     stability_checks: int | None = _setting(None, ENV_WATCH_STABILITY_CHECKS, positive=True)
     log_path: str | None = _setting(None, ENV_WATCH_LOG, pcm=True)
@@ -225,10 +252,10 @@ class SlackConfig:
 
 @dataclass(frozen=True)
 class HooksConfig:
-    on_transcode: tuple[str, ...] = _setting((), pcm=True)
-    on_merge: tuple[str, ...] = _setting((), pcm=True)
-    on_upload: tuple[str, ...] = _setting((), pcm=True)
-    on_error: tuple[str, ...] = _setting((), pcm=True)
+    on_transcode: tuple[str, ...] = _setting((), pcm=_valid_commands)
+    on_merge: tuple[str, ...] = _setting((), pcm=_valid_commands)
+    on_upload: tuple[str, ...] = _setting((), pcm=_valid_commands)
+    on_error: tuple[str, ...] = _setting((), pcm=_valid_commands)
     timeout_sec: int = _setting(60, positive=True)
 
 
@@ -282,21 +309,22 @@ def _types(model: type[object]) -> dict[str, type[object]]:
     return result
 
 
-def _strings(name: str, raw: object) -> list[str] | None:
-    if isinstance(raw, str) and name != "watch.paths":
+def _strings(name: str, raw: object, spec: Mapping[str, Any]) -> list[str] | None:
+    allow_scalar = spec.get("allow_scalar", True)
+    if isinstance(raw, str) and allow_scalar:
         return [raw]
     if not isinstance(raw, list):
-        _warn_type(name, "list[str]" if name == "watch.paths" else "str|list[str]", raw)
+        _warn_type(name, "str|list[str]" if allow_scalar else "list[str]", raw)
         return None
     items = [v for v in raw if isinstance(v, str)]
     if len(items) != len(raw):
         logger.warning("config: %s 비문자열 항목 %d개 무시됨", name, len(raw) - len(items))
-    if name == "watch.paths":
+    if spec.get("strip_items"):
         return [item.strip() for item in items if item.strip()]
     return items
 
 
-def _device_map(name: str, raw: object) -> dict[str, str] | None:
+def _device_map(name: str, raw: object, choices: tuple[str, ...]) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         _warn_type(name, "table", raw)
         return None
@@ -304,8 +332,8 @@ def _device_map(name: str, raw: object) -> dict[str, str] | None:
     for key, value in raw.items():
         if not isinstance(value, str):
             _warn_type(f"{name}.{key}", "str", value)
-        elif name == "color_grading.device_wb" and value not in WB_PRESETS:
-            logger.warning("config: %s.%s is not a valid WB preset: %r", name, key, value)
+        elif choices and value not in choices:
+            logger.warning("config: %s.%s 값 오류: %r", name, key, value)
         else:
             result[key] = value
     return result
@@ -313,10 +341,10 @@ def _device_map(name: str, raw: object) -> dict[str, str] | None:
 
 def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, Any]) -> object:
     if kind in (list, tuple):
-        items = _strings(name, raw)
+        items = _strings(name, raw, spec)
         return tuple(items) if kind is tuple and items is not None else items
     if kind is dict:
-        return _device_map(name, raw)
+        return _device_map(name, raw, spec.get("value_choices", ()))
     if kind is float and isinstance(raw, (int, float)) and not isinstance(raw, bool):
         if not -sys.float_info.max <= raw <= sys.float_info.max:
             logger.warning("config: %s 범위 초과", name)
@@ -340,23 +368,18 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
     if spec.get("choices") and raw not in spec["choices"]:
         logger.warning("config: %s 값 오류", name)
         return None
-    if name == "general.subtitle_lang" and isinstance(raw, str):
-        return raw.strip().lower() or None
+    if isinstance(raw, str) and (normalize := spec.get("normalize")):
+        return normalize(raw)
     return raw
 
 
-def _check_master_value(name: str, raw: object, parsed: object) -> None:
-    """PCM 모드에서는 충돌 검사가 필요한 값이 무시되거나 일부만 남아서는 안 된다."""
+def _check_master_value(
+    name: str, raw: object, parsed: object, rule: bool | Callable[[object], bool]
+) -> None:
+    """PCM 모드에서는 원래 입력도 확인해 무시된 값으로 충돌 검사를 우회하지 못하게 한다."""
     valid = parsed is not None
-    if name == "general.parallel" and isinstance(parsed, int):
-        valid = parsed >= 1
-    elif name.startswith("hooks."):
-        items = raw if isinstance(raw, list) else [raw]
-        valid = all(isinstance(item, str) and item.strip() for item in items)
-    elif name == "watch.paths":
-        valid = isinstance(raw, list) and all(
-            isinstance(item, str) and item.strip() and "\x00" not in item for item in raw
-        )
+    if callable(rule):
+        valid = valid and rule(raw)
     elif isinstance(raw, str):
         valid = valid and bool(raw.strip()) and "\x00" not in raw
     if not valid:
@@ -386,8 +409,8 @@ def _parse_section[T](
                 logger.warning("config: [%s] 섹션이 테이블이 아닙니다", name)
         else:
             parsed = _parse_value(name, value, kind, item.metadata)
-            if master and item.metadata.get("pcm"):
-                _check_master_value(name, value, parsed)
+            if master and (rule := item.metadata.get("pcm")):
+                _check_master_value(name, value, parsed, rule)
             if parsed is not None:
                 values[item.name] = parsed
     return model(**values)
@@ -577,10 +600,6 @@ def _directory(raw: str) -> Path:
 
 def _watch_paths(raw: str) -> tuple[str, ...]:
     return tuple(p.strip() for p in raw.split(",") if p.strip())
-
-
-def _language(raw: str) -> str | None:
-    return raw.strip().lower() or None
 
 
 # 공개 함수의 인자와 반환 타입은 유지하되 변환·기본값은 이곳에만 선언한다.

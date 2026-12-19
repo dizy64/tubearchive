@@ -188,3 +188,37 @@ def test_cli_rejects_invalid_environment_without_printing_input(
     message = capsys.readouterr().err
     assert "private-value" not in message
     assert config.ENV_TELEGRAM_CHAT_ID in message
+
+
+@pytest.mark.parametrize(
+    ("model", "raw", "expected"),
+    [
+        (config.WatchConfig, {"paths": "a"}, config.WatchConfig()),
+        (config.WatchConfig, {"paths": [" a ", " "]}, config.WatchConfig(paths=("a",))),
+        (
+            config.ColorGradingConfig,
+            {"device_wb": {"one": "cloudy", "two": "unknown"}},
+            config.ColorGradingConfig(device_wb={"one": "cloudy"}),
+        ),
+        (config.GeneralConfig, {"subtitle_lang": " Ko "}, config.GeneralConfig(subtitle_lang="ko")),
+    ],
+)
+def test_section_rules_do_not_depend_on_diagnostic_prefix(
+    model: type[object], raw: dict[str, object], expected: object
+) -> None:
+    assert config._parse_section(model, raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "raw"),
+    [
+        (config.GeneralConfig, {"parallel": 0}),
+        (config.HooksConfig, {"on_merge": ["ok", " "]}),
+        (config.WatchConfig, {"paths": ["ok", "bad\x00path"]}),
+    ],
+)
+def test_pcm_checks_original_values_under_another_prefix(
+    model: type[object], raw: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match=r"--audio-master: invalid config value at custom\."):
+        config._parse_section(model, raw, "custom", master=True)
