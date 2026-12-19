@@ -393,11 +393,6 @@ def _parse_section[T](
     return model(**values)
 
 
-def _parse_bgm(data: dict[str, object]) -> BGMConfig:
-    """단독 BGM 설정을 읽는 기존 호출도 같은 검증을 거친다."""
-    return _parse_section(BGMConfig, data, "bgm")
-
-
 def get_default_config_path() -> Path:
     """기본 설정 파일 경로 반환."""
     return Path.home() / ".tubearchive" / "config.toml"
@@ -517,13 +512,10 @@ class ConfigDefaults[T]:
     env_key: str
     parse: Callable[[str], T]
     fallback: T
-    config_value: T | None = None
 
     def get(self) -> T:
         raw = os.environ.get(self.env_key)
-        if raw is None:
-            return self.fallback if self.config_value is None else self.config_value
-        if raw == "" and self.parse is not parse_env_bool:
+        if raw is None or (raw == "" and self.parse is not parse_env_bool):
             return self.fallback
         try:
             return self.parse(raw)

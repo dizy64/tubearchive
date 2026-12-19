@@ -91,16 +91,17 @@ def test_explicit_env_takes_priority_over_config_and_falsy_values_survive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(config.ENV_NORMALIZE_AUDIO, raising=False)
-    default = config.ConfigDefaults(
-        config.ENV_NORMALIZE_AUDIO, config.parse_env_bool, fallback=True, config_value=False
-    )
-    assert default.get() is False
-    monkeypatch.setenv(config.ENV_NORMALIZE_AUDIO, " YES ")
-    assert default.get() is True
-    monkeypatch.setenv(config.ENV_NORMALIZE_AUDIO, "")
-    assert default.get() is False
-    monkeypatch.delenv(config.ENV_NORMALIZE_AUDIO)
     assert config.get_default_normalize_audio() is True
+    file_defaults = config.AppConfig(general=config.GeneralConfig(normalize_audio=False))
+    with patch.dict(os.environ):
+        config.apply_config_to_env(file_defaults)
+        assert config.get_default_normalize_audio() is False
+    monkeypatch.setenv(config.ENV_NORMALIZE_AUDIO, " YES ")
+    with patch.dict(os.environ):
+        config.apply_config_to_env(file_defaults)
+        assert config.get_default_normalize_audio() is True
+    monkeypatch.setenv(config.ENV_NORMALIZE_AUDIO, "")
+    assert config.get_default_normalize_audio() is False
 
 
 @pytest.mark.parametrize(
