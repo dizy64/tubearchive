@@ -345,3 +345,191 @@ def test_split_uses_real_parent_before_creating_parts(tmp_path: Path) -> None:
         parts = _run_splitting(merged, args, None)
     assert len(parts) == 1 and parts[0].parent.parent.samefile(parent)
     assert [item.path for item in scan_videos([parent])] == [merged.resolve()]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [("all", "done"), ("partial", "failed"), ("cancel", "cancelled")],
+)
+def test_pipeline_upload_status_requires_all_ids(
+    video: Path, send: MagicMock, scenario: str, expected: str
+) -> None:
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.cli.validators import ValidatedArgs
+
+    args = ValidatedArgs(
+        targets=[video],
+        output=video,
+        output_dir=None,
+        no_resume=True,
+        keep_temp=False,
+        dry_run=False,
+        upload=True,
+        upload_privacy="private",
+    )
+    events = []
+    job = _record_merge(video, split=True)
+    ctx = PipelineContext(merge_job_id=job, on_progress=events.append)
+    if scenario == "partial":
+        send.side_effect = [MagicMock(video_id="ok"), RuntimeError("fail")]
+
+    with patch("tubearchive.infra.youtube.uploader.validate_upload") as validate:
+        validate.return_value.warnings = ["확인 필요"] if scenario == "cancel" else []
+        with patch("tubearchive.app.cli.main.safe_input", return_value="n"):
+            if scenario == "all":
+                upload_pipeline_output(video, args, ctx, [], [])
+                assert send.call_count == 2
+                assert send.call_args.kwargs["privacy"] == "private"
+            else:
+                error = PipelineCancelledError if scenario == "cancel" else RuntimeError
+                with pytest.raises(error):
+                    upload_pipeline_output(video, args, ctx, [], [])
+                assert send.call_count == (0 if scenario == "cancel" else 2)
+    assert [(e.stage, e.status) for e in events] == [("upload", "running"), ("upload", expected)]
+
+
+@pytest.mark.parametrize("scenario", ["cancel", "split-cancel", "split-error"])
+def test_cli_upload_keeps_output_visible_on_incomplete_upload(
+    video: Path, send: MagicMock, capsys: pytest.CaptureFixture[str], scenario: str
+) -> None:
+    from tubearchive.app.cli.context import PipelineContext
+    from tubearchive.app.cli.main import main
+    from tubearchive.config import AppConfig
+
+    job_id = _record_merge(video, split=scenario != "cancel")
+
+    def merged(_: object, *, context: PipelineContext, **kwargs: object) -> Path:
+        context.merge_job_id = job_id
+        return video
+
+    failed = scenario == "split-error"
+    if failed:
+        send.side_effect = [MagicMock(video_id="ok"), RuntimeError("failed")]
+    with (
+        patch("sys.argv", ["tubearchive", "--upload", "--notify", str(video.parent)]),
+        patch("tubearchive.app.cli.main.load_config", return_value=AppConfig()),
+        patch("tubearchive.app.cli.main.run_pipeline", side_effect=merged),
+        patch("tubearchive.infra.youtube.uploader.validate_upload") as validate,
+        patch("tubearchive.app.cli.main.safe_input", return_value="n"),
+        patch("tubearchive.infra.notification.Notifier") as notifier,
+        patch("tubearchive.app.cli.main.run_hooks") as hooks,
+        patch.object(upload, "run_hooks") as complete,
+    ):
+        validate.return_value.get_summary.return_value = "업로드 검사"
+        validate.return_value.warnings = [] if failed else ["확인 필요"]
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+
+    assert exit_info.value.code == (1 if failed else 130)
+    complete.assert_not_called()
+    notify = notifier.return_value.notify
+    if failed:
+        assert send.call_count == 2
+        hooks.assert_called_once()
+        assert hooks.call_args.args[1] == "on_error"
+        assert hooks.call_args.kwargs["context"].output_path == video
+        notify.assert_called_once()
+        assert notify.call_args.args[0].metadata["stage"] == "pipeline"
+    else:
+        send.assert_not_called()
+        hooks.assert_not_called()
+        notify.assert_not_called()
+    output = capsys.readouterr().out
+    assert "✅ 완료!" not in output
+    path = f"출력 파일: {video}"
+    assert output.count(path) == 1 and output.index(path) < output.index("업로드 검사")
+
+
+def test_tui_confirmation_precedes_playlist_and_upload(video: Path, send: MagicMock) -> None:
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    prompt = MagicMock(return_value="n")
+    args = build_validated_args(
+        [video],
+        TuiOptionState(upload=True, upload_privacy="private", upload_playlists=[" ", " target "]),
+    )
+    assert args.playlist == ["target"]
+    args.project = "Concert"
+    with (
+        patch("tubearchive.app.cli.upload.resolve_playlist_ids") as playlists,
+        pytest.raises(PipelineCancelledError),
+    ):
+        upload_pipeline_output(
+            video, args, PipelineContext(prompt=prompt, merge_job_id=_record_merge(video)), [], []
+        )
+    message = prompt.call_args.args[0]
+    assert video.name in message and "private" in message
+    assert "Concert" in message and "연결된 경우" in message and "생성" in message
+    playlists.assert_not_called()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_cancel_after_transfer_keeps_id_without_further_requests(
+    video: Path, send: MagicMock, split: bool
+) -> None:
+    from threading import Event
+
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+
+    job_id = _record_merge(video, split=split)
+    args = create_parser().parse_args(["--upload", str(video), "--playlist", "dest"])
+    cancel = Event()
+    context = PipelineContext(cancel_event=cancel)
+
+    def transfer(**kwargs):
+        cancel.set()
+        return MagicMock(video_id="first-id")
+
+    send.side_effect = transfer
+    with (
+        patch("tubearchive.infra.youtube.uploader.YouTubeUploader") as uploader,
+        patch("tubearchive.infra.youtube.playlist.add_to_playlist") as add,
+        patch.object(upload, "run_hooks") as hooks,
+        pytest.raises(PipelineCancelledError),
+    ):
+        uploader.return_value.upload = send
+        upload._upload_after_pipeline(
+            video,
+            args,
+            merge_job_id=job_id,
+            context=context,
+            explicit_thumbnail=video,
+            subtitle_path=video,
+            hooks=HooksConfig(),
+        )
+
+    send.assert_called_once()
+    uploader.return_value.set_thumbnail.assert_not_called()
+    uploader.return_value.set_captions.assert_not_called()
+    add.assert_not_called()
+    hooks.assert_not_called()
+    with database_session() as conn:
+        if split:
+            assert SplitJobRepository(conn).get_by_merge_job_id(job_id)[0].youtube_ids == [
+                "first-id"
+            ]
+        else:
+            assert MergeJobRepository(conn).get_by_id(job_id).youtube_id == "first-id"
+
+
+@pytest.mark.parametrize("selection", [[], ["chosen"]])
+def test_tui_playlist_override_reaches_only_selected_destinations(
+    video: Path, send: MagicMock, selection: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.app.cli.context import PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    monkeypatch.setenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", "previous")
+    state = TuiOptionState(upload=True, upload_playlists=selection)
+    args = build_validated_args([video], state)
+    with patch("tubearchive.infra.youtube.playlist.add_to_playlist") as add:
+        upload_pipeline_output(video, args, PipelineContext(prompt=lambda _: "y"), [], [])
+    send.assert_called_once()
+    assert [call.args[1] for call in add.call_args_list] == selection

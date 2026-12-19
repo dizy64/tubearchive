@@ -14,12 +14,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from tubearchive.app.cli.context import (
-    FileDoneEvent,
-    FileProgressEvent,
-    FileStartEvent,
-    PipelineContext,
-)
+from tubearchive.app.cli.context import PipelineContext, ProgressEvent
 from tubearchive.domain.media.audio_sync import (
     AudioSyncError,
     probe_media_duration,
@@ -29,22 +24,12 @@ from tubearchive.domain.models.video import VideoFile
 logger = logging.getLogger(__name__)
 
 _FFPROBE_TIMEOUT_SECONDS = 30
+TEMP_ROOT = Path("/tmp/tubearchive")  # noqa: S108
 
 
-def _emit_progress(
-    context: PipelineContext | None,
-    event: FileStartEvent | FileProgressEvent | FileDoneEvent,
-) -> None:
-    """on_progress 콜백을 안전하게 호출한다.
-
-    콜백이 예외를 던져도 파이프라인이 중단되지 않도록 try/except로 감싼다.
-    """
-    if context is None or context.on_progress is None:
-        return
-    try:
-        context.on_progress(event)
-    except Exception:
-        logger.debug("Progress callback raised an exception", exc_info=True)
+def _emit_progress(context: PipelineContext | None, event: ProgressEvent) -> None:
+    if context is not None:
+        context.emit(event)
 
 
 def get_temp_dir() -> Path:
@@ -55,9 +40,8 @@ def get_temp_dir() -> Path:
     원자적으로 생성한 서브디렉토리로 격리하여 각 실행이 독립적인
     트랜잭션을 갖도록 한다.
     """
-    temp_base = Path("/tmp/tubearchive")  # noqa: S108
-    temp_base.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="run-", dir=temp_base))
+    TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="run-", dir=TEMP_ROOT))
 
 
 def check_output_disk_space(output_dir: Path, required_bytes: int) -> bool:

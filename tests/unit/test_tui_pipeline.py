@@ -514,3 +514,224 @@ async def test_launch_pipeline_falls_back_to_none_notifier_on_error() -> None:
         mock_warn.assert_called_once()
         args = mock_warn.call_args[0]
         assert "Notifier" in args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["done", "cancelled", "failed"])
+async def test_pipeline_worker_finishes_only_after_selected_upload(
+    tmp_path: Path, outcome: str
+) -> None:
+    from unittest.mock import patch
+
+    from textual.widgets import Label
+
+    from tubearchive.app.cli.context import PipelineCancelledError
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    source = tmp_path / "input.mov"
+    output = tmp_path / "movie.mp4"
+    source.touch()
+    state = TuiOptionState(upload=True, upload_privacy="private")
+    options = build_validated_args([source], state)
+
+    def produce(*args, context, **kwargs):
+        context.merge_job_id = 91
+        return output
+
+    def send(path, opts, **kwargs):
+        assert path == output and opts.upload_privacy == "private"
+        assert kwargs["merge_job_id"] == 91
+        if outcome == "cancelled":
+            raise PipelineCancelledError("취소")
+        if outcome == "failed":
+            raise RuntimeError("전송 실패")
+        return ["new-id"]
+
+    app = TubeArchiveApp(initial_path=source)
+    async with app.run_test(size=(120, 40)) as pilot:
+        pane = app.query_one(PipelinePane)
+        with (
+            patch("tubearchive.app.tui.screens.pipeline.run_pipeline", side_effect=produce),
+            patch("tubearchive.app.cli.main._upload_after_pipeline", side_effect=send) as upload,
+        ):
+            pane._show_progress_view()
+            await pane._run_pipeline_worker(options, None).wait()
+            await pilot.pause()
+        upload.assert_called_once()
+        status = str(pane.query_one("#pipeline-status", Label).render())
+        assert {"cancelled": "취소", "failed": "전송 실패", "done": "완료"}[outcome] in status
+        assert ("완료" in status) == (outcome == "done")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quit_key", [True, False])
+async def test_pipeline_cancel_button_stops_before_upload(tmp_path: Path, quit_key: bool) -> None:
+    import asyncio
+    from threading import Event
+    from unittest.mock import patch
+
+    from textual.widgets import Label
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    source = tmp_path / "sample.mov"
+    source.touch()
+    args = build_validated_args([source], TuiOptionState(upload=True))
+    started, resume = Event(), Event()
+
+    def run(*args, context, **kwargs):
+        with context.stage("transcode"):
+            started.set()
+            assert resume.wait(timeout=5)
+        return source
+
+    app = TubeArchiveApp(initial_path=source)
+    async with app.run_test(size=(110, 34)) as pilot, asyncio.timeout(10):
+        pane = app.query_one(PipelinePane)
+        with (
+            patch("tubearchive.app.tui.screens.pipeline.run_pipeline", side_effect=run),
+            patch("tubearchive.app.cli.main._upload_after_pipeline") as upload,
+        ):
+            pane._pipeline_active = True
+            pane._show_progress_view()
+            worker = pane._run_pipeline_worker(args, None)
+            try:
+                assert await asyncio.to_thread(started.wait, 3)
+                if quit_key:
+                    await pilot.press("q")
+                else:
+                    await pilot.click("#run-button")
+            finally:
+                resume.set()
+            await worker.wait()
+            await pilot.pause()
+            upload.assert_not_called()
+        assert "취소" in str(pane.query_one("#pipeline-status", Label).render())
+
+
+@pytest.mark.asyncio
+async def test_upload_warning_uses_modal_and_escape_cancels(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    from textual.widgets import Label
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+    from tubearchive.app.tui.screens.pipeline import _PipelinePrompt
+
+    source = tmp_path / "clip.mov"
+    source.touch()
+    args = build_validated_args([source], TuiOptionState(upload=True))
+    app = TubeArchiveApp(initial_path=source)
+    async with app.run_test(size=(110, 34)) as pilot, asyncio.timeout(10):
+        pane = app.query_one(PipelinePane)
+        with (
+            patch("tubearchive.app.tui.screens.pipeline.run_pipeline", return_value=source),
+            patch("tubearchive.infra.youtube.uploader.validate_upload") as validate,
+            patch("tubearchive.infra.youtube.auth.check_auth_status") as auth,
+            patch("tubearchive.app.cli.main.safe_input", side_effect=AssertionError),
+        ):
+            validate.return_value.warnings = ["확인 필요"]
+            validate.return_value.get_summary.return_value = "업로드 크기 확인"
+            pane._show_progress_view()
+            worker = pane._run_pipeline_worker(args, None)
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, _PipelinePrompt) or worker.is_finished:
+                    break
+            assert isinstance(app.screen, _PipelinePrompt)
+            assert "YouTube" in app.screen.message
+            await pilot.press("y", "enter")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, _PipelinePrompt) or worker.is_finished:
+                    break
+            assert isinstance(app.screen, _PipelinePrompt)
+            assert "업로드 크기 확인" in app.screen.message
+            await pilot.press("escape")
+            await worker.wait()
+            auth.assert_not_called()
+        assert "취소" in str(pane.query_one("#pipeline-status", Label).render())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_plan_or_analysis_never_uploads(tmp_path: Path, dry_run: bool) -> None:
+    from unittest.mock import patch
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel
+
+    source = tmp_path / "original.mp4"
+    source.touch()
+    state = TuiOptionState(upload=True, dry_run=dry_run, detect_silence=not dry_run)
+    args = build_validated_args([source], state)
+    app = TubeArchiveApp(initial_path=source)
+    async with app.run_test(size=(110, 34)):
+        pane = app.query_one(PipelinePane)
+        pane._show_progress_view()
+        pane.query_one(FileProgressPanel).start(upload=True)
+        with (
+            patch("tubearchive.app.cli.pipeline._cmd_dry_run") as plan,
+            patch("tubearchive.app.cli.pipeline._scan_inputs", return_value=([source], None)),
+            patch("tubearchive.app.cli.pipeline._detect_silence_only") as analyze,
+            patch("tubearchive.app.cli.pipeline._prepare_video_assembly") as prepare,
+            patch("tubearchive.app.tui.screens.pipeline.upload_pipeline_output") as upload,
+        ):
+            await pane._run_pipeline_worker(args, None).wait()
+        assert plan.called is dry_run
+        assert analyze.called is (not dry_run)
+        prepare.assert_not_called()
+        upload.assert_not_called()
+        assert "업로드 생략" in str(pane.query_one("#fp-stages").render())
+
+
+@pytest.mark.asyncio
+async def test_rerun_returns_to_options_before_submitting_again(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+
+    app = TubeArchiveApp(initial_path=tmp_path)
+    async with app.run_test(size=(110, 34)) as pilot:
+        pane = app.query_one(PipelinePane)
+        pane._show_progress_view()
+        pane._on_pipeline_done(tmp_path / "output.mp4")
+        with patch.object(pane, "_launch_pipeline") as launch:
+            await pilot.click("#run-button")
+            launch.assert_not_called()
+        assert pane.query_one("#pipeline-body").display
+        assert not pane.query_one("#pipeline-progress").display
+
+
+@pytest.mark.asyncio
+async def test_pipeline_prompt_scrolls_without_hiding_input() -> None:
+    from textual.app import App
+    from textual.containers import VerticalScroll
+    from textual.widgets import Input, Label
+
+    from tubearchive.app.tui.screens.pipeline import _PipelinePrompt
+
+    app = App()
+    async with app.run_test(size=(80, 24)) as pilot:
+        answers = []
+        names = "\n".join(f"{i}. {'A' * 69}{i}.mov" for i in range(1, 21))
+        form = _PipelinePrompt(names)
+        await app.push_screen(form, answers.append)
+        await pilot.pause()
+        listing = form.query_one(VerticalScroll)
+        field = form.query_one(Input)
+        assert field.has_focus and field.region.bottom <= 24
+        await pilot.press("d", "o", "tab", "end")
+        assert listing.scroll_y > 0
+        assert form.query_one(Label).region.height >= 2 * len(names.splitlines())
+        await pilot.press("tab", "n", "e", "enter")
+        assert answers == ["done"]

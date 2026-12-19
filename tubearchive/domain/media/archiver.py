@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -70,7 +71,12 @@ class Archiver:
             msg = "MOVE 정책을 사용하려면 destination 경로를 지정해야 합니다"
             raise ValueError(msg)
 
-    def archive_files(self, video_paths: list[tuple[int, Path]]) -> ArchiveStats:
+    def archive_files(
+        self,
+        video_paths: list[tuple[int, Path]],
+        *,
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> ArchiveStats:
         """원본 파일들을 정책에 따라 아카이브한다.
 
         Args:
@@ -87,6 +93,9 @@ class Archiver:
             return stats
 
         for video_id, original_path in video_paths:
+            # 취소를 파일별 실패로 집계하면 남은 원본까지 처리하게 된다.
+            if check_cancelled is not None:
+                check_cancelled()
             try:
                 if self.policy == ArchivePolicy.MOVE:
                     destination_path = self._move_file(original_path)

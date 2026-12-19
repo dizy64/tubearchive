@@ -141,6 +141,20 @@ class TestRunWatchPipeline:
             upload=False,
         )
 
+    def test_no_output_never_triggers_upload(self, tmp_path: Path, base_validated) -> None:
+        from dataclasses import replace
+
+        from tubearchive.app.cli.watch import _run_watch_pipeline
+
+        args = replace(base_validated, upload=True, dry_run=True)
+        with (
+            patch("tubearchive.app.cli.pipeline._cmd_dry_run") as plan,
+            patch("tubearchive.app.cli.watch._upload_after_pipeline") as upload,
+        ):
+            _run_watch_pipeline(tmp_path / "clip.mp4", MagicMock(), args)
+        plan.assert_called_once()
+        upload.assert_not_called()
+
     @patch("tubearchive.app.cli.watch.run_pipeline")
     def test_calls_run_pipeline_with_watch_false(
         self,

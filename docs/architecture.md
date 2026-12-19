@@ -43,13 +43,14 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   → _generate_additional_outputs()  ← 선택한 썸네일, 분할본, 타임랩스
   → [_run_backup()] → _record_merged_jobs() → [_cleanup_temp()] → _archive_originals()
   → _print_summary() → 결과 경로 반환
-  → [_upload_after_pipeline()]  ← CLI에서 업로드 요청 시 실행
+  → [upload_pipeline_output()]  ← CLI·TUI에서 업로드 요청 시 실행
 ```
 
 ### 핵심 컴포넌트
 
 **app/cli/pipeline/** (패키지, + **main.py** re-export): CLI 파이프라인 오케스트레이터 (아래 함수들은 `__init__` 또는 transcode/postprocess/persistence/archive/io_utils/single_file 서브모듈에 분산되어 있으나 패키지 `__init__`이 전부 re-export)
 - [중복 영상 확인과 제외](../README.md#중복-영상-확인과-제외)는 필터링·정렬 후 템플릿과 시퀀스 조립 전에 실행한다. `infra/ffmpeg/sampling.py`가 영상 길이의 10%, 30%, 50%, 70%, 90%에서 프레임을 읽는다. `domain/media/fingerprint.py`가 32×32 프레임의 저주파 DCT 계수로 지문을 만들고 평균 색 및 압축 스트림 일치 여부를 비교한다. `app/cli/duplicates.py`는 현재 입력과 이전 병합 이력을 묶어 보고한다.
+- `PipelineContext`는 스캔·변환·병합·업로드 상태와 파일별 진행률을 Rich와 TUI에 전달한다. 변환 완료 수와 업로드 전송률은 작업 성공을 보장하지 않는다. 업로드를 요청한 경우 모든 영상 ID를 확인한 뒤 완료로 표시한다.
 - `run_pipeline()`이 각 단계의 호출 순서를 관리한다. PCM 마스터, 무음 분석 전용, 단일 파일 직접 업로드는 일반 병합 전에 분기한다.
   - `_run_transcoding()`은 `_VideoAssembly`로 공통 옵션을 만들고 복사, 병렬, 순차 실행 중 하나를 선택한다.
   - `_transcode_single()`이 파일별 옵션과 진행 이벤트를 처리한다. 순차 실행은 변환기를 재사용하고 병렬 실행은 워커별로 연결을 열어 완료 순서와 무관하게 입력 순서로 결과를 돌려준다.

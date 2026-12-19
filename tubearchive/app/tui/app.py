@@ -115,6 +115,14 @@ class TubeArchiveApp(App[None]):
                 yield YouTubePane()
         yield Footer()
 
+    async def action_quit(self) -> None:
+        """작업 중에는 현재 파일 처리가 끝나기 전에 UI를 종료하지 않는다."""
+        from tubearchive.app.tui.screens.pipeline import PipelinePane
+
+        pane = self.screen_stack[0].query_one(PipelinePane)
+        if not pane.request_cancel():
+            await super().action_quit()
+
     def action_switch_tab(self, tab_id: str) -> None:
         """탭 전환 액션."""
         self.query_one(TabbedContent).active = tab_id

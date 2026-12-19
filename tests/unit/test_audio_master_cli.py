@@ -59,10 +59,11 @@ def _validate(argv: list[str], *, hooks: HooksConfig | None = None) -> Validated
 
 
 def test_keeps_all_legacy_parser_defaults() -> None:
-    """새 master 필드 두 개 외에는 기존 무옵션 parser 값을 그대로 유지한다."""
+    """추가된 옵션의 미지정 값과 기존 무옵션 parser 값을 모두 확인한다."""
     baseline = Path(__file__).parents[1] / "fixtures" / "cli-defaults-0.6.3.json"
     expected = json.loads(baseline.read_text(encoding="utf-8"))
     actual = vars(create_parser().parse_args([]))
+    assert actual.pop("progress") is None
     assert actual.pop("audio_master") is None
     assert actual.pop("audio_master_manifest") is None
     assert actual == expected

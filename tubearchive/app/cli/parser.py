@@ -18,6 +18,7 @@ from tubearchive.config import (
     ENV_PARALLEL,
     ENV_YOUTUBE_PLAYLIST,
     MIN_CHUNK_MB,
+    PROGRESS_MODES,
     UploadChunk,
 )
 from tubearchive.domain.media.ordering import SortKey
@@ -122,6 +123,15 @@ class CLIArgumentParser(argparse.ArgumentParser):
             option = argument.split("=", 1)[0]
             if option in self._option_string_actions:
                 provided.add(option)
+            elif option.startswith("-") and not option.startswith("--"):
+                # 붙여 쓴 단축 옵션(-j2, -vo파일)은 값이 시작되는 지점까지만 읽는다.
+                for flag in option[1:]:
+                    action = self._option_string_actions.get("-" + flag)
+                    if action is None:
+                        break
+                    provided.add("-" + flag)
+                    if action.nargs != 0:
+                        break
             elif option.startswith("--"):
                 matches = [key for key in self._option_string_actions if key.startswith(option)]
                 if len(matches) == 1:
@@ -161,6 +171,18 @@ def create_parser() -> CLIArgumentParser:
         nargs="*",
         default=[],
         help="영상 파일 또는 디렉토리 (기본: 현재 디렉토리)",
+    )
+
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument(
+        "--progress", choices=PROGRESS_MODES, help="진행 표시 (기본 simple, tui는 대시보드 열기)"
+    )
+    display.add_argument(
+        "--tui",
+        dest="progress",
+        action="store_const",
+        const="tui",
+        help="tui [경로]와 같은 대시보드 열기 (--config 허용)",
     )
 
     parser.add_argument(

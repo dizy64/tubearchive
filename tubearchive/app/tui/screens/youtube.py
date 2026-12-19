@@ -378,24 +378,21 @@ class YouTubePane(Widget):
         """플레이리스트 목록 UI 업데이트 (메인 스레드)."""
         sl = self.query_one("#yt-playlist-list", SelectionList)
 
-        prev_selected: set[str] = set()
-        with contextlib.suppress(Exception):
-            prev_selected = {str(sl.get_option_at_index(i).value) for i in sl.selected}
-        prev_selected |= set(self._app_youtube_applied.get("upload_playlists", []))
-
+        selected = set(
+            sl.selected
+            if sl.option_count
+            else self._app_youtube_applied.get("upload_playlists", [])
+        )
         sl.clear_options()
         for pl in playlists:
+            playlist_id = str(getattr(pl, "id", pl))
             sl.add_option(
                 (
                     f"{getattr(pl, 'title', str(pl))} ({getattr(pl, 'item_count', 0)}개)",
-                    getattr(pl, "id", str(pl)),
+                    playlist_id,
+                    playlist_id in selected,
                 )
             )
-
-        for i, pl in enumerate(playlists):
-            if getattr(pl, "id", None) in prev_selected:
-                sl.select(i)
-
         self._refresh_count()
 
     def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged[str]) -> None:
@@ -572,11 +569,8 @@ class YouTubePane(Widget):
             return "unlisted"
 
     def _get_selected_playlists(self) -> list[str]:
-        try:
-            sl = self.query_one("#yt-playlist-list", SelectionList)
-            return [str(sl.get_option_at_index(i).value) for i in sl.selected]
-        except Exception:
-            return []
+        choices = self.query_one("#yt-playlist-list", SelectionList)
+        return [str(value) for value in choices.selected]
 
     def _save_to_config(self) -> None:
         from tubearchive.config import AppConfig, YouTubeConfig, save_config

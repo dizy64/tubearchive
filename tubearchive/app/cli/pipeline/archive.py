@@ -6,7 +6,9 @@ import logging
 from pathlib import Path
 from typing import Literal
 
+from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.duplicates import DuplicateScan
+from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.media.backup import BackupExecutor, BackupResult
 
@@ -22,6 +24,7 @@ def _run_backup(
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
     scan: DuplicateScan | None = None,
+    context: PipelineContext | None = None,
 ) -> None:
     """병합/분할/타임랩스/원본 영상을 백업한다.
 
@@ -70,6 +73,8 @@ def _run_backup(
     ] = []
 
     for source_path, source_type in backup_targets:
+        if context and context.cancelled:
+            break  # 전송을 마친 파일은 아래에서 이력을 기록한다.
         # 결과물 전송 중 원본이 교체될 수 있어 각 원본을 넘기기 직전에 확인한다.
         if source_type == "original" and scan is not None:
             try:
@@ -120,6 +125,8 @@ def _run_backup(
 def _archive_originals(
     video_paths: list[tuple[int, Path]],
     validated_args: ValidatedArgs,
+    *,
+    context: PipelineContext,
 ) -> None:
     """원본 파일들을 정책에 따라 아카이빙한다.
 
@@ -159,13 +166,17 @@ def _archive_originals(
         return
 
     # DELETE 정책 시 확인 프롬프트 (core 모듈이 아닌 CLI 계층에서 처리)
-    if (
-        policy == ArchivePolicy.DELETE
-        and not validated_args.archive_force
-        and not _prompt_archive_delete_confirmation(len(video_paths))
-    ):
-        logger.info("사용자가 삭제를 취소했습니다.")
-        return
+    if policy == ArchivePolicy.DELETE and not validated_args.archive_force:
+        if context.prompt:
+            reply = context.prompt(
+                f"원본 {len(video_paths)}개를 영구 삭제할까요? 되돌릴 수 없습니다. (y/N)"
+            )
+            confirmed = reply.strip().lower() in {"y", "yes"}
+        else:
+            confirmed = _prompt_archive_delete_confirmation(len(video_paths))
+        if not confirmed:
+            logger.info("사용자가 삭제를 취소했습니다.")
+            return
 
     logger.info("원본 파일 아카이빙 시작 (정책: %s)...", policy.value)
 
@@ -180,7 +191,7 @@ def _archive_originals(
             policy=policy,
             destination=destination,
         )
-        stats = archiver.archive_files(video_paths)
+        stats = archiver.archive_files(video_paths, check_cancelled=context.check_cancelled)
 
     if policy == ArchivePolicy.MOVE:
         logger.info("아카이빙 완료: 이동 %d, 실패 %d", stats.moved, stats.failed)
@@ -188,6 +199,7 @@ def _archive_originals(
         logger.info("아카이빙 완료: 삭제 %d, 실패 %d", stats.deleted, stats.failed)
 
 
+@pause_cli_progress()
 def _prompt_archive_delete_confirmation(file_count: int) -> bool:
     """원본 파일 삭제 확인 프롬프트를 표시한다.
 

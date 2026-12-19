@@ -162,7 +162,10 @@ async def test_pane_shows_unauthenticated_needs_auth() -> None:
 
 
 @pytest.mark.asyncio
-async def test_apply_updates_shared_state() -> None:
+@pytest.mark.parametrize("select_new", [False, True])
+async def test_apply_updates_shared_state(
+    select_new: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Apply 클릭 시 app._youtube_applied에 privacy와 playlists가 반영된다."""
     status = _auth_status(valid=True)
     playlists = [_playlist("pl-1", "브이로그"), _playlist("pl-2", "여행")]
@@ -173,23 +176,36 @@ async def test_apply_updates_shared_state() -> None:
         patch("tubearchive.infra.youtube.playlist.list_playlists", return_value=playlists),
     ):
         app = _App()
+        app._youtube_applied = {"upload_playlists": ["pl-1"]}
         async with app.run_test(headless=True, size=(120, 40)) as pilot:
             await app.workers.wait_for_complete()
-
-            # public 라디오버튼 선택
             _select_radio(app, "rb-public")
             await pilot.pause()
-
-            # 첫 번째 플레이리스트 선택
-            app.query_one("#yt-playlist-list", SelectionList).select(0)
-
-            # Apply
+            choices = app.query_one("#yt-playlist-list", SelectionList)
+            assert choices.selected == ["pl-1"]
+            choices.focus()
+            await pilot.pause()
+            await pilot.press("home", "space")
+            if select_new:
+                await pilot.press("down", "space")
+            expected = ["pl-2"] if select_new else []
+            assert choices.selected == expected
+            app.query_one(YouTubePane)._update_playlists(playlists)
             _press_button(app, "yt-apply-btn")
             await pilot.pause()
 
-            applied = getattr(app, "_youtube_applied", {})
-            assert applied.get("upload_privacy") == "public"
-            assert "pl-1" in applied.get("upload_playlists", [])
+            applied = app._youtube_applied
+            assert applied["upload_privacy"] == "public"
+            assert applied["upload_playlists"] == expected
+
+            from tubearchive.app.cli.upload import resolve_playlist_ids
+            from tubearchive.app.tui.bridge import build_validated_args
+            from tubearchive.app.tui.models import TuiOptionState
+
+            monkeypatch.setenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", "pl-1")
+            state = TuiOptionState(upload=True, **applied)
+            args = build_validated_args([Path("clip.mov")], state)
+            assert resolve_playlist_ids(args.playlist) == expected
 
 
 @pytest.mark.asyncio
@@ -347,8 +363,8 @@ def test_bridge_passes_youtube_options() -> None:
     assert result.playlist == ["pl-1", "pl-2"]
 
 
-def test_bridge_empty_playlists_becomes_none() -> None:
-    """빈 upload_playlists는 playlist=None으로 변환된다."""
+def test_bridge_explicit_empty_playlists_disable_defaults() -> None:
+    """목록을 직접 비운 선택은 재생목록 미지정과 구분한다."""
     from tubearchive.app.tui.bridge import build_validated_args
     from tubearchive.app.tui.models import TuiOptionState
 
@@ -356,7 +372,7 @@ def test_bridge_empty_playlists_becomes_none() -> None:
     result = build_validated_args([Path("/tmp/test.mp4")], state)
 
     assert result.upload_privacy == "private"
-    assert result.playlist is None
+    assert result.playlist == []
 
 
 def test_bridge_default_youtube_options() -> None:

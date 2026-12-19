@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, cast
 from tubearchive.app.cli.audio_master_options import audio_master_requested
 from tubearchive.app.cli.duplicates import AllVideosSkippedError, handle_duplicate_options
 from tubearchive.app.cli.presets import handle_presets
+from tubearchive.app.cli.progress import cli_progress, pause_cli_progress
 
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
@@ -42,6 +43,7 @@ from tubearchive.config import (
     AppConfig,
     apply_config_to_env,
     get_default_config_path,
+    get_default_watch_paths,
     load_config,
 )
 from tubearchive.domain.media.hooks import HookContext, HookEvent, run_hooks
@@ -62,6 +64,7 @@ def database_session() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+@pause_cli_progress()
 def safe_input(prompt: str) -> str:
     """
     터미널에서 안전하게 입력 받기.
@@ -186,7 +189,7 @@ def cmd_init_config() -> None:
 
 
 # --- context.py re-exports ---
-from tubearchive.app.cli.context import PipelineContext  # noqa: E402
+from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext  # noqa: E402
 
 # --- parser.py re-exports ---
 from tubearchive.app.cli.parser import (  # noqa: E402, F401
@@ -294,6 +297,44 @@ def _read_cli_config(value: str | None, *, master: bool = False) -> tuple[Path, 
     )
 
 
+def upload_pipeline_output(
+    output: Path,
+    options: ValidatedArgs,
+    context: PipelineContext,
+    thumbnails: list[Path],
+    subtitles: list[Path],
+    *,
+    cli_args: argparse.Namespace | None = None,
+) -> None:
+    """CLI와 TUI가 같은 병합 이력과 부가 파일로 업로드를 마칠 때까지 기다린다."""
+    with context.stage("upload"):
+        _upload_after_pipeline(
+            output,
+            cli_args if cli_args is not None else options,
+            merge_job_id=context.merge_job_id,
+            context=context,
+            notifier=context.notifier,
+            publish_at=options.schedule,
+            generated_thumbnail_paths=thumbnails,
+            subtitle_path=subtitles[0] if subtitles else None,
+            subtitle_language=options.subtitle_lang,
+            explicit_thumbnail=options.set_thumbnail,
+            hooks=options.hooks,
+        )
+
+
+def _open_dashboard(parser: argparse.ArgumentParser, path: str | None, config: AppConfig) -> None:
+    from tubearchive.app.tui import launch_tui
+
+    if config.general.audio_master is not None or config.general.audio_master_manifest is not None:
+        parser.error("--audio-master is CLI-only and is not supported by tui")
+    try:
+        apply_config_to_env(config)
+    except ValueError as exc:
+        parser.error(str(exc))
+    launch_tui(initial_path=path, config=config)
+
+
 def main() -> None:
     """CLI 진입점.
 
@@ -303,8 +344,6 @@ def main() -> None:
     """
     # argparse보다 먼저 처리: nargs="*" targets와 충돌 방지
     if len(sys.argv) > 1 and sys.argv[1] == "tui":
-        from tubearchive.app.tui import launch_tui
-
         if any(arg.startswith("--audio-master") for arg in sys.argv[2:]) or audio_master_requested(
             create_parser().parse_args([])
         ):
@@ -317,16 +356,7 @@ def main() -> None:
             _, tui_config = _read_cli_config(tui_args.config)
         except ValueError as exc:
             tui_parser.error(str(exc))
-        if (
-            tui_config.general.audio_master is not None
-            or tui_config.general.audio_master_manifest is not None
-        ):
-            create_parser().error("--audio-master is CLI-only and is not supported by tui")
-        try:
-            apply_config_to_env(tui_config)
-        except ValueError as exc:
-            tui_parser.error(str(exc))
-        launch_tui(initial_path=tui_args.path, config=tui_config)
+        _open_dashboard(tui_parser, tui_args.path, tui_config)
         return
 
     parser = create_parser()
@@ -336,6 +366,28 @@ def main() -> None:
     master_mode = audio_master_requested(args)
     try:
         config_path, config = _read_cli_config(args.config, master=master_mode)
+        mode = args.progress or config.general.progress or "simple"
+        if mode == "tui":
+            # 설정 파일만으로 별도 CLI 명령이나 비대화형 실행을 가로채지 않는다.
+            compatible = (
+                not master_mode
+                and len(args.targets) <= 1
+                and parser.provided_options <= {"--tui", "--progress", "--config"}
+            )
+            interactive = sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+            if args.progress == "tui" and not compatible:
+                parser.error("tui는 경로 한 개와 --config만 지원합니다.")
+            if args.progress == "tui" and not interactive:
+                parser.error("tui에는 대화형 터미널이 필요합니다.")
+            if (
+                compatible
+                and interactive
+                and (
+                    args.progress == "tui" or not (config.watch.paths or get_default_watch_paths())
+                )
+            ):
+                _open_dashboard(parser, args.targets[0] if args.targets else None, config)
+                return
         if handle_duplicate_options(args, config, parser.provided_options, master=master_mode):
             return
         if handle_presets(args, config, parser.provided_options, master=master_mode):
@@ -541,33 +593,34 @@ def main() -> None:
 
         pipeline_generated_thumbnail_paths: list[Path] = []
         pipeline_generated_subtitle_paths: list[Path] = []
-        context = PipelineContext(notifier=notifier)
-        output_path = run_pipeline(
-            validated_args,
-            context=context,
-            generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
-            generated_subtitle_paths=pipeline_generated_subtitle_paths,
-        )
-        subtitle_path = (
-            pipeline_generated_subtitle_paths[0] if pipeline_generated_subtitle_paths else None
-        )
-        print("\n✅ 완료!")
-        print(f"📹 출력 파일: {output_path}")
 
-        if validated_args.upload:
-            _upload_after_pipeline(
-                output_path,
-                args,
-                merge_job_id=context.merge_job_id,
-                notifier=notifier,
-                publish_at=validated_args.schedule,
+        with cli_progress(mode) as on_progress:
+            context = PipelineContext(notifier=notifier, on_progress=on_progress)
+            output_path = run_pipeline(
+                validated_args,
+                context=context,
                 generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
-                subtitle_path=subtitle_path,
-                subtitle_language=validated_args.subtitle_lang,
-                explicit_thumbnail=validated_args.set_thumbnail,
-                hooks=config.hooks,
+                generated_subtitle_paths=pipeline_generated_subtitle_paths,
             )
+            if output_path == Path():
+                return
+            if validated_args.upload:
+                print(f"📹 출력 파일: {output_path}", flush=True)
+                upload_pipeline_output(
+                    output_path,
+                    validated_args,
+                    context,
+                    pipeline_generated_thumbnail_paths,
+                    pipeline_generated_subtitle_paths,
+                    cli_args=args,
+                )
+        print("\n✅ 완료!")
+        if not validated_args.upload:
+            print(f"📹 출력 파일: {output_path}")
 
+    except PipelineCancelledError as exc:
+        logger.info("%s", exc)
+        sys.exit(130)
     except AllVideosSkippedError as exc:
         print(str(exc))
         return

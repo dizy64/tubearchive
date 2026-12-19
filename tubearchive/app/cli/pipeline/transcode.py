@@ -12,6 +12,7 @@ from tubearchive.app.cli.context import (
     FileDoneEvent,
     FileProgressEvent,
     FileStartEvent,
+    PipelineCancelledError,
     PipelineContext,
 )
 from tubearchive.app.cli.pipeline.io_utils import _emit_progress
@@ -239,6 +240,8 @@ def _transcode_single(
     순차 실행은 호출자의 Transcoder와 진행 막대를 재사용한다. 병렬 실행은
     각 워커가 자기 DB 연결을 열고 닫는다. 완료 이벤트는 호출자가 보낸다.
     """
+    if context is not None:
+        context.check_cancelled()
     filename = video_file.path.name
     _emit_progress(
         context,
@@ -375,12 +378,16 @@ def _transcode_parallel(
                 )
             ] = i
 
+        cancelled: PipelineCancelledError | None = None
         first_error: Exception | None = None
         for completed, future in enumerate(as_completed(futures), start=1):
             idx = futures[future]
             path = video_files[idx].path
             try:
                 results[idx] = future.result()
+            except PipelineCancelledError as exc:
+                cancelled = exc
+                continue
             except Exception as e:
                 logger.error("Failed to transcode %s: %s", path, e)
                 if first_error is None:
@@ -389,17 +396,20 @@ def _transcode_parallel(
             else:
                 success = True
 
-            status = "완료" if success else "실패"
-            print(
-                f"\r🎬 트랜스코딩: [{completed}/{total_count}] {status}: {path.name}",
-                end="\n" if completed == total_count else "",
-                flush=True,
-            )
+            if context is None or context.on_progress is None:
+                status = "완료" if success else "실패"
+                print(
+                    f"\r🎬 트랜스코딩: [{completed}/{total_count}] {status}: {path.name}",
+                    end="\n" if completed == total_count else "",
+                    flush=True,
+                )
             _emit_progress(
                 context, FileDoneEvent(filename=path.name, file_index=idx, success=success)
             )
         if first_error is not None:
             raise first_error
+        if cancelled is not None:
+            raise cancelled
 
     return [results[i] for i in range(total_count)]
 
@@ -428,12 +438,15 @@ def _transcode_sequential(
         트랜스코딩 결과 리스트 (출력 경로, video_id, 클립 정보)
     """
     results: list[TranscodeResult] = []
-    progress = MultiProgressBar(total_files=len(video_files))
+    progress = (
+        None if context and context.on_progress else MultiProgressBar(total_files=len(video_files))
+    )
     cache = metadata_cache or {}
 
     with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
-            progress.start_file(video_file.path.name)
+            if progress is not None:
+                progress.start_file(video_file.path.name)
 
             try:
                 result = _transcode_single(
@@ -448,7 +461,10 @@ def _transcode_sequential(
                     progress=progress,
                 )
                 results.append(result)
-                progress.finish_file()
+                if progress is not None:
+                    progress.finish_file()
+            except PipelineCancelledError:
+                raise
             except Exception:
                 _emit_progress(
                     context,
@@ -676,6 +692,8 @@ def _run_skip_transcoding(
     total = len(video_files)
     with Transcoder(temp_dir=temp_dir, no_resume=no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
+            if context is not None:
+                context.check_cancelled()
             _emit_progress(
                 context,
                 FileStartEvent(

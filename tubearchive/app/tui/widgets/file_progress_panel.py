@@ -9,12 +9,14 @@ worker 스레드에서 ``app.call_from_thread()`` 를 통해 안전하게 호출
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Literal
 
 from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Label, ProgressBar, RichLog, Static
 
@@ -23,7 +25,10 @@ from tubearchive.app.cli.context import (
     FileProgressEvent,
     FileStartEvent,
     ProgressEvent,
+    Stage,
+    StageEvent,
 )
+from tubearchive.app.cli.progress import STAGE_LABELS, disk_usage_text, stage_status
 from tubearchive.shared.progress import ProgressInfo, format_time
 
 _Status = Literal["pending", "processing", "done", "error"]
@@ -63,30 +68,36 @@ class _FileRow(Static):
         self._status: _Status = "pending"
         self._percent = 0
         self._eta = ""
+        self._fps = ""
         self._last_refresh = 0.0
 
-    def render(self) -> str:
-        icon = _ICONS[self._status]
+    def render(self) -> Text:
         color = _COLORS[self._status]
-        name = escape(self._filename[:40])
         if self._status == "processing":
-            pct = f"{self._percent:3d}%"
             eta = f"  ETA {self._eta}" if self._eta else ""
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]{pct}{eta}[/]"
-        if self._status == "done":
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]완료[/]"
-        if self._status == "error":
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]오류[/]"
-        return f"[{color}]{icon}[/]  {name}"
+            status = f"{self._percent:3d}%{self._fps}{eta}"
+        else:
+            status = {"done": "완료", "error": "오류", "pending": ""}[self._status]
+        row = Text(f"{_ICONS[self._status]}  ", style=color, no_wrap=True)
+        # 한글 파일명도 실제 터미널 칸 수로 잘라 속도와 ETA 자리를 남긴다.
+        suffix = Text(f"  {status}", style=color)
+        width = max(1, self.content_size.width - row.cell_len - suffix.cell_len)
+        name = Text(self._filename, style="default")
+        name.truncate(min(42, width), overflow="ellipsis", pad=True)
+        row.append_text(name)
+        row.append_text(suffix)
+        return row
 
     def mark_processing(self) -> None:
         self._status = "processing"
         self.refresh()
 
-    def update_progress(self, percent: int, eta: str) -> None:
+    def update_progress(self, info: ProgressInfo) -> None:
         self._status = "processing"
-        self._percent = percent
-        self._eta = eta
+        self._percent = info.percent
+        self._eta = _format_eta(info)
+        fps = info.fps
+        self._fps = f"  {fps:.1f} fps" if math.isfinite(fps) and fps > 0 else ""
         now = time.monotonic()
         if now - self._last_refresh >= self._REFRESH_INTERVAL:
             self._last_refresh = now
@@ -109,17 +120,16 @@ class FileProgressPanel(Widget):
         padding: 0 1;
     }
     #fp-header {
-        height: 2;
-        align: left middle;
-        margin-bottom: 1;
+        height: auto;
+        max-height: 2;
     }
     #fp-files {
         height: auto;
-        max-height: 12;
+        max-height: 45%;
     }
     #fp-overall-bar {
         width: 1fr;
-        margin: 1 0;
+        margin-bottom: 1;
     }
     #fp-log {
         height: 1fr;
@@ -132,79 +142,108 @@ class FileProgressPanel(Widget):
         self._file_rows: dict[int, _FileRow] = {}
         self._done_count = 0
         self._total_files = 0
+        self._stages: dict[Stage, str] = {}
+        self._started = 0.0
         self._header: Label | None = None
-        self._files_container: Vertical | None = None
+        self._files_container: VerticalScroll | None = None
         self._bar: ProgressBar | None = None
         self._log_widget: RichLog | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label("준비 중...", id="fp-header")
-            yield Vertical(id="fp-files")
+            yield Label(id="fp-stages")
+            yield Label(id="fp-metrics")
+            yield VerticalScroll(id="fp-files")
+            yield Label("변환한 파일", id="fp-file-count")
             yield ProgressBar(total=None, id="fp-overall-bar", show_eta=False)
             yield RichLog(id="fp-log", highlight=True, markup=False, max_lines=500)
 
     def on_mount(self) -> None:
         self._header = self.query_one("#fp-header", Label)
-        self._files_container = self.query_one("#fp-files", Vertical)
+        self._files_container = self.query_one("#fp-files", VerticalScroll)
         self._bar = self.query_one("#fp-overall-bar", ProgressBar)
         self._log_widget = self.query_one("#fp-log", RichLog)
+        self._clock = self.set_interval(1, self._update_metrics, pause=True)
+
+    def _update_metrics(self) -> None:
+        elapsed = format_time(time.monotonic() - self._started)
+        self.query_one("#fp-metrics", Label).update(f"경과 {elapsed}    {disk_usage_text()}")
+
+    def _show_stages(self) -> None:
+        labels = [
+            f"{name} {self._stages.get(stage, '대기')}" for stage, name in STAGE_LABELS.items()
+        ]
+        self.query_one("#fp-stages", Label).update("  ·  ".join(labels))
 
     # ------------------------------------------------------------------
     # 공개 API (call_from_thread 경유 호출)
     # ------------------------------------------------------------------
 
     def handle_event(self, event: ProgressEvent) -> None:
-        if isinstance(event, FileStartEvent):
+        if isinstance(event, StageEvent):
+            self._stages[event.stage] = stage_status(event)
+            self._show_stages()
+        elif isinstance(event, FileStartEvent):
             self._total_files = event.total_files
+            self._update_overall_bar()
             if self._header is None:
                 self._header = self.query_one("#fp-header", Label)
             self._header.update(f"처리 중: {event.total_files}개 파일")
             row = _FileRow(filename=event.filename)
             self._file_rows[event.file_index] = row
             if self._files_container is None:
-                self._files_container = self.query_one("#fp-files", Vertical)
+                self._files_container = self.query_one("#fp-files", VerticalScroll)
             self._files_container.mount(row)
             row.mark_processing()
 
         elif isinstance(event, FileProgressEvent):
             target = self._file_rows.get(event.file_index)
             if target is not None:
-                eta = _format_eta(event.info)
-                target.update_progress(event.info.percent, eta)
+                target.update_progress(event.info)
 
         elif isinstance(event, FileDoneEvent):
             target = self._file_rows.get(event.file_index)
             if target is not None:
                 target.mark_done(event.success)
-            self._done_count += 1
-            self._update_overall_bar()
+            if event.success:
+                self._done_count += 1
+                self._update_overall_bar()
 
     def append_log(self, text: str) -> None:
         if self._log_widget is None:
             self._log_widget = self.query_one("#fp-log", RichLog)
         self._log_widget.write(text.rstrip())
 
-    def start(self, label: str = "처리 중...") -> None:
+    def start(self, label: str = "처리 중...", *, upload: bool = False) -> None:
         """실행 시작 상태로 초기화."""
+        self._stages = {} if upload else {"upload": "생략"}
+        self._show_stages()
+        self._started = time.monotonic()
+        self._update_metrics()
+        self._clock.reset()
         self._file_rows.clear()
         self._done_count = 0
         self._total_files = 0
         if self._header is None:
             self._header = self.query_one("#fp-header", Label)
-        self._header.update(label)
+        self._header.update(escape(label))
         if self._files_container is None:
-            self._files_container = self.query_one("#fp-files", Vertical)
+            self._files_container = self.query_one("#fp-files", VerticalScroll)
         self._files_container.remove_children()
+        self._files_container.anchor()
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
-        self._bar.update(total=None)
+        self._bar.display = False
+        self.query_one("#fp-file-count").display = False
+        self._bar.update(total=None, progress=0)
         if self._log_widget is None:
             self._log_widget = self.query_one("#fp-log", RichLog)
         self._log_widget.clear()
 
     def finish(self, output_path: str) -> None:
         """완료 상태로 갱신."""
+        self._clock.pause()
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
         self._bar.update(total=100, progress=100.0)
@@ -212,8 +251,13 @@ class FileProgressPanel(Widget):
             self._header = self.query_one("#fp-header", Label)
         self._header.update(f"[green]완료:[/green] {escape(output_path)}")
 
+    def cancel(self) -> None:
+        self._clock.pause()
+        self.query_one("#fp-header", Label).update("[yellow]취소됨[/]")
+
     def error(self, message: str) -> None:
         """오류 상태로 갱신."""
+        self._clock.pause()
         if self._header is None:
             self._header = self.query_one("#fp-header", Label)
         self._header.update(f"[red]오류:[/red] {escape(message)}")
@@ -223,9 +267,11 @@ class FileProgressPanel(Widget):
             return
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
-        if self._bar.total is None:
-            self._bar.update(total=self._total_files)
-        self._bar.update(progress=float(self._done_count))
+        self._bar.display = True
+        label = self.query_one("#fp-file-count", Label)
+        label.display = True
+        label.update(f"변환한 파일 {self._done_count}/{self._total_files}")
+        self._bar.update(total=self._total_files, progress=float(self._done_count))
 
 
 def _format_eta(info: ProgressInfo) -> str:

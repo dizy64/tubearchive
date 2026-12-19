@@ -162,9 +162,6 @@ def interactive_reorder(
     if not videos:
         return []
 
-    if input_fn is None:
-        input_fn = _default_input
-
     current = list(videos)
 
     print_video_list(current, header="현재 클립 순서")
@@ -177,7 +174,14 @@ def interactive_reorder(
 
     while True:
         try:
-            user_input = input_fn("순서 편집> ").strip()
+            if input_fn is None:
+                user_input = _default_input("순서 편집> ").strip()
+            else:
+                # 화면 입력 중에는 배경 로그에서 현재 순서를 확인할 수 없다.
+                names = "\n".join(f"{i}. {v.path.name}" for i, v in enumerate(current, 1))
+                user_input = input_fn(
+                    f"순서 편집 · 번호 나열, swap, move, remove · Enter로 완료\n{names}"
+                ).strip()
         except EOFError, KeyboardInterrupt:
             print("\n편집 취소, 원본 순서 유지")
             return list(videos)
