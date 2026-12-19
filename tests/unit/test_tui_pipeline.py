@@ -424,8 +424,10 @@ async def test_launch_pipeline_creates_notifier_when_notify_enabled() -> None:
     from tubearchive.app.tui.app import TubeArchiveApp
     from tubearchive.app.tui.widgets.file_browser import FileBrowserPane
     from tubearchive.app.tui.widgets.option_panels import OptionsPane
+    from tubearchive.config import AppConfig
 
-    app = TubeArchiveApp()
+    selected = AppConfig()
+    app = TubeArchiveApp(config=selected)
     async with app.run_test(headless=True, size=(120, 40)):
         pane = app.query_one(PipelinePane)
         browser = pane.query_one(FileBrowserPane)
@@ -447,8 +449,8 @@ async def test_launch_pipeline_creates_notifier_when_notify_enabled() -> None:
             patch(
                 "tubearchive.infra.notification.notifier.Notifier",
                 return_value=mock_notifier,
-            ),
-            patch("tubearchive.config.load_config", return_value=MagicMock()),
+            ) as create_notifier,
+            patch("tubearchive.config.load_config", return_value=MagicMock()) as reload_config,
             patch.object(options, "collect_state", return_value=MagicMock()),
             patch.object(browser, "get_selected_targets", return_value=[Path("/tmp/a.mp4")]),
             patch.object(pane, "_run_pipeline_worker", side_effect=fake_worker),
@@ -458,7 +460,9 @@ async def test_launch_pipeline_creates_notifier_when_notify_enabled() -> None:
 
         assert len(captured) == 1
         # notifier가 None이 아닌 값(mock)으로 전달됐다
-        assert captured[0] is not None
+        assert captured[0] is mock_notifier
+        create_notifier.assert_called_once_with(selected.notification)
+        reload_config.assert_not_called()
 
 
 @pytest.mark.asyncio

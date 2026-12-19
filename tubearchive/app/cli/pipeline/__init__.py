@@ -580,6 +580,10 @@ def run_pipeline(
     """
     context = context or PipelineContext()
     context.merge_job_id = None
+    if validated_args.audio_master is not None:
+        from tubearchive.app.cli.pipeline.audio_master import run_audio_master_pipeline
+
+        return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
     notifier = context.notifier
     # 1. 파일 스캔
     logger.info("Scanning video files...")
@@ -816,6 +820,15 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     ``--dry-run`` 플래그 처리용.
     """
     logger.info("Dry run mode - showing execution plan only")
+    if validated_args.audio_master is not None:
+        logger.info("PCM master: %s", validated_args.audio_master)
+        logger.info("Master manifest: %s", validated_args.audio_master_manifest)
+        logger.info("Video: stream-copy; audio: AAC 320k / 48000 Hz; legacy effects disabled")
+        logger.info("Output: %s", _resolve_output_path(validated_args))
+        logger.info(
+            "Dry-run validates options only; media and manifest checks run during processing"
+        )
+        return
 
     video_files = scan_videos(validated_args.targets)
     original_count = len(video_files)

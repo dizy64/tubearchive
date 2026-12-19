@@ -159,7 +159,9 @@ def _run_watch_mode(
     def _load_validated_args() -> ValidatedArgs:
         if config_path is None:
             return validate_args(parsed_args, hooks=hooks)
-        updated_config = load_config(config_path)
+        updated_config = load_config(
+            config_path, strict_read=True, required=getattr(parsed_args, "config", None) is not None
+        )
         apply_config_to_env(updated_config, overwrite=True)
         return validate_args(
             parsed_args,

@@ -375,11 +375,12 @@ class PipelinePane(Widget):
         notifier = None
         if getattr(validated_args, "notify", False):
             try:
-                from tubearchive.config import load_config
+                from tubearchive.app.tui.app import TubeArchiveApp
                 from tubearchive.infra.notification.notifier import Notifier
 
-                cfg = load_config()
-                notifier = Notifier(cfg.notification)
+                app = self.app
+                if isinstance(app, TubeArchiveApp):
+                    notifier = Notifier(app.config.notification)
             except Exception as exc:
                 logger.warning("Notifier 초기화 실패, 알림 비활성화: %s", exc)
 

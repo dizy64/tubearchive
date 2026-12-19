@@ -525,7 +525,7 @@ def output_catalog(
 # ---------------------------------------------------------------------------
 
 
-def cmd_catalog(args: argparse.Namespace) -> None:
+def cmd_catalog(args: argparse.Namespace, *, connection: sqlite3.Connection | None = None) -> None:
     """``--catalog`` / ``--search`` CLI 옵션을 처리한다.
 
     DB에서 영상 메타데이터를 조회하고,
@@ -533,6 +533,7 @@ def cmd_catalog(args: argparse.Namespace) -> None:
 
     Args:
         args: 파싱된 CLI 인자.
+        connection: 호출자가 소유한 읽기 연결. 생략하면 기존 DB 초기화 경로를 사용한다.
 
     Raises:
         ValueError: 잘못된 상태 필터가 지정된 경우.
@@ -567,14 +568,17 @@ def cmd_catalog(args: argparse.Namespace) -> None:
                 "pending/processing/completed/failed/merged/untracked 중 하나를 사용하세요."
             )
 
-    conn = init_database()
-    items = fetch_catalog_items(
-        conn,
-        search_pattern=search_pattern,
-        device_filter=device_filter,
-        status_filter=status_filter,
-        group_by_device=bool(args.catalog),
-    )
-    summary = build_catalog_summary(items)
-    output_catalog(items, summary, output_format, group_by_device=bool(args.catalog))
-    conn.close()
+    conn = connection if connection is not None else init_database()
+    try:
+        items = fetch_catalog_items(
+            conn,
+            search_pattern=search_pattern,
+            device_filter=device_filter,
+            status_filter=status_filter,
+            group_by_device=bool(args.catalog),
+        )
+        summary = build_catalog_summary(items)
+        output_catalog(items, summary, output_format, group_by_device=bool(args.catalog))
+    finally:
+        if connection is None:
+            conn.close()

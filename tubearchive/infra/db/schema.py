@@ -23,7 +23,7 @@ from pathlib import Path
 ENV_DB_PATH = "TUBEARCHIVE_DB_PATH"
 
 
-def get_default_db_path() -> Path:
+def get_default_db_path(*, create_directory: bool = True) -> Path:
     """
     기본 데이터베이스 경로 반환.
 
@@ -33,6 +33,9 @@ def get_default_db_path() -> Path:
 
     Returns:
         데이터베이스 파일 경로
+
+    Args:
+        create_directory: 기존 쓰기 경로의 디렉터리 생성 여부. 읽기 전용 조회와 import에서는 False.
     """
     env_path = os.environ.get(ENV_DB_PATH)
     if env_path:
@@ -42,18 +45,20 @@ def get_default_db_path() -> Path:
             return path / "tubearchive.db"
         # 파일 확장자가 없거나 디렉토리처럼 보이면 파일명 추가
         if path.suffix == "" and not path.exists():
-            path.mkdir(parents=True, exist_ok=True)
+            if create_directory:
+                path.mkdir(parents=True, exist_ok=True)
             return path / "tubearchive.db"
         return path
 
     # 홈 디렉토리에 고정 위치 사용
     db_dir = Path.home() / ".tubearchive"
-    db_dir.mkdir(exist_ok=True)
+    if create_directory:
+        db_dir.mkdir(exist_ok=True)
     return db_dir / "tubearchive.db"
 
 
 # 기본 데이터베이스 파일 경로 (호환성 유지)
-DEFAULT_DB_PATH = get_default_db_path()
+DEFAULT_DB_PATH = get_default_db_path(create_directory=False)
 
 # SQL 스키마 정의
 SCHEMA = """

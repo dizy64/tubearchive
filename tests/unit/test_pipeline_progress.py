@@ -24,6 +24,7 @@ def test_run_pipeline_accepts_context_parameter(tmp_path: Path) -> None:
                 no_resume=False,
                 keep_temp=False,
                 dry_run=False,
+                audio_master=None,
                 detect_silence=False,
                 upload=False,
                 template_intro=None,
@@ -64,6 +65,7 @@ def test_run_pipeline_context_none_is_backward_compat(tmp_path: Path) -> None:
                 no_resume=False,
                 keep_temp=False,
                 dry_run=False,
+                audio_master=None,
                 detect_silence=False,
                 upload=False,
                 template_intro=None,
@@ -140,6 +142,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.no_resume = False
         args.keep_temp = False
         args.dry_run = False
+        args.audio_master = None
         args.detect_silence = False
         args.upload = False
         args.template_intro = None

@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import nullcontext
 from typing import TextIO
 
 from tubearchive.app.queries.catalog import (
@@ -240,13 +241,17 @@ def print_project_detail(
 # ---------------------------------------------------------------------------
 
 
-def cmd_project_list(output_json: bool = False) -> None:
+def cmd_project_list(
+    output_json: bool = False, *, connection: sqlite3.Connection | None = None
+) -> None:
     """``--project-list`` CLI 옵션을 처리한다."""
-    with database_session() as conn:
+    with nullcontext(connection) if connection is not None else database_session() as conn:
         print_project_list(conn, output_format="json" if output_json else "table")
 
 
-def cmd_project_detail(project_id: int, output_json: bool = False) -> None:
+def cmd_project_detail(
+    project_id: int, output_json: bool = False, *, connection: sqlite3.Connection | None = None
+) -> None:
     """``--project-detail`` CLI 옵션을 처리한다."""
-    with database_session() as conn:
+    with nullcontext(connection) if connection is not None else database_session() as conn:
         print_project_detail(conn, project_id, output_format="json" if output_json else "table")

@@ -1,0 +1,107 @@
+{
+  "created_at": "2026-09-07T12:28:13.978039Z",
+  "inputs": [
+    {
+      "id": "video-0001",
+      "kind": "video",
+      "mtime_ns": 1788784092878408011,
+      "name": "clip2.mp4",
+      "sha256": "2573c94d55ce380d5a569da3c375f6263fd36a7bf92dee5bc663d0439fa629c0",
+      "size_bytes": 4708
+    },
+    {
+      "id": "video-0002",
+      "kind": "video",
+      "mtime_ns": 1788784092921481321,
+      "name": "clip10.mp4",
+      "sha256": "9139382a2a0527c0a9feebd036d1a45292142878f55a79c2769222fc4a763e02",
+      "size_bytes": 4708
+    },
+    {
+      "id": "audio-0001",
+      "kind": "audio",
+      "mtime_ns": 1788784092989340446,
+      "name": "음원.wav",
+      "sha256": "ee306fcfe325e3873810e0bbafec2e95a1f2640ff5b88239dc4fa872307648af",
+      "size_bytes": 3072092
+    }
+  ],
+  "output": {
+    "applied_gain_db": 5.199999999999999,
+    "byte_order": "little",
+    "channel_layout": "stereo",
+    "channels": 2,
+    "codec": "pcm_f32le",
+    "duration_seconds": 6.0,
+    "integrated_lufs": -18.0,
+    "loudness_range_lu": 0.0,
+    "path": "마스터.wav",
+    "rf64": false,
+    "sample_count": 288000,
+    "sample_format": "flt",
+    "sample_rate": 48000,
+    "sha256": "d45bdcc403dc6151d5599d713b785f6c4627e838361be9ef9c2c9f665ceb27a1",
+    "size_bytes": 2304128,
+    "true_peak_dbtp": -16.738143575062658
+  },
+  "profile_sha256": "c8e3e63a5804a35beba821b7a629ae67a715ce3a46ce64795abea57d8ee514bb",
+  "recordersync_version": "0.4.2",
+  "schema_version": 1,
+  "sources": [
+    {
+      "channel_analysis": {
+        "analyzed_windows": 0,
+        "confidence": 1.0,
+        "correlation": null,
+        "mode": "stereo",
+        "original_channels": 2,
+        "overridden": true,
+        "rms_difference_db": null,
+        "selected_channels": [
+          0,
+          1
+        ]
+      },
+      "delay_samples": 0,
+      "filters": {
+        "high_shelf_frequency_hz": 6000.0,
+        "high_shelf_gain_db": 0.0,
+        "highpass_hz": null,
+        "lowpass_hz": null
+      },
+      "gain_db": 0.0,
+      "id": "main",
+      "input_ids": [
+        "audio-0001"
+      ],
+      "polarity": "normal",
+      "role": "main",
+      "timing": [
+        {
+          "confidence": 0.0,
+          "drift_ratio": 1.0,
+          "duration_samples": 144000,
+          "external_start_samples": 0,
+          "method": "manual",
+          "offset_samples": 0,
+          "precision_samples": null,
+          "sample_rate": 48000,
+          "video_input_id": "video-0001",
+          "video_start_samples": 0
+        },
+        {
+          "confidence": 0.0,
+          "drift_ratio": 1.0,
+          "duration_samples": 144000,
+          "external_start_samples": 144000,
+          "method": "manual",
+          "offset_samples": 144000,
+          "precision_samples": null,
+          "sample_rate": 48000,
+          "video_input_id": "video-0002",
+          "video_start_samples": 144000
+        }
+      ]
+    }
+  ]
+}

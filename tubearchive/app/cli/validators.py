@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tubearchive.app.cli.audio_master_options import validate_audio_master_options
 from tubearchive.app.cli.parser import parse_schedule_datetime
 from tubearchive.config import (
     HooksConfig,
@@ -77,6 +78,8 @@ class ValidatedArgs:
     denoise: bool = False
     denoise_level: str = "medium"
     normalize_audio: bool = False
+    audio_master: Path | None = None
+    audio_master_manifest: Path | None = None
     external_audio_path: Path | None = None
     external_audio_dir: Path | None = None
     external_audio_scope: str = "single"
@@ -213,6 +216,8 @@ def validate_args(
     device_luts: dict[str, str] | None = None,
     device_wb: dict[str, str] | None = None,
     hooks: HooksConfig | None = None,
+    *,
+    provided_options: frozenset[str] = frozenset(),
 ) -> ValidatedArgs:
     """CLI 인자를 검증하고 :class:`ValidatedArgs` 로 변환한다.
 
@@ -222,6 +227,7 @@ def validate_args(
 
     Args:
         args: ``argparse`` 파싱 결과
+        provided_options: CLI 파서에 명시된 옵션 이름. 기본값과 같은 입력도 구별한다.
 
     Returns:
         타입-안전하게 검증된 인자 데이터클래스
@@ -230,28 +236,44 @@ def validate_args(
         FileNotFoundError: 대상 파일/디렉토리가 없을 때
         ValueError: fade_duration < 0 또는 thumbnail_quality 범위 초과
     """
+    audio_master, audio_master_manifest = validate_audio_master_options(
+        args, provided_options=provided_options, hooks=hooks
+    )
+
+    def expand_path(value: str, option: str) -> Path:
+        if audio_master is not None and not value.strip():
+            raise ValueError(f"--audio-master: empty path for {option}")
+        try:
+            return Path(value).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Cannot expand path for {option}") from exc
+
     # targets 검증
     targets: list[Path] = []
     if not args.targets:
         targets = [Path.cwd()]
     else:
         for target in args.targets:
-            path = Path(target).expanduser()
+            path = expand_path(target, "target")
             if not path.exists():
                 raise FileNotFoundError(f"Target not found: {target}")
             targets.append(path)
 
     # output 검증
     output: Path | None = None
-    if args.output:
-        output = Path(args.output).expanduser()
+    if args.output or (audio_master is not None and args.output is not None):
+        output = expand_path(args.output, "--output")
+        if audio_master is not None and (
+            output.suffix.lower() != ".mp4" or not output.parent.is_dir()
+        ):
+            raise ValueError("--audio-master: --output requires an MP4 in an existing directory")
         if not output.parent.exists():
             raise FileNotFoundError(f"Output directory not found: {output.parent}")
 
     # output_dir 검증 (CLI 인자 > 환경 변수 > None)
     output_dir: Path | None = None
-    if args.output_dir:
-        output_dir = Path(args.output_dir).expanduser()
+    if args.output_dir or (audio_master is not None and args.output_dir is not None):
+        output_dir = expand_path(args.output_dir, "--output-dir")
         if not output_dir.is_dir():
             raise FileNotFoundError(f"Output directory not found: {args.output_dir}")
     else:
@@ -296,6 +318,8 @@ def validate_args(
 
     # normalize_audio 설정 (CLI 인자 > 환경 변수 > 기본값)
     normalize_audio = bool(getattr(args, "normalize_audio", False)) or get_default_normalize_audio()
+    if audio_master is not None:
+        normalize_audio = False
 
     # 외부 마이크 오디오 치환/싱크 옵션
     external_audio_arg = getattr(args, "external_audio", None)
@@ -403,6 +427,8 @@ def validate_args(
         )
     if fade_duration < 0:
         raise ValueError(f"Fade duration must be >= 0, got: {fade_duration}")
+    if audio_master is not None:
+        fade_duration = 0.0
 
     # 썸네일 옵션 검증
     thumbnail = getattr(args, "thumbnail", False)
@@ -676,6 +702,8 @@ def validate_args(
         denoise=denoise_flag,
         denoise_level=resolved_denoise_level,
         normalize_audio=normalize_audio,
+        audio_master=audio_master,
+        audio_master_manifest=audio_master_manifest,
         external_audio_path=external_audio_path,
         external_audio_dir=external_audio_dir,
         external_audio_scope=external_audio_scope,

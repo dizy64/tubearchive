@@ -345,6 +345,7 @@ def test_single_upload_uses_only_new_segments(
     output_dir.mkdir()
     stale = output_dir / "source_999.mp4"
     stale.write_bytes(b"old")
+    (tmp_path / "isolated.toml").touch()
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -382,6 +383,7 @@ def test_retry_directory_does_not_rescan_generated_parts(
 
     monkeypatch.chdir(tmp_path)
     source = create_test_video(tmp_path / "source.mp4", duration=1.0)
+    (tmp_path / "empty.toml").touch()
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -415,6 +417,7 @@ def test_merged_upload_keeps_parts_out_of_next_scan(
     merged = e2e_output_dir / "merged.mp4"
     prior = e2e_output_dir / "merged_000.mp4"
     prior.write_bytes(b"keep")
+    (e2e_output_dir / "empty.toml").touch()
     monkeypatch.setattr(
         "sys.argv",
         [

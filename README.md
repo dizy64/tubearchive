@@ -44,9 +44,10 @@ TUI는 파일 브라우저, 외부 오디오 선택, 인코딩 옵션, 프리셋
 - **기기별 자동 감지**: Nikon N-Log, iPhone, GoPro, DJI 자동 인식
 - **연속 시퀀스 그룹핑**: GoPro/DJI 분할 파일 자동 감지, 그룹 내 이음새 없이 연결
 - **Dip-to-Black 효과**: 0.5초 Fade In/Out 자동 적용 (그룹 경계에서만)
-- **오디오 라우드니스 정규화**: EBU R128 loudnorm 2-pass 자동 보정
+- **오디오 라우드니스 정규화**: EBU R128 loudnorm 2-pass와 AAC true-peak 여유 자동 보정
 - **오디오 노이즈 제거**: FFmpeg afftdn 기반 바람소리/배경 소음 저감
 - **외부 마이크 오디오 치환**: 박수/피크 기반 자동 싱크 후 외부 음원 사용
+- **PCM master 소비**: [RecorderSync master 검증, 영상 stream-copy와 AAC 재디코드 검증](docs/audio-master.md)
 - **무음 구간 감지/제거**: 시작/끝 무음 자동 감지 및 트리밍
 - **영상 안정화**: vidstab 2-pass 기반 손떨림 보정 (light/medium/heavy)
 - **BGM 믹싱**: 배경음악 자동 믹싱, 볼륨 조절, 루프 재생
@@ -66,7 +67,7 @@ TUI는 파일 브라우저, 외부 오디오 선택, 인코딩 옵션, 프리셋
 
 재인코딩 시 기본 출력은 **HEVC 50Mbps 10-bit (p010le), 29.97fps**입니다.
 
-0.6.3부터는 모든 클립이 제한 범위(`color_range=tv`)로 확인되고 다른 병합 조건도 충족할 때만 재인코딩을 생략합니다. 전체 범위(`pc`)이거나 범위를 확인할 수 없는 클립이 하나라도 있으면 모든 클립을 재인코딩하므로 처리 시간이 늘어날 수 있습니다. 전체 범위로 촬영한 영상에 색 범위 정보가 없으면 재인코딩해도 밝기가 정확히 변환되지 않을 수 있습니다.
+0.6.3부터 일반 처리에서는 모든 클립이 제한 범위(`color_range=tv`)로 확인되고 다른 병합 조건도 충족할 때만 재인코딩을 생략합니다. 전체 범위(`pc`)이거나 범위를 확인할 수 없는 클립이 하나라도 있으면 모든 클립을 재인코딩하므로 처리 시간이 늘어날 수 있습니다. 전체 범위로 촬영한 영상에 색 범위 정보가 없으면 재인코딩해도 밝기가 정확히 변환되지 않을 수 있습니다.
 
 | 기기 | 감지 기준 | 출력 프로파일 |
 |------|----------|--------------|
@@ -76,7 +77,20 @@ TUI는 파일 브라우저, 외부 오디오 선택, 인코딩 옵션, 프리셋
 | DJI | 기본 SDR 소스 | SDR BT.709 |
 | 기타 | 자동 감지 | SDR BT.709 (기본) |
 
-> **참고**: concat 병합 호환성을 위해 모든 출력은 SDR (BT.709)로 통일됩니다. HDR 소스는 자동 SDR 변환됩니다.
+> **참고**: 일반 처리에서는 concat 병합 호환성을 위해 출력을 SDR (BT.709)로 통일하고 HDR 소스를 자동 변환합니다. PCM master 모드는 색상 변환 없이 복사 호환성을 검사하며, 비호환 입력은 실패합니다.
+
+## RecorderSync PCM master 사용
+
+0.7.0부터 최종 타임라인에 맞춘 PCM WAV와 RecorderSync manifest v1을 함께 입력할 수 있습니다. 두 파일을 만들려면 `master` 명령을 지원하는 RecorderSync 빌드가 필요합니다. 공개된 RecorderSync 0.5.0에는 이 명령이 없습니다.
+
+```bash
+tubearchive ./videos --audio-master master.wav \
+  --audio-master-manifest master.recordersync.json --output final.mp4
+```
+
+두 옵션은 필수 쌍입니다. 영상 SHA-256/size와 manifest 순서를 확인하고, 영상은 stream-copy하며 오디오만 AAC 320k/48 kHz/stereo로 인코딩합니다. 전체 AAC를 재디코드한 true peak가 `-1.5 dBTP`를 넘으면 원본 PCM을 감쇠해 한 번만 다시 인코딩합니다. 성공 산출물은 `final.mp4`와 마지막으로 공개되는 `final.audio-master.json`이며, 기존 파일은 덮어쓰지 않습니다.
+
+이 모드는 CLI 전용·로컬 출력 전용입니다. 추가 DSP·영상 필터·업로드·원본 이동/삭제 옵션은 상충하며, 읽기 전용 metadata 조회와 이미 설치된 로컬 모델의 sidecar 자막만 허용합니다. 상충 옵션, 길이·음량 검증과 보고서 해석은 [PCM master 워크플로](docs/audio-master.md)를 참고하세요.
 
 ## 요구사항
 
@@ -574,6 +588,8 @@ tubearchive --init-config
 tubearchive --config /path/to/config.toml ~/Videos/
 ```
 
+기본 설정 파일이 없으면 기본값을 사용합니다. CLI와 TUI에서 `--config`로 직접 지정한 파일이 없거나 설정 파일의 문법·인코딩이 잘못된 경우에는 처리를 시작하지 않습니다.
+
 설정 파일 예시:
 
 ```toml
@@ -913,6 +929,8 @@ tubearchive ~/Videos/ --upload
 | `TUBEARCHIVE_DENOISE` | 오디오 노이즈 제거 (true/false) | false |
 | `TUBEARCHIVE_DENOISE_LEVEL` | 노이즈 제거 강도 (light/medium/heavy) | medium |
 | `TUBEARCHIVE_NORMALIZE_AUDIO` | EBU R128 loudnorm 정규화 (true/false) | true |
+| `TUBEARCHIVE_AUDIO_MASTER` | 최종 타임라인 PCM WAV 경로 (manifest와 필수 쌍) | - |
+| `TUBEARCHIVE_AUDIO_MASTER_MANIFEST` | RecorderSync master manifest JSON 경로 | - |
 | `TUBEARCHIVE_STABILIZE` | 영상 안정화 vidstab (true/false) | false |
 | `TUBEARCHIVE_STABILIZE_STRENGTH` | 안정화 강도 (light/medium/heavy) | medium |
 | `TUBEARCHIVE_STABILIZE_CROP` | 안정화 크롭 모드 (crop/expand) | crop |
@@ -1012,6 +1030,8 @@ tubearchive/
 
 ### 테스트 실행
 
+PCM master 파이프라인의 FFmpeg/ffprobe 자동 검증은 mock/stub 단위 테스트만 사용합니다. 실제 CLI 상호운용 검증은 pytest 밖에서 합성 임시 미디어로 수행하고, 명령·측정값·입력 SHA-256 및 임시 파일/프로세스 정리 증거를 남깁니다. 아래 전체 테스트 명령은 기존 E2E도 포함하므로 단위 테스트만 실행하려면 `uv run pytest tests/unit/ -q`를 사용하세요.
+
 ```bash
 # 전체 테스트
 uv run pytest tests/ -v
@@ -1038,7 +1058,7 @@ uv run ruff format tubearchive/ tests/
 
 ### 버전/빌드
 
-버전은 `pyproject.toml`과 `tubearchive/__init__.py`에 동시에 반영됩니다.
+버전은 `pyproject.toml`, `tubearchive/__init__.py`, `uv.lock`의 프로젝트 항목에 함께 반영합니다. PCM master 기능의 로컬 릴리스 버전은 0.7.0이며, 로컬 빌드는 tag·push·PR·업로드를 수행하지 않습니다.
 
 ```bash
 # 패치 버전 증가 (기본값)

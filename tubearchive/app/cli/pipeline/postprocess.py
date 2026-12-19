@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
+from typing import Final
 
 from tubearchive.app.cli.pipeline.io_utils import _get_media_duration, _has_audio_stream
 from tubearchive.app.cli.pipeline.transcode import TranscodeResult
@@ -13,6 +15,7 @@ from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.models.video import VideoFile
 
 logger = logging.getLogger(__name__)
+POST_MERGE_AAC_TARGET_TP: Final = -2.8
 
 
 def _apply_post_merge_processing(
@@ -214,7 +217,7 @@ def _apply_post_merge_loudnorm(
         return video_path
 
     executor = FFmpegExecutor()
-    analysis_filter = create_loudnorm_analysis_filter()
+    analysis_filter = create_loudnorm_analysis_filter(target_tp=POST_MERGE_AAC_TARGET_TP)
     analysis_cmd = executor.build_loudness_analysis_command(
         input_path=video_path,
         audio_filter=analysis_filter,
@@ -233,7 +236,12 @@ def _apply_post_merge_loudnorm(
         f"TP={analysis.input_tp:.1f}dB LRA={analysis.input_lra:.1f}"
     )
 
-    loudnorm_filter = create_loudnorm_filter(analysis)
+    # AAC 인코딩 전 피크 여유를 소진하는 증폭만 막고 분석에서 요구한 감쇠는 유지한다.
+    peak_safe_analysis = replace(analysis, target_offset=min(0.0, analysis.target_offset))
+    loudnorm_filter = create_loudnorm_filter(
+        peak_safe_analysis,
+        target_tp=POST_MERGE_AAC_TARGET_TP,
+    )
     cmd = [
         "ffmpeg",
         "-y",
