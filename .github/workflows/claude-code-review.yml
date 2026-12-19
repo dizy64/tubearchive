@@ -46,8 +46,10 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # 인라인 코멘트의 줄 번호가 PR diff와 맞도록 base와 병합한 커밋이 아니라 PR HEAD를 체크아웃한다.
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
           persist-credentials: false
 
