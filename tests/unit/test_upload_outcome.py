@@ -230,7 +230,8 @@ def test_blank_upload_title_is_rejected() -> None:
     assert error.value.code == 2
 
 
-def test_watch_cannot_requeue_its_own_upload_parts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("upload_flags", [[], ["--upload"]])
+def test_watch_cannot_requeue_its_own_parts(tmp_path: Path, upload_flags: list[str]) -> None:
     from tubearchive.app.cli.validators import validate_args
 
     nested = tmp_path / "parts"
@@ -239,7 +240,7 @@ def test_watch_cannot_requeue_its_own_upload_parts(tmp_path: Path) -> None:
         [
             "--watch",
             str(tmp_path),
-            "--upload",
+            *upload_flags,
             "--split-duration",
             "1h",
             "--output-dir",

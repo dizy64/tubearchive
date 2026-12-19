@@ -387,3 +387,45 @@ def test_retry_directory_does_not_rescan_generated_parts(
         main()
     assert send.call_count == 2
     assert send.call_args.kwargs["file_path"] != first
+
+
+def test_merged_upload_keeps_parts_out_of_next_scan(
+    test_videos_for_upload: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """병합본과 이름이 겹치는 기존 영상을 보존하고 이번 분할본만 별도로 전송한다."""
+    from tubearchive.app.cli.main import main
+    from tubearchive.domain.media.scanner import scan_videos
+
+    merged = e2e_output_dir / "merged.mp4"
+    prior = e2e_output_dir / "merged_000.mp4"
+    prior.write_bytes(b"keep")
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "tubearchive",
+            str(test_videos_for_upload),
+            "--upload",
+            "--split-duration",
+            "1h",
+            "--output",
+            str(merged),
+            "--config",
+            str(e2e_output_dir / "empty.toml"),
+        ],
+    )
+    with patch("tubearchive.app.cli.upload.upload_to_youtube", return_value="local-id") as send:
+        main()
+    send.assert_called_once()
+    part = send.call_args.kwargs["file_path"]
+    assert prior.read_bytes() == b"keep"
+    assert part.parent.parent == e2e_output_dir
+    assert {item.path for item in scan_videos([e2e_output_dir])} == {
+        merged.resolve(),
+        prior.resolve(),
+    }
+    assert [item.path for item in scan_videos([part.parent])] == [part.resolve()]

@@ -441,9 +441,9 @@ def _run_splitting(
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
     *,
-    output_dir: Path | None = None,
+    output_parent: Path | None = None,
 ) -> list[Path]:
-    """``--split-duration`` / ``--split-size`` 지정 시 병합 결과를 분할하고 DB에 기록한다.
+    """``--split-duration`` / ``--split-size`` 지정 시 원본 또는 병합본을 분할하고 DB에 기록한다.
 
     분할/DB 저장 실패는 전체 파이프라인을 중단하지 않고 경고만 남긴다(비필수 단계).
     분할이 비활성이거나 결과가 없으면 빈 리스트를 반환한다.
@@ -465,19 +465,21 @@ def _run_splitting(
         ),
     )
 
-    split_output_dir = output_dir or final_path.parent
     split_criterion = "duration" if split_opts.duration else "size"
     split_value = validated_args.split_duration or validated_args.split_size or ""
     logger.info("Splitting video...")
     split_files: list[Path] = []
     try:
-        split_files = splitter.split_video(final_path, split_output_dir, split_opts)
+        # 원본과 병합본 모두 기존 파일을 덮어쓰거나 다음 스캔에서 파트를 재수집하지 않게 분리한다.
+        part_dir = Path(tempfile.mkdtemp(prefix="parts-", dir=output_parent or final_path.parent))
+        (part_dir / SPLIT_PARTS_MARKER).touch(exist_ok=False)
+        split_files = splitter.split_video(final_path, part_dir, split_opts)
         if split_files:
             print(f"\n✂️  영상 {len(split_files)}개로 분할:")
             for sf in split_files:
                 file_size = sf.stat().st_size if sf.exists() else 0
                 size_str = format_size(file_size)
-                print(f"  - {sf.name} ({size_str})")
+                print(f"  - {sf} ({size_str})")
 
             # DB에 split job 저장
             if merge_job_id is not None:
@@ -614,16 +616,11 @@ def run_pipeline(
     ):
         source = handle_single_file_upload(video_files[0], validated_args, context)
         if validated_args.split_duration or validated_args.split_size:
-            # 단일 입력과 같은 이름의 기존 녹화 파일을 덮어쓰지 않도록 별도 폴더에 분할한다.
-            part_dir = Path(
-                tempfile.mkdtemp(prefix="parts-", dir=_resolve_output_path(validated_args).parent)
-            )
-            (part_dir / SPLIT_PARTS_MARKER).touch(exist_ok=False)
             _run_splitting(
                 source,
                 validated_args,
                 context.merge_job_id,
-                output_dir=part_dir,
+                output_parent=_resolve_output_path(validated_args).parent,
             )
         return source
 
