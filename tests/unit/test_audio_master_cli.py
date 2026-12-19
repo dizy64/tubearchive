@@ -665,3 +665,43 @@ def test_tui_explicit_ordinary_config_keeps_initial_path(arguments, tmp_path, mo
         main()
     assert launch.call_args.kwargs["initial_path"] == "clips"
     assert launch.call_args.kwargs["config"].general.parallel == 3
+
+
+@pytest.mark.parametrize("command", [[], ["tui"]])
+@pytest.mark.parametrize("failure", [PermissionError("access denied"), OSError(5, "I/O error")])
+def test_default_config_stat_error_never_starts_cli_or_tui(tmp_path, monkeypatch, command, failure):
+    stat = Path.stat
+
+    def fail_config(path, **kwargs):
+        if path == tmp_path / "missing.toml":
+            raise failure
+        return stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_config)
+    with (
+        patch("sys.argv", ["tubearchive", *command]),
+        patch("tubearchive.app.cli.main.run_pipeline", return_value=Path("output.mp4")) as pipeline,
+        patch("tubearchive.app.tui.launch_tui") as launch,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    pipeline.assert_not_called()
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "watch_option",
+    ['paths=["abc\\u0000def"]', "poll_interval=" + "9" * 400, 'log_path="~no-such-home-12345/log"'],
+)
+def test_invalid_watch_settings_with_master_are_option_errors(tmp_path, master_paths, watch_option):
+    config = tmp_path / "job.toml"
+    config.write_text(f"[watch]\n{watch_option}\n")
+    with (
+        patch("sys.argv", ["tubearchive", *_arguments(master_paths), "--config", str(config)]),
+        patch("tubearchive.app.cli.main.run_pipeline") as pipeline,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    pipeline.assert_not_called()

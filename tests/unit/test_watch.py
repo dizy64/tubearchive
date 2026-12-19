@@ -206,3 +206,34 @@ class TestRunWatchPipeline:
             _run_watch_pipeline(test_file, args, base_validated)
 
         mock_upload.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_reload_failure_does_not_restart_observer(tmp_path, missing):
+    from tubearchive.app.cli.watch import _run_watch_mode
+
+    config_path = tmp_path / "user.toml"
+    if not missing:
+        config_path.write_text("[broken")
+    parsed_args = MagicMock(config=str(config_path))
+    args = MagicMock(watch=True, watch_paths=[tmp_path], watch_log=None)
+    observer = MagicMock()
+    stop = MagicMock()
+    stop.is_set.side_effect = [False, False, False, False, False, True]
+    reload_event = MagicMock()
+    reload_event.is_set.return_value = True
+    with (
+        patch("tubearchive.app.cli.watch.Event", side_effect=[stop, reload_event]),
+        patch("tubearchive.app.cli.watch.signal.signal"),
+        patch(
+            "tubearchive.app.cli.watch._setup_file_observer", return_value=(observer, None)
+        ) as setup,
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.watch.apply_config_to_env") as apply,
+        patch("tubearchive.app.cli.watch.validate_args", return_value=args),
+    ):
+        _run_watch_mode(parsed_args, args, config_path=config_path)
+    apply.assert_not_called()
+    setup.assert_called_once()
+    observer.stop.assert_called_once()
+    observer.join.assert_called_once()

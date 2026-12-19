@@ -18,6 +18,7 @@ import contextlib
 import logging
 import math
 import os
+import stat
 import sys
 import tempfile
 import tomllib
@@ -810,6 +811,7 @@ def _validate_master_config(raw: dict[str, object]) -> None:
         "template.intro",
         "template.outro",
         "general.subtitle_lang",
+        "watch.log_path",
     )
     for location in bool_fields + string_fields:
         value = _master_config_value(raw, location)
@@ -841,13 +843,14 @@ def _validate_master_config(raw: dict[str, object]) -> None:
         ("general.fade_duration", 0.0, math.inf),
         ("general.silence_min_duration", 0.0, math.inf),
         ("bgm.bgm_volume", 0.0, 1.0),
+        ("watch.poll_interval", 0.0, math.inf),
     ):
         value = _master_config_value(raw, location)
         if value is not None and (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
             or not minimum <= value <= min(maximum, sys.float_info.max)
-            or (location == "general.silence_min_duration" and value == 0)
+            or (location in {"general.silence_min_duration", "watch.poll_interval"} and value == 0)
         ):
             raise ValueError(f"--audio-master: invalid config value at {location}")
     for event in ("on_transcode", "on_merge", "on_upload", "on_error"):
@@ -863,7 +866,8 @@ def _validate_master_config(raw: dict[str, object]) -> None:
             raise ValueError(f"--audio-master: invalid config value at {location}")
     paths = _master_config_value(raw, "watch.paths")
     if paths is not None and not (
-        isinstance(paths, list) and all(isinstance(path, str) and path.strip() for path in paths)
+        isinstance(paths, list)
+        and all(isinstance(path, str) and path.strip() and "\x00" not in path for path in paths)
     ):
         raise ValueError("--audio-master: invalid config value at watch.paths")
 
@@ -889,9 +893,21 @@ def load_config(
     """
     config_path = path or get_default_config_path()
 
-    if not config_path.is_file():
-        if required or (strict_read and (config_path.exists() or config_path.is_symlink())):
-            raise ValueError("--config: 설정 파일을 찾을 수 없거나 일반 파일이 아닙니다.")
+    if strict_read or required:
+        # Python 3.14의 is_file()은 권한·I/O 오류와 파일 부재를 구분하지 않는다.
+        try:
+            entry = config_path.stat(follow_symlinks=False)
+        except FileNotFoundError as exc:
+            if not required:
+                return AppConfig()
+            raise ValueError("--config: 지정한 설정 파일이 없습니다.") from exc
+        except OSError as exc:
+            raise ValueError("--config: 설정 파일에 접근할 수 없습니다.") from exc
+        if not stat.S_ISREG(entry.st_mode) and not (
+            stat.S_ISLNK(entry.st_mode) and config_path.is_file()
+        ):
+            raise ValueError("--config: 읽을 수 있는 일반 파일을 지정하세요.")
+    elif not config_path.is_file():
         return AppConfig()
 
     try:

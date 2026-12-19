@@ -181,6 +181,11 @@ def _validate_environment(args: argparse.Namespace) -> None:
     ):
         if name in os.environ and os.environ[name].strip().lower() not in choices:
             raise ValueError(f"--audio-master: invalid value in {name}")
+    if config.ENV_WATCH_LOG in os.environ:
+        try:
+            config.get_default_watch_log_path()
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"--audio-master: invalid path in {config.ENV_WATCH_LOG}") from exc
     if config.ENV_OUTPUT_DIR in os.environ and getattr(args, "output_dir", None) is None:
         directory = os.environ[config.ENV_OUTPUT_DIR]
         try:
