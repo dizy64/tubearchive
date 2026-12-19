@@ -23,6 +23,7 @@ from .conftest import (
     get_audio_stream_count,
     get_video_duration,
     make_pipeline_args,
+    probe_video,
 )
 
 pytestmark = [
@@ -468,3 +469,29 @@ class TestExternalAudio:
         assert result_path.stat().st_size > 0
         assert get_audio_stream_count(result_path) >= 1
         assert abs(get_video_duration(result_path) - 2.0) < 1.0
+
+
+def test_external_audio_ends_with_short_video(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """영상 뒤에 외부 녹음이 계속 재생되면 안 된다."""
+    video = create_test_video(e2e_video_dir / "short.mp4", duration=0.4, width=320, height=180)
+    external = create_external_wav(e2e_output_dir / "long.wav", duration=1.5)
+    result = run_pipeline(
+        make_pipeline_args(
+            [video],
+            e2e_output_dir / "replaced.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            external_audio_path=external,
+            fade_duration=0,
+        )
+    )
+
+    streams = {s["codec_type"]: s for s in probe_video(result)["streams"]}
+    ends = {kind: float(s["start_time"]) + float(s["duration"]) for kind, s in streams.items()}
+    assert int(streams["video"]["nb_frames"]) == 12
+    assert abs(ends["audio"] - ends["video"]) < 0.025

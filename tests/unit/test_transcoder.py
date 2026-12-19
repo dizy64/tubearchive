@@ -822,6 +822,46 @@ class TestTranscoderFallback:
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
 
+    def test_resume_rebuilds_clip_with_excess_silence(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+    ) -> None:
+        """이전 버전의 무음이 긴 완료본은 남겨 두고 새 작업에서 다시 변환한다."""
+        from tubearchive.domain.models.job import JobStatus
+        from tubearchive.infra.ffmpeg.parsers import ClipTiming
+
+        previous = tmp_path / "old.mp4"
+        previous.write_bytes(b"previous")
+        mock_metadata.has_audio = False
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
+        )
+        mock_transcoder.executor.probe_clip_timing.return_value = ClipTiming(0.42, 1.0, 12)
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+
+        assert output != previous
+        assert previous.read_bytes() == b"previous"
+        mock_transcoder.executor.trim_padded_audio.assert_called_once_with(output)
+        assert mock_transcoder.completed_job_id == 1
+
+    def test_audio_trim_failure_does_not_complete_job(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        mock_metadata.has_audio = False
+        mock_transcoder.executor.trim_padded_audio.side_effect = FFmpegError("trim failed")
+        with pytest.raises(FFmpegError, match="trim failed"):
+            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+
+        mock_transcoder.job_repo.mark_failed.assert_called_once()
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
+        mock_transcoder.executor.run.assert_called_once()
+
     def test_resume_reencodes_when_switching_back_to_hevc(
         self,
         tmp_path: Path,

@@ -103,13 +103,13 @@ def create_test_video_with_sample_rate(
     return path
 
 
-def create_audio_truncated_video(
+def create_mismatched_av_video(
     path: Path,
     *,
     video_duration: float = 10.0,
     audio_duration: float = 3.0,
 ) -> Path:
-    """비디오보다 오디오가 훨씬 짧은 파일을 생성한다.
+    """영상과 오디오의 길이가 다른 파일을 생성한다.
 
     concat demuxer 오디오 누락 증상을 재현하기 위한 파일 생성용.
     오디오/비디오 스트림 길이 차이 검증(_check_merged_durations) 테스트용.
@@ -117,9 +117,9 @@ def create_audio_truncated_video(
     Args:
         path: 출력 파일 경로
         video_duration: 비디오 길이(초)
-        audio_duration: 오디오 길이(초) — video_duration보다 짧아야 함
+        audio_duration: 오디오 길이(초)
     """
-    # 1단계: 긴 비디오-only 파일
+    # 1단계: 비디오-only 파일
     video_only = path.with_suffix(".video_only.mp4")
     audio_only = path.with_suffix(".audio_only.aac")
     cmd_video = [
@@ -135,7 +135,7 @@ def create_audio_truncated_video(
         "yuv420p",
         str(video_only),
     ]
-    # 2단계: 짧은 오디오-only 파일
+    # 2단계: 오디오-only 파일
     cmd_audio = [
         "ffmpeg",
         "-y",

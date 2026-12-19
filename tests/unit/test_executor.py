@@ -783,3 +783,42 @@ class TestSampleRateInTranscodeCommand:
 
         # profile.to_ffmpeg_args()는 항상 -ar을 포함
         assert "-ar" in cmd
+
+
+@pytest.mark.parametrize("audio_end", [0.2, 0.4, 0.421333])
+def test_shorter_or_packet_aligned_audio_is_not_remuxed(tmp_path: Path, audio_end: float) -> None:
+    from tubearchive.infra.ffmpeg.parsers import ClipTiming
+
+    executor = FFmpegExecutor()
+    with (
+        patch.object(executor, "probe_clip_timing", return_value=ClipTiming(0.4, audio_end, 12)),
+        patch("subprocess.run") as run,
+    ):
+        executor.trim_padded_audio(tmp_path / "clip.mp4")
+    run.assert_not_called()
+
+
+def test_lost_frame_does_not_replace_transcode(tmp_path: Path) -> None:
+    from tubearchive.infra.ffmpeg.parsers import ClipTiming
+
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"complete")
+    executor = FFmpegExecutor()
+
+    def remux(cmd: list[str], **kwargs: object) -> MagicMock:
+        Path(cmd[-1]).write_bytes(b"truncated")
+        return MagicMock(returncode=0)
+
+    with (
+        patch.object(
+            executor,
+            "probe_clip_timing",
+            side_effect=[ClipTiming(0.4, 1.0, 12), ClipTiming(0.4, 0.41, 11)],
+        ),
+        patch("subprocess.run", side_effect=remux),
+        pytest.raises(FFmpegError, match="프레임"),
+    ):
+        executor.trim_padded_audio(path)
+
+    assert path.read_bytes() == b"complete"
+    assert list(tmp_path.iterdir()) == [path]
