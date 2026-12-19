@@ -490,9 +490,14 @@ def _env_values(section: object) -> Iterator[tuple[str, str]]:
 
 def apply_config_to_env(config: AppConfig, *, overwrite: bool = False) -> None:
     """기존 환경변수는 보존하고 명시적 재로드 시에만 설정 파일 값으로 갱신한다."""
-    for key, value in _env_values(config):
-        if overwrite or key not in os.environ:
-            os.environ[key] = value
+    # 잘못된 문자열 뒤에 오류가 나도 보관·백업 정책만 먼저 적용되는 일이 없도록 한다.
+    pending = {
+        key: value for key, value in _env_values(config) if overwrite or key not in os.environ
+    }
+    for key, value in pending.items():
+        if "\x00" in value:
+            raise ValueError(f"--config: {key} 값에 널 문자를 사용할 수 없습니다.")
+    os.environ.update(pending)
 
 
 def generate_default_config() -> str:

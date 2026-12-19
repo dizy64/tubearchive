@@ -1,6 +1,8 @@
 """일반 설정과 PCM 입력의 검증 경계 및 환경변수 우선순위."""
 
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -140,3 +142,48 @@ def test_pcm_leaves_nonconflicting_fields_on_standard_validation(tmp_path: Path)
     parsed = config.load_config(path, strict_audio_master=True)
     assert parsed.youtube.upload_privacy is None
     assert parsed.notification.macos.sound is None
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_invalid_env_string_leaves_entire_environment_unchanged(
+    tmp_path: Path, overwrite: bool
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(r'archive.policy = "delete"' + "\n" + r'watch.log_path = "bad\u0000log"')
+    parsed = config.load_config(path)
+    before = {config.ENV_ARCHIVE_POLICY: "keep"} if overwrite else {}
+    with patch.dict(os.environ, before, clear=True):
+        with pytest.raises(ValueError):
+            config.apply_config_to_env(parsed, overwrite=overwrite)
+        assert dict(os.environ) == before
+
+
+def test_preserved_env_key_skips_invalid_file_value() -> None:
+    parsed = config.AppConfig(watch=config.WatchConfig(log_path="bad\x00path"))
+    with patch.dict(os.environ, {config.ENV_WATCH_LOG: "existing.log"}, clear=True):
+        config.apply_config_to_env(parsed)
+        assert os.environ[config.ENV_WATCH_LOG] == "existing.log"
+
+
+@pytest.mark.parametrize("prefix", [[], ["tui"]])
+def test_cli_rejects_invalid_environment_without_printing_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], prefix: list[str]
+) -> None:
+    from tubearchive.app.cli.main import main
+
+    path = tmp_path / "config.toml"
+    path.write_text(r'notification.telegram.chat_id = "private-value\u0000bad"')
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("sys.argv", ["tubearchive", *prefix, "--config", str(path)]),
+        patch("tubearchive.app.cli.main.run_pipeline") as pipeline,
+        patch("tubearchive.app.tui.launch_tui") as launch,
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    assert error.value.code == 2
+    pipeline.assert_not_called()
+    launch.assert_not_called()
+    message = capsys.readouterr().err
+    assert "private-value" not in message
+    assert config.ENV_TELEGRAM_CHAT_ID in message

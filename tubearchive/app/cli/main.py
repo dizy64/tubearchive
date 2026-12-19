@@ -325,7 +325,10 @@ def main() -> None:
             or tui_config.general.audio_master_manifest is not None
         ):
             create_parser().error("--audio-master is CLI-only and is not supported by tui")
-        apply_config_to_env(tui_config)
+        try:
+            apply_config_to_env(tui_config)
+        except ValueError as exc:
+            tui_parser.error(str(exc))
         launch_tui(initial_path=tui_args.path, config=tui_config)
         return
 
@@ -346,7 +349,10 @@ def main() -> None:
     ):
         cmd_init_config()
         return
-    apply_config_to_env(config)
+    try:
+        apply_config_to_env(config)
+    except ValueError as exc:
+        parser.error(str(exc))
     master_mode = audio_master_requested(args)
     validated_args: ValidatedArgs | None = None
     # 조기 명령과 실패 hook도 master 옵션 검증보다 먼저 실행하면 안 된다.
