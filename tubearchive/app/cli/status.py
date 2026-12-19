@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from tubearchive.app.queries.catalog import STATUS_ICONS, format_duration
+from tubearchive.domain.models.job import JobStatus
 from tubearchive.infra.db.repository import (
     MergeJobRepository,
     TranscodingJobRepository,
@@ -147,10 +148,10 @@ def cmd_status(*, connection: sqlite3.Connection | None = None) -> None:
         if processing_jobs:
             print("🔄 진행 중인 트랜스코딩:")
             print("-" * 70)
-            for tc_row in processing_jobs:
-                path = Path(tc_row["original_path"]).name
-                status = "⏳ 대기" if tc_row["status"] == "pending" else "🔄 진행"
-                progress = tc_row["progress_percent"] or 0
+            for active in processing_jobs:
+                path = active.original_path.name
+                status = "⏳ 대기" if active.status == JobStatus.PENDING else "🔄 진행"
+                progress = active.progress_percent or 0
                 print(f"  {status} [{progress:3d}%] {path}")
             print()
 
@@ -176,8 +177,8 @@ def cmd_status(*, connection: sqlite3.Connection | None = None) -> None:
         else:
             print("📁 병합 작업 없음\n")
 
-        video_count = video_repo.count_all()
-        total_jobs = merge_repo.count_all()
+        video_count = video_repo.count()
+        total_jobs = merge_repo.count()
         uploaded_count = merge_repo.count_uploaded()
 
         print(
@@ -253,9 +254,9 @@ def cmd_fix_device_models() -> None:
         skipped_missing = 0
         skipped_no_model = 0
 
-        for row in rows:
-            video_id: int = row["id"]
-            path = Path(row["original_path"])
+        for video in rows:
+            video_id = video.id
+            path = video.original_path
 
             if not path.exists():
                 skipped_missing += 1

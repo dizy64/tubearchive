@@ -1,17 +1,49 @@
 """SQLite 저장소의 쓰기 경계."""
 
 import sqlite3
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
-from typing import Concatenate
+from typing import Any, ClassVar, Concatenate, LiteralString
 
 
-class BaseRepository:
+class BaseRepository[T](ABC):
     """같은 연결의 저장소들이 하나의 트랜잭션에 참여한다."""
+
+    # 식별자와 정렬식은 하위 클래스가 정의한 SQL 상수만 사용한다.
+    _table: ClassVar[LiteralString]
+    _order_by: ClassVar[LiteralString] = "id"
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
+
+    @abstractmethod
+    def _row_to_entity(self, row: sqlite3.Row) -> T:
+        """저장된 한 행을 도메인 객체로 변환한다."""
+
+    def get_by_id(self, record_id: int, /) -> T | None:
+        row = self.conn.execute(
+            f"SELECT * FROM {self._table} WHERE id = ?", (record_id,)
+        ).fetchone()
+        return self._row_to_entity(row) if row is not None else None
+
+    def get_all(self) -> list[T]:
+        rows = self.conn.execute(f"SELECT * FROM {self._table} ORDER BY {self._order_by}")
+        return [self._row_to_entity(row) for row in rows]
+
+    def count(self) -> int:
+        row = self.conn.execute(f"SELECT COUNT(*) FROM {self._table}").fetchone()
+        return int(row[0])
+
+    count_all = count
+
+    def delete(self, record_id: int, /) -> int:
+        """삭제한 행 수를 반환한다."""
+        with self.transaction():
+            return self.conn.execute(
+                f"DELETE FROM {self._table} WHERE id = ?", (record_id,)
+            ).rowcount
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -34,7 +66,7 @@ class BaseRepository:
             raise
 
 
-def transactional[Repo: BaseRepository, **P, Result](
+def transactional[Repo: BaseRepository[Any], **P, Result](
     method: Callable[Concatenate[Repo, P], Result],
 ) -> Callable[Concatenate[Repo, P], Result]:
     """쓰기 메서드에 외부 트랜잭션과 조합할 수 있는 저장 경계를 적용한다."""

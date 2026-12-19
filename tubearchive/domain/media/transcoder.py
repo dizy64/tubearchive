@@ -187,8 +187,8 @@ class Transcoder:
         """
         existing = self.video_repo.get_by_path(video_file.path)
         if existing:
-            return int(existing["id"])
-        return self.video_repo.insert(video_file, metadata)
+            return existing.id
+        return self.video_repo.create(video_file, metadata)
 
     @contextmanager
     def _transcode_job(self, video_id: int, output_path: Path) -> Iterator[int]:

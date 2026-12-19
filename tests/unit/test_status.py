@@ -17,6 +17,7 @@ from tubearchive.app.cli.status import (
     cmd_status_detail,
 )
 from tubearchive.domain.models.job import JobStatus, MergeJob
+from tubearchive.domain.models.records import ActiveTranscodingJob
 
 
 def _make_merge_job(
@@ -89,12 +90,12 @@ class TestCmdStatus:
     ) -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
         conn = MagicMock()
         mock_video_repo = MagicMock()
-        mock_video_repo.count_all.return_value = video_count
+        mock_video_repo.count.return_value = video_count
         mock_tc_repo = MagicMock()
         mock_tc_repo.get_active_with_paths.return_value = transcoding_jobs or []
         mock_merge_repo = MagicMock()
         mock_merge_repo.get_recent.return_value = merge_jobs or []
-        mock_merge_repo.count_all.return_value = total_jobs
+        mock_merge_repo.count.return_value = total_jobs
         mock_merge_repo.count_uploaded.return_value = uploaded_count
         return conn, mock_video_repo, mock_tc_repo, mock_merge_repo
 
@@ -143,7 +144,7 @@ class TestCmdStatus:
     def test_shows_active_transcoding(
         self, mock_db_ctx: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        tc_row = {"original_path": "/tmp/clip.mp4", "status": "processing", "progress_percent": 42}
+        tc_row = ActiveTranscodingJob(1, JobStatus.PROCESSING, 42, Path("/tmp/clip.mp4"))
         conn, mock_video_repo, mock_tc_repo, mock_merge_repo = self._setup_mocks(
             transcoding_jobs=[tc_row]
         )
