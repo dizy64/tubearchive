@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import re
 import sys
 from pathlib import Path
@@ -14,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
 
-from tubearchive.config import ENV_YOUTUBE_PLAYLIST, HooksConfig
+from tubearchive.config import HooksConfig, get_default_youtube_playlist
 from tubearchive.domain.media.hooks import HookContext, run_hooks
 from tubearchive.domain.media.splitter import probe_duration
 from tubearchive.domain.models.clip import ClipInfo
@@ -301,13 +300,10 @@ def resolve_playlist_ids(playlist_args: list[str] | None) -> list[str]:
     """
     # 환경 변수에서 기본 플레이리스트 확인
     if playlist_args is None:
-        env_playlist = os.environ.get(ENV_YOUTUBE_PLAYLIST)
-        if env_playlist:
-            ids = [pid.strip() for pid in env_playlist.split(",") if pid.strip()]
-            if ids:
-                logger.info(f"Using playlists from env: {ids}")
-                return ids
-        return []
+        ids = get_default_youtube_playlist() or []
+        if ids:
+            logger.info("Using playlists from env: %s", ids)
+        return ids
 
     # 빈 문자열이 있으면 선택 모드
     needs_selection = any(arg == "" for arg in playlist_args)

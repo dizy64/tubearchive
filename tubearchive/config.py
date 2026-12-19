@@ -584,10 +584,16 @@ class ConfigDefaults[T]:
     def bind(cls, model: type[object], name: str) -> Callable[[], T]:
         if not is_dataclass(model):
             raise TypeError(f"Invalid configuration model: {model}")
-        spec = next((item.metadata for item in fields(model) if item.name == name), None)
+        spec: Mapping[str, Any] | None = next(
+            (item.metadata for item in fields(model) if item.name == name), None
+        )
         if not spec or not spec.get("env"):
             raise ValueError(f"No environment variable for {model.__name__}.{name}")
-        return cls(spec["env"], _types(model)[name], spec).get
+        kind = _types(model)[name]
+        # 쉼표로 구분한 환경변수만 공백과 빈 항목을 제거한다. TOML은 저장할 원래 목록을 유지한다.
+        if kind in (list, tuple):
+            spec = {**spec, "strip_items": True}
+        return cls(spec["env"], kind, spec).get
 
     def get(self) -> T:
         raw = os.environ.get(self.env_key)
@@ -650,6 +656,7 @@ get_default_watch_log_path = ConfigDefaults[Path | None].bind(WatchConfig, "log_
 get_default_auto_lut = ConfigDefaults[bool].bind(ColorGradingConfig, "auto_lut")
 get_default_auto_white_balance = ConfigDefaults[bool].bind(ColorGradingConfig, "auto_white_balance")
 get_default_notify = ConfigDefaults[bool].bind(NotificationConfig, "enabled")
+get_default_youtube_playlist = ConfigDefaults[list[str] | None].bind(YouTubeConfig, "playlist")
 get_default_subtitle_lang = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_lang")
 get_default_subtitle_model = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_model")
 get_default_subtitle_format = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_format")

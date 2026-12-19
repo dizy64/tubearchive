@@ -248,8 +248,32 @@ def test_file_and_environment_share_the_declared_limits(monkeypatch: pytest.Monk
 
 
 def test_list_field_round_trips_through_the_environment() -> None:
-    playlist = config.ConfigDefaults[list[str] | None].bind(config.YouTubeConfig, "playlist")
     original = config.AppConfig(youtube=config.YouTubeConfig(playlist=["first", "second"]))
     with patch.dict(os.environ, {}, clear=True):
         config.apply_config_to_env(original)
-        assert playlist() == original.youtube.playlist
+        assert config.get_default_youtube_playlist() == original.youtube.playlist
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ([" first ", "", "second ", "  "], ["first", "second"]),
+        (["first, second", "third"], ["first", "second", "third"]),
+        (["", "  "], []),
+    ],
+)
+def test_playlist_uses_the_same_ids_as_upload(
+    source: list[str], expected: list[str], tmp_path: Path
+) -> None:
+    from tubearchive.app.cli.upload import resolve_playlist_ids
+
+    path = tmp_path / "config.toml"
+    original = config.AppConfig(youtube=config.YouTubeConfig(playlist=source))
+    config.save_config(original, path)
+    loaded = config.load_config(path)
+    assert loaded.youtube.playlist == source
+    with patch.dict(os.environ, {}, clear=True):
+        config.apply_config_to_env(loaded)
+        assert resolve_playlist_ids(None) == expected
+        assert config.get_default_youtube_playlist() == expected
+        assert resolve_playlist_ids(["explicit"]) == ["explicit"]
