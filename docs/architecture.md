@@ -347,11 +347,11 @@ with database_session() as conn:
 
 **infra/youtube/**: YouTube 업로드 모듈
 - `auth.py`: OAuth 2.0 인증 (토큰 저장/갱신, 브라우저 인증 플로우)
-- `uploader.py`: Resumable upload (청크 단위, 재시도 로직)
+- `uploader.py`: 재개 가능한 업로드 세션에서 청크 또는 단일 요청으로 스트리밍한다. 단일 요청은 파일 크기를 청크 크기로 사용해 재개 시 남은 범위를 전송한다.
 - `playlist.py`: 플레이리스트 관리 (목록 조회, 영상 추가, 플레이리스트 생성)
 - 설정 파일: `~/.tubearchive/client_secrets.json`, `~/.tubearchive/youtube_token.json`
 - 환경 변수:
   - `TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS`: OAuth 클라이언트 시크릿 경로
   - `TUBEARCHIVE_YOUTUBE_TOKEN`: 토큰 파일 경로
   - `TUBEARCHIVE_YOUTUBE_PLAYLIST`: 기본 플레이리스트 ID (쉼표로 여러 개 지정 가능)
-  - `TUBEARCHIVE_UPLOAD_CHUNK_MB`: 업로드 청크 크기 MB (1-256, 기본: 32)
+  - `TUBEARCHIVE_UPLOAD_CHUNK_MB`: 기본값 `single` 또는 청크 크기(1 MiB 이상)

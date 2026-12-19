@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
 
-from tubearchive.config import HooksConfig, get_default_youtube_playlist
+from tubearchive.config import HooksConfig, UploadChunk, get_default_youtube_playlist
 from tubearchive.domain.media.hooks import HookContext, run_hooks
 from tubearchive.domain.media.splitter import probe_duration
 from tubearchive.domain.models.clip import ClipInfo
@@ -60,7 +60,7 @@ def upload_to_youtube(
     publish_at: str | None = None,
     merge_job_id: int | None = None,
     playlist_ids: list[str] | None = None,
-    chunk_mb: int | None = None,
+    chunk_mb: UploadChunk | None = None,
     thumbnail: Path | None = None,
     subtitle_path: Path | None = None,
     subtitle_language: str | None = None,
@@ -76,7 +76,7 @@ def upload_to_youtube(
         publish_at: 예약 공개 시간 (ISO 8601 형식, 설정 시 privacy는 private로 자동 변경)
         merge_job_id: DB에 저장할 MergeJob ID
         playlist_ids: 추가할 플레이리스트 ID 리스트 (None이면 추가 안 함)
-        chunk_mb: 업로드 청크 크기 MB (None이면 환경변수/기본값)
+        chunk_mb: 청크 크기(MiB) 또는 single (None이면 환경변수/기본값)
         thumbnail: 썸네일 이미지 경로
         subtitle_path: 자막 파일 경로
         subtitle_language: 자막 언어 코드
@@ -164,7 +164,7 @@ def upload_to_youtube(
             uploaded_mb = file_size_mb * percent / 100
             # 줄 전체를 지우고 다시 출력 (\033[K: 커서부터 줄 끝까지 지움)
             sys.stdout.write(
-                f"\r\033[K📤 [{bar}] {percent:3d}% ({uploaded_mb:.1f}/{file_size_mb:.1f}MB)"
+                f"\r\033[K📤 [{bar}] {percent:3d}% ({uploaded_mb:.1f}/{file_size_mb:.1f} MiB)"
             )
             sys.stdout.flush()
             if percent >= 100:
@@ -208,6 +208,8 @@ def upload_to_youtube(
                 )
 
         print("\n✅ YouTube 업로드 완료!")
+        if result.transfer_summary:
+            print(result.transfer_summary)
         print(f"🎬 URL: {result.url}")
         if result.scheduled_publish_at:
             print(f"📅 예약 공개: {result.scheduled_publish_at}")
@@ -408,7 +410,7 @@ def _upload_split_files(
     privacy: str,
     merge_job_id: int | None,
     playlist_ids: list[str] | None,
-    chunk_mb: int | None,
+    chunk_mb: UploadChunk | None,
     split_job_id: int | None = None,
     publish_at: str | None = None,
     thumbnail: Path | None = None,
@@ -428,7 +430,7 @@ def _upload_split_files(
         privacy: 공개 설정
         merge_job_id: MergeJob DB ID
         playlist_ids: 플레이리스트 ID 목록
-        chunk_mb: 업로드 청크 크기 MB
+        chunk_mb: 청크 크기(MiB) 또는 single
         split_job_id: SplitJob DB ID (파트별 youtube_id 저장용)
         publish_at: 예약 공개 시간 (ISO 8601 형식, 설정 시 privacy는 private로 자동 변경)
         thumbnail: 썸네일 이미지 경로

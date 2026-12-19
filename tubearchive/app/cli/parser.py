@@ -17,6 +17,8 @@ from tubearchive.config import (
     ENV_OUTPUT_DIR,
     ENV_PARALLEL,
     ENV_YOUTUBE_PLAYLIST,
+    MIN_CHUNK_MB,
+    UploadChunk,
 )
 from tubearchive.domain.media.ordering import SortKey
 from tubearchive.domain.media.subtitle import (
@@ -69,6 +71,19 @@ def _non_blank(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("공백이 아닌 값을 입력하세요.")
     return value
+
+
+def _upload_chunk(value: str) -> UploadChunk:
+    if value == "single":
+        return "single"
+    error = f"{MIN_CHUNK_MB} 이상의 정수 또는 single을 입력하세요."
+    try:
+        chunk_mb = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(error) from exc
+    if chunk_mb < MIN_CHUNK_MB:
+        raise argparse.ArgumentTypeError(error)
+    return chunk_mb
 
 
 def _split_value(value: str) -> str:
@@ -265,10 +280,11 @@ def create_parser() -> CLIArgumentParser:
 
     parser.add_argument(
         "--upload-chunk",
-        type=int,
+        type=_upload_chunk,
         default=None,
-        metavar="MB",
-        help="업로드 청크 크기 MB (1-256, 환경변수: TUBEARCHIVE_UPLOAD_CHUNK_MB, 기본: 32)",
+        metavar="MiB|single",
+        help=f"단일 요청(single) 또는 청크 크기(MiB 단위, {MIN_CHUNK_MB} 이상의 정수), "
+        "환경변수: TUBEARCHIVE_UPLOAD_CHUNK_MB, 기본: single",
     )
 
     parser.add_argument(

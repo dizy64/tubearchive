@@ -642,7 +642,7 @@ tubearchive --config /path/to/config.toml ~/Videos/
 # client_secrets = "~/.tubearchive/client_secrets.json"
 # token = "~/.tubearchive/youtube_token.json"
 # playlist = ["PLxxxxxxxx"]
-# upload_chunk_mb = 32                  # 1-256
+# upload_chunk_mb = "single"            # 단일 요청 또는 1 MiB 이상
 # upload_privacy = "unlisted"           # public/unlisted/private
 
 [hooks]
@@ -925,11 +925,23 @@ tubearchive --split-duration 1h --upload ~/Videos/
 | `--upload-title TITLE` | 직접 입력한 제목을 그대로 사용 (분할 시 파트 번호 추가) | 파일명 또는 디렉토리명 |
 | `--set-thumbnail PATH` | 업로드 썸네일 이미지 경로 (jpg/jpeg/png) | - |
 | `--upload-privacy` | 공개 설정 (public/unlisted/private) | unlisted |
-| `--upload-chunk MB` | 업로드 청크 크기 MB (1-256) | 32 |
+| `--upload-chunk` | 단일 요청(`single`) 또는 청크 크기(1 MiB 이상) | `single` |
 | `--playlist ID` | 업로드 후 플레이리스트에 추가 (여러 번 사용 가능) | - |
 | `--list-playlists` | 내 플레이리스트 목록 조회 | - |
 
 `--upload`와 `--upload-only` 모두 직접 지정한 제목을 우선합니다. 파일명이나 폴더명에서 자동으로 만든 제목만 앞의 날짜를 한국어 형식으로 변환합니다.
+
+#### 전송 방식 선택
+
+기본값은 단일 요청(`single`)입니다. 정상 전송 시 세션을 만든 뒤 영상 본문을 한 번의 요청으로 스트리밍합니다. 파일 전체를 메모리에 올리지 않습니다. 청크마다 서버의 수신 확인을 받으려면 `tubearchive --upload-only video.mp4 --upload-chunk 1024`처럼 MiB 단위로 1 이상의 정수를 지정하세요. 청크 크기가 파일 크기 이상이면 본문을 한 번에 전송합니다. 두 방식 모두 영상 한 편으로 게시됩니다.
+
+CLI 옵션, 환경변수, 설정 파일 순으로 우선합니다. 기존 설정에 청크 크기를 지정했다면 그대로 적용됩니다. 이번 업로드만 단일 요청으로 보내려면 `--upload-chunk single`을 지정하세요. 0 이하의 값을 CLI에 입력하면 오류로 중단합니다. 환경변수나 설정 파일의 잘못된 값은 경고 후 무시하고 기본값을 사용합니다.
+
+단일 요청의 진행률은 파일을 읽은 위치로 추정하며, YouTube가 영상 ID를 반환해야 100%가 됩니다. 일시적인 서버 오류나 연결 끊김이 발생하면 실행 중인 세션에서 서버가 받은 위치를 확인하고 재시도합니다. 프로그램 종료 후 재실행할 때는 이전 세션을 이어 쓰지 않습니다.
+
+완료 시 전송 방식, 소요 시간과 평균 Mbps를 표시합니다. 평균은 파일 크기를 기준으로 계산하며 세션 생성과 재시도 시간을 포함합니다. YouTube 자체 영상 처리 시간은 포함하지 않습니다. 실제 속도는 회선과 YouTube 응답 시간에 따라 달라집니다.
+
+#### 영상 분할 업로드
 
 분할 업로드하려면 `--upload`와 `--split-duration` 또는 `--split-size`를 함께 사용합니다. 단일 원본과 병합본 모두 분할할 때마다 출력 경로 아래 새 `parts-*` 폴더에 저장합니다. 분할 과정에서 재인코딩하지 않습니다. 오디오가 여러 개면 첫 번째 트랙을 사용하고, 오디오가 없으면 영상만 유지합니다. 이 폴더는 상위 경로를 다시 스캔할 때 제외하며, 직접 지정하면 입력으로 사용할 수 있습니다. 분할본은 이력 조회와 재사용을 위해 업로드 후에도 보존합니다. 분할 실패 시에도 폴더를 자동 삭제하지 않으므로 안내된 경로에서 미완성 파일을 확인하세요.
 
@@ -1009,7 +1021,7 @@ tubearchive ~/Videos/ --upload
 | `TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS` | OAuth 클라이언트 시크릿 경로 | `~/.tubearchive/client_secrets.json` |
 | `TUBEARCHIVE_YOUTUBE_TOKEN` | OAuth 토큰 저장 경로 | `~/.tubearchive/youtube_token.json` |
 | `TUBEARCHIVE_YOUTUBE_PLAYLIST` | 기본 플레이리스트 ID (쉼표로 여러 개 지정) | - |
-| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 업로드 청크 크기 MB (1-256) | 32 |
+| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 단일 요청(`single`) 또는 청크 크기(1 MiB 이상) | `single` |
 
 ```bash
 # 환경 변수 설정 (~/.zshrc 또는 ~/.bashrc에 추가)
