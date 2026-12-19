@@ -202,6 +202,7 @@ def handle_duplicate_options(
     if not videos:
         raise ValueError("No video files found")
     videos = _apply_ordering(videos, options, allow_interactive=False)
+    scanner.check_source_speeds(videos)
     find_duplicates(
         videos, getattr(args, "duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD), skip=False
     )

@@ -6,10 +6,16 @@
 
 import contextlib
 import logging
+import os
 import shutil
+import stat
 import subprocess
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER
+from tubearchive.infra.storage import restrict_replacement_mode
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +123,61 @@ def probe_stream_durations(path: Path, ffprobe_path: str = "ffprobe") -> dict[st
     return durations
 
 
+def output_stat(output: Path) -> os.stat_result | None:
+    """심볼릭 링크를 따라가지 않고 출력 경로 자체를 확인한다."""
+    try:
+        info = output.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
+    return info
+
+
+def _same_output(info: os.stat_result, other: os.stat_result | None) -> bool:
+    return (
+        other is not None
+        and os.path.samestat(info, other)
+        and info.st_size == other.st_size
+        and info.st_mtime_ns == other.st_mtime_ns
+        and info.st_ctime_ns == other.st_ctime_ns
+    )
+
+
+def _check_replacement(
+    output: Path,
+    candidate: Path,
+    inputs: set[Path],
+    originals: dict[Path, int],
+    previous_output: os.stat_result | None,
+) -> None:
+    """replace가 원본, 링크, 쓰기 제한을 우회하지 않도록 기존 파일을 확인한다."""
+    info = output_stat(output)
+    if info is None:
+        return
+
+    for path in inputs.union(originals):
+        try:
+            source = path.stat()
+        except FileNotFoundError:
+            if path in inputs:
+                raise
+            # 분리된 원본과 출력 위치로 옮겨진 원본을 구분할 수 없으면 교체하지 않는다.
+            if not _same_output(info, previous_output):
+                raise ValueError(
+                    "입력 파일이 사라지고 출력이 변경되어 교체할 수 없습니다."
+                ) from None
+            continue
+        if os.path.samestat(info, source):
+            raise ValueError("출력 경로가 입력 파일과 같습니다.")
+    if not info.st_mode & 0o222 or not os.access(output, os.W_OK):
+        raise PermissionError(f"출력 파일에 쓰기 권한이 없습니다: {output}")
+    restrict_replacement_mode(info, candidate)
+    # 원격 경로의 stat이 지연되는 동안 출력이 바뀌었을 수 있다.
+    if not _same_output(info, output_stat(output)):
+        raise ValueError("입력 파일을 확인하는 동안 출력이 변경되었습니다.")
+
+
 class Merger:
     """FFmpeg concat demuxer 기반 영상 병합기 (스트림 복사, 재인코딩 없음)."""
 
@@ -162,7 +223,8 @@ class Merger:
         Returns:
             FFmpeg 명령어 리스트
         """
-        cmd = [self.ffmpeg_path]
+        # -xerror는 정상 AAC 클립 경계의 DTS 보정까지 실패시켜 오류 수준 로그만 받는다.
+        cmd = [self.ffmpeg_path, "-loglevel", "error", "-nostats"]
 
         cmd.append("-y" if overwrite else "-n")
 
@@ -239,6 +301,9 @@ class Merger:
         video_paths: list[Path],
         output_path: Path,
         overwrite: bool = True,
+        *,
+        source_sizes: dict[Path, int] | None = None,
+        previous_output: os.stat_result | None = None,
     ) -> Path:
         """
         영상 병합 실행.
@@ -250,6 +315,8 @@ class Merger:
             video_paths: 병합할 영상 파일 경로 목록
             output_path: 출력 파일 경로
             overwrite: 덮어쓰기 여부
+            source_sizes: 스캔 시 확인한 원본 경로와 바이트 크기
+            previous_output: 변환 시작 전에 확인한 기존 출력 정보
 
         Returns:
             병합된 파일 경로
@@ -261,17 +328,40 @@ class Merger:
         if not video_paths:
             raise ValueError("No video files provided")
 
-        # 단일 파일은 복사만
-        if len(video_paths) == 1:
-            logger.info(f"Single file, copying: {video_paths[0]} -> {output_path}")
-            if overwrite:
-                shutil.copy2(video_paths[0], output_path)
-            else:
-                with video_paths[0].open("rb") as source, output_path.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-                shutil.copystat(video_paths[0], output_path)
-            return output_path
+        if not overwrite and output_path.exists(follow_symlinks=False):
+            raise FileExistsError(output_path)
+        source_sizes = source_sizes or {}
 
+        # FFmpeg와 단일 파일 복사 모두 실패해도 출력 일부가 남을 수 있다.
+        # 같은 파일시스템에서 완성된 파일만 공개하고 작업 중인 파일은 스캔에서 제외한다.
+        with TemporaryDirectory(dir=output_path.parent, prefix=".tubearchive-") as folder:
+            staging = Path(folder)
+            (staging / SPLIT_PARTS_MARKER).touch()
+            candidate = staging / f".merged{output_path.suffix}"
+            if len(video_paths) == 1:
+                source = video_paths[0]
+                shutil.copy2(source, candidate)
+                if source in source_sizes and candidate.stat().st_size != source_sizes[source]:
+                    raise OSError(f"복사한 영상의 크기가 스캔 시점과 다릅니다: {source}")
+            else:
+                self._concat(video_paths, candidate)
+                # 조각 경계에서 입력이 끊기면 concat도 정상 EOF로 처리할 수 있다.
+                for path in video_paths:
+                    if path in source_sizes and path.stat().st_size != source_sizes[path]:
+                        raise OSError(f"병합 중 원본 영상 크기가 변경됐습니다: {path}")
+            if overwrite:
+                _check_replacement(
+                    output_path, candidate, set(video_paths), source_sizes, previous_output
+                )
+                candidate.replace(output_path)
+            else:
+                # 검사 이후 다른 작업이 같은 경로를 만든 경우에도 덮어쓰지 않는다.
+                output_path.hardlink_to(candidate)
+
+        logger.info("Merge completed: %s", output_path)
+        return output_path
+
+    def _concat(self, video_paths: list[Path], output_path: Path) -> None:
         # 병합 전 샘플레이트 일치 검증
         self._check_sample_rates(video_paths)
 
@@ -280,7 +370,7 @@ class Merger:
 
         try:
             # 명령어 빌드 및 실행
-            cmd = self.build_merge_command(concat_file, output_path, overwrite)
+            cmd = self.build_merge_command(concat_file, output_path, overwrite=False)
             logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
 
             result = subprocess.run(
@@ -289,11 +379,10 @@ class Merger:
                 text=True,
             )
 
-            if result.returncode != 0:
+            # concat은 뒤쪽 입력을 열지 못해도 오류를 stderr에만 남기고 0으로 끝날 수 있다.
+            if result.returncode != 0 or result.stderr.strip():
                 logger.error(f"FFmpeg merge failed: {result.stderr}")
                 raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
-
-            logger.info(f"Merge completed: {output_path}")
 
         finally:
             # concat 파일 정리
@@ -303,5 +392,3 @@ class Merger:
 
         # 병합 후 오디오/비디오 길이 검증
         self._check_merged_durations(output_path)
-
-        return output_path

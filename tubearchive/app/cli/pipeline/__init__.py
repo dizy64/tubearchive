@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -78,7 +79,7 @@ from tubearchive.domain.media.grouper import (
     reorder_with_groups,
 )
 from tubearchive.domain.media.hooks import HookContext, run_hooks
-from tubearchive.domain.media.merger import Merger
+from tubearchive.domain.media.merger import Merger, output_stat
 from tubearchive.domain.media.ordering import (
     SortKey,
     filter_videos,
@@ -86,7 +87,7 @@ from tubearchive.domain.media.ordering import (
     print_video_list,
     sort_videos,
 )
-from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, scan_videos
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, check_source_speeds, scan_videos
 from tubearchive.domain.models.video import FadeConfig, VideoFile
 from tubearchive.domain.services.external_audio import (
     analyze_long_external_audio,
@@ -223,6 +224,17 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
             timelapse_output_path(output, args.timelapse_speed, args.output_dir),
             allow_overwrite=False,
         )
+    if not args.dry_run:
+        # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
+            probe = Path(folder) / "probe"
+            probe.touch()
+            try:
+                (probe.parent / "link").hardlink_to(probe)
+            except OSError as exc:
+                raise OSError(
+                    f"--skip-duplicates: 하드 링크 생성 실패: {output.parent} ({exc})"
+                ) from exc
     return scan
 
 
@@ -548,6 +560,7 @@ def _scan_inputs(
 
     context.check_cancelled()
     video_files = _apply_ordering(video_files, validated_args, context=context)
+    check_source_speeds(video_files)
     scan = None
     if validated_args.skip_duplicates:
         scan = _scan_for_deduplication(video_files, validated_args)
@@ -627,15 +640,18 @@ def _merge_videos(
     validated_args: ValidatedArgs,
     context: PipelineContext,
     *,
+    output_path: Path,
+    previous_output: os.stat_result | None,
     overwrite: bool,
 ) -> Path:
     """템플릿까지 병합하고 완료 훅에는 전체 입력, 알림에는 본편 수를 전달한다."""
     logger.info("Merging videos...")
-    output_path = _resolve_output_path(validated_args)
     final_path = Merger(temp_dir=assembly.temp_dir).merge(
         [r.output_path for r in results],
         output_path,
         overwrite=overwrite,
+        source_sizes={v.path: v.size_bytes for v in assembly.video_files},
+        previous_output=previous_output,
     )
     logger.info(f"Final output: {final_path}")
     context.check_cancelled()
@@ -789,8 +805,16 @@ def run_pipeline(
         context.emit(StageEvent("upload", "skipped"))
         return Path()
 
+    # 원격 폴더가 분리된 뒤에도 자동 파일명과 기존 출력의 기준이 바뀌지 않아야 한다.
+    output_path = _resolve_output_path(validated_args)
+    previous_output = output_stat(output_path) if scan is None else None
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
+        # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
+        if previous_output is not None and any(
+            os.path.samestat(previous_output, video.path.stat()) for video in assembly.video_files
+        ):
+            raise ValueError("출력 경로가 입력 파일과 같습니다.")
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 
@@ -820,7 +844,13 @@ def run_pipeline(
 
     with context.stage("merge"):
         final_path = _merge_videos(
-            assembly, results, validated_args, context, overwrite=scan is None
+            assembly,
+            results,
+            validated_args,
+            context,
+            output_path=output_path,
+            previous_output=previous_output,
+            overwrite=scan is None,
         )
         context.check_cancelled()
         _apply_post_merge_processing(
@@ -893,6 +923,7 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     video_files = scan_videos(validated_args.targets)
     original_count = len(video_files)
     video_files = _apply_ordering(video_files, validated_args, allow_interactive=False)
+    check_source_speeds(video_files)
     if validated_args.skip_duplicates:
         video_files = _scan_for_deduplication(video_files, validated_args).retained
     output_str = str(_resolve_output_path(validated_args))

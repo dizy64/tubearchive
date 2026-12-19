@@ -31,7 +31,7 @@ from tubearchive.domain.media.detector import (
 )
 from tubearchive.domain.media.grouper import group_sequences, reorder_with_groups
 from tubearchive.domain.media.ordering import filter_videos
-from tubearchive.domain.media.scanner import scan_videos
+from tubearchive.domain.media.scanner import check_source_speeds, scan_videos
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 
 logger = logging.getLogger(__name__)
@@ -304,6 +304,7 @@ def analyze_long_audio_segments(
         )
         if not all_files:
             raise AudioSyncError("필터 적용 후 분석 대상 영상이 없습니다.")
+    check_source_speeds(all_files)
     groups = group_sequences(all_files)
     ordered = reorder_with_groups(all_files, groups)
     return analyze_long_external_audio_from_dir(

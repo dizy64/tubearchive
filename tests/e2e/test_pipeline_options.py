@@ -88,7 +88,6 @@ class TestDryRun:
         monkeypatch.setattr(
             scanner, "_get_remote_source_root", lambda *_args, **_kwargs: Path("/Volumes/RemoteNAS")
         )
-        monkeypatch.setattr(scanner, "_check_remote_source", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(
             scanner, "_measure_source_read_speed", lambda *_args, **_kwargs: 2 * 1024 * 1024
         )
@@ -174,6 +173,310 @@ def test_full_range_is_converted_to_limited(
     assert probe_video(output)["streams"][0]["color_range"] == "tv"
     # 10비트 limited Y = 64 + 876 * Y / 1023. 인코더의 반올림 오차를 허용한다.
     assert read_luma(output) == pytest.approx(119, abs=3)
+
+
+@pytest.mark.parametrize("fade_duration", [0.0, 0.5])
+def test_lost_input_after_first_clip_does_not_record_partial_merge(
+    fade_duration: float,
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """첫 변환 직후 입력 경로가 사라져도 남은 한 클립을 병합본으로 기록하지 않는다."""
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    for name in ("a.mov", "b.mov"):
+        create_test_video(e2e_video_dir / name, duration=0.5)
+
+    output = e2e_output_dir / "merged.mp4"
+    args = make_pipeline_args(
+        [e2e_video_dir],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        sort_key="name",
+        fade_duration=fade_duration,
+    )
+    temp = e2e_output_dir / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+    results = []
+
+    def disconnect(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent):
+            results.append((event.filename, event.success))
+            if event.file_index == 0 and event.success:
+                e2e_video_dir.rename(e2e_video_dir.with_name("offline"))
+
+    # 페이드가 없으면 복사 가능 여부를 판단할 때 두 번째 파일까지 미리 분석한다.
+    expected = (
+        pytest.raises(FFmpegError)
+        if fade_duration == 0
+        else pytest.raises(RuntimeError, match=r"ffprobe failed: .*b\.mov")
+    )
+    with expected:
+        run_pipeline(args, context=PipelineContext(on_progress=disconnect))
+
+    assert not e2e_video_dir.exists()
+    assert results == [("a.mov", True), ("b.mov", False)]
+    assert not output.exists()
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+@pytest.fixture
+def copy_source(e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """스트림 복사 조건을 충족하는 HEVC와 48 kHz AAC 입력."""
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+    first = e2e_video_dir / "a.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=3840x2160:r=30000/1001:d=1,format=yuv420p10le",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo:d=1",
+            "-c:a",
+            "aac",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "pools=2:log-level=error",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_range",
+            "tv",
+            str(first),
+        ],
+        check=True,
+        timeout=30,
+    )
+    return first
+
+
+def test_copy_merge_handles_audio_timestamp_overlap(
+    copy_source: Path, e2e_output_dir: Path
+) -> None:
+    """정상 AAC의 경계 타임스탬프를 FFmpeg가 조정해도 두 클립을 모두 병합한다."""
+    from tubearchive.domain.media.merger import Merger
+
+    output = e2e_output_dir / "merged.mp4"
+    Merger(temp_dir=e2e_output_dir).merge([copy_source, copy_source], output)
+    assert get_video_duration(output) == pytest.approx(2, abs=0.1)
+    assert [s["codec_name"] for s in probe_video(output)["streams"]] == ["hevc", "aac"]
+
+
+def test_copy_merge_losing_second_input_keeps_previous_output(
+    copy_source: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재인코딩을 건너뛴 경우 concat이 둘째 입력을 열지 못하면 이전 출력을 보존한다."""
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    first = copy_source
+    second = first.with_name("b.mp4")
+    shutil.copyfile(first, second)
+    output = e2e_output_dir / "merged.mp4"
+    output.write_bytes(b"previous")
+    args = make_pipeline_args(
+        [first, second],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        sort_key="name",
+        fade_duration=0.0,
+    )
+
+    def disconnect(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent) and event.filename == second.name and event.success:
+            second.rename(second.with_suffix(".offline"))
+
+    with pytest.raises(RuntimeError, match="FFmpeg merge failed"):
+        run_pipeline(args, context=PipelineContext(on_progress=disconnect))
+
+    assert not second.exists()
+    assert output.read_bytes() == b"previous"
+    assert list(e2e_output_dir.iterdir()) == [output]
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_copy_rejects_short_read(
+    multiple: bool,
+    copy_source: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    output = e2e_output_dir / "merged.mp4"
+    output.write_bytes(b"previous")
+    targets = [copy_source]
+    if multiple:
+        # 조각 경계에서 끊긴 MP4는 정상 EOF처럼 읽혀 FFmpeg가 오류를 보고하지 않는다.
+        fragment = copy_source.with_name("b.mp4")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(copy_source),
+                "-c",
+                "copy",
+                "-movflags",
+                "+empty_moov+default_base_moof",
+                "-frag_duration",
+                "500000",
+                str(fragment),
+            ],
+            check=True,
+            timeout=30,
+        )
+        data = fragment.read_bytes()
+        boundary = data.index(b"moof", data.index(b"moof") + 4) - 4
+        targets.append(fragment)
+    else:
+        boundary = copy_source.stat().st_size // 2
+    args = make_pipeline_args(
+        targets, output, db_path=e2e_db, monkeypatch=monkeypatch, fade_duration=0.0
+    )
+
+    def truncate(event: ProgressEvent) -> None:
+        if (
+            isinstance(event, FileDoneEvent)
+            and event.success
+            and event.file_index == len(targets) - 1
+        ):
+            with targets[-1].open("r+b") as stream:
+                stream.truncate(boundary)
+
+    with pytest.raises(OSError, match="크기"):
+        run_pipeline(args, context=PipelineContext(on_progress=truncate))
+    assert output.read_bytes() == b"previous"
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_reencoding_cannot_replace_source(
+    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch, link: bool
+) -> None:
+    source = create_test_video(e2e_video_dir / "original.mp4", duration=1, width=320, height=180)
+    before = source.read_bytes()
+    monkeypatch.chdir(e2e_video_dir)
+    output = Path("link.mp4") if link else Path(source.name)
+    if link:
+        output.symlink_to(source)
+    args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+
+    # 경로가 바뀌기 전에 원본과 출력이 같은 파일인지 확인해야 한다.
+    def unexpected_transcode(*args: object) -> None:
+        pytest.fail("출력이 원본이면 변환 전에 거부해야 합니다.")
+
+    monkeypatch.setattr("tubearchive.app.cli.pipeline._run_transcoding", unexpected_transcode)
+    with pytest.raises(ValueError, match="심볼릭 링크" if link else "입력 파일"):
+        run_pipeline(args)
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("method", ["rename", "copy_over_existing"])
+def test_original_moved_to_output_after_transcoding_is_protected(
+    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    source = create_test_video(e2e_video_dir / "original.mp4", duration=1, width=320, height=180)
+    before = source.read_bytes()
+    output = source.with_name("merged.mp4")
+    if method == "copy_over_existing":
+        output.write_bytes(b"previous")
+    args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+
+    def move(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent) and event.success:
+            if method == "rename":
+                source.rename(output)
+            else:
+                import shutil
+
+                shutil.copy2(source, output)
+                source.unlink()
+
+    with pytest.raises(ValueError, match="입력 파일"):
+        run_pipeline(args, context=PipelineContext(on_progress=move))
+    assert not source.exists()
+    assert output.read_bytes() == before
+
+
+def test_truncated_video_is_not_published(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """컨테이너 헤더는 정상이어도 입력을 끝까지 읽지 못하면 변환 실패로 처리한다."""
+    from tubearchive.domain.models.job import JobStatus
+    from tubearchive.infra.db.repository import TranscodingJobRepository
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    source = e2e_video_dir / "interrupted.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=24:d=1.5",
+            "-c:v",
+            "libx264",
+            "-movflags",
+            "+faststart",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+    with source.open("r+b") as clip:
+        clip.truncate(source.stat().st_size // 2)
+    assert get_video_duration(source) == pytest.approx(1.5)
+    output = e2e_output_dir / "incomplete.mp4"
+    args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+
+    with pytest.raises(FFmpegError):
+        run_pipeline(args)
+    assert not output.exists()
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+        video = VideoRepository(conn).get_by_path(source.resolve())
+        assert video is not None
+        job = TranscodingJobRepository(conn).get_latest_by_video_id(video.id)
+        assert job is not None and job.status == JobStatus.FAILED
 
 
 class TestParallel:

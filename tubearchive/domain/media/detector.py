@@ -713,7 +713,8 @@ def _run_ffprobe(video_path: Path, *, ffprobe_path: str = "ffprobe") -> dict[str
         data: dict[str, Any] = json.loads(result.stdout)
         return data
     except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"ffprobe failed: {e.stderr}") from e
+        detail = (e.stderr or "").strip() or video_path.name
+        raise RuntimeError(f"ffprobe failed: {detail}") from e
     except json.JSONDecodeError as e:
         raise RuntimeError(f"Failed to parse ffprobe output: {e}") from e
 

@@ -43,6 +43,8 @@ class TestLoudnorm:
         create_test_video(e2e_video_dir / "clip_001.mov", duration=3.0)
 
         output_file = e2e_output_dir / "loudnorm_output.mp4"
+        output_file.write_bytes(b"previous")
+        output_file.chmod(0o600)
         args = make_pipeline_args(
             [e2e_video_dir],
             output_file,
@@ -55,6 +57,8 @@ class TestLoudnorm:
 
         assert result_path.exists()
         assert result_path.stat().st_size > 0
+
+        assert result_path.stat().st_mode & 0o077 == 0
 
         # 오디오 스트림이 유지되어야 함
         assert get_audio_stream_count(result_path) >= 1

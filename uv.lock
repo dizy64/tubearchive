@@ -1725,7 +1725,7 @@ wheels = [
 
 [[package]]
 name = "tubearchive"
-version = "0.10.0"
+version = "0.10.1"
 source = { editable = "." }
 dependencies = [
     { name = "google-api-python-client" },

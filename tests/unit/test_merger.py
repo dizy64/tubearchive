@@ -376,6 +376,16 @@ class TestMergerCheckMergedDurations:
         assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
 
+def _successful_merge(cmd: list[str], **kwargs: object) -> MagicMock:
+    if "stream=sample_rate" in cmd:
+        return MagicMock(returncode=0, stdout="48000\n")
+    if "stream=codec_type,duration" in cmd:
+        return MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n")
+    assert "concat" in cmd
+    Path(cmd[-1]).write_bytes(b"merged")
+    return MagicMock(returncode=0, stderr="", stdout="")
+
+
 class TestMerger:
     """Merger 클래스 통합 테스트."""
 
@@ -425,12 +435,7 @@ class TestMerger:
         tmp_path: Path,
     ) -> None:
         """영상 병합 실행: 샘플레이트 probe → 병합 → 길이 검증 순으로 subprocess 호출."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="48000\n"),  # probe file1 sample rate
-            MagicMock(returncode=0, stdout="48000\n"),  # probe file2 sample rate
-            MagicMock(returncode=0, stderr="", stdout=""),  # ffmpeg merge
-            MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n"),  # probe output durations
-        ]
+        mock_run.side_effect = _successful_merge
 
         video_paths = [
             tmp_path / "video1.mp4",
@@ -443,13 +448,13 @@ class TestMerger:
         result = merger.merge(video_paths, output_path)
 
         assert result == output_path
-        # probe x2 + merge x1 + duration probe x1
-        assert mock_run.call_count == 4
-        # 세 번째 호출이 실제 ffmpeg 병합
-        merge_cmd = mock_run.call_args_list[2][0][0]
-        assert "ffmpeg" in merge_cmd[0]
-        assert "-f" in merge_cmd
-        assert "concat" in merge_cmd
+        assert output_path.read_bytes() == b"merged"
+        # 두 입력의 샘플레이트를 각각 읽고 병합한 파일의 길이를 확인한다.
+        first, second, merge, duration = [call.args[0] for call in mock_run.call_args_list]
+        assert "stream=sample_rate" in first and first[-1] == str(video_paths[0])
+        assert "stream=sample_rate" in second and second[-1] == str(video_paths[1])
+        assert "ffmpeg" in merge[0] and "-f" in merge and "concat" in merge
+        assert "stream=codec_type,duration" in duration and duration[-1] == merge[-1]
 
     @patch("tubearchive.domain.media.merger.subprocess.run")
     def test_merge_cleans_up_concat_file(
@@ -459,12 +464,7 @@ class TestMerger:
         tmp_path: Path,
     ) -> None:
         """병합 후 concat 파일 정리."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=0, stderr="", stdout=""),
-            MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n"),
-        ]
+        mock_run.side_effect = _successful_merge
 
         video_paths = [tmp_path / "video1.mp4", tmp_path / "video2.mp4"]
         for p in video_paths:
@@ -503,17 +503,19 @@ class TestMerger:
         assert len(concat_files) == 0
 
     @patch("tubearchive.domain.media.merger.subprocess.run")
+    @pytest.mark.parametrize("returncode", [0, 1])
     def test_merge_failure_raises_error(
         self,
         mock_run: MagicMock,
+        returncode: int,
         merger: Merger,
         tmp_path: Path,
     ) -> None:
-        """병합 실패 시 RuntimeError."""
+        """병합 오류가 stderr에만 기록돼도 실패로 처리한다."""
         mock_run.side_effect = [
             MagicMock(returncode=0, stdout="48000\n"),
             MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=1, stderr="Error: invalid input", stdout=""),
+            MagicMock(returncode=returncode, stderr="Error: invalid input", stdout=""),
         ]
 
         video_paths = [tmp_path / "video1.mp4", tmp_path / "video2.mp4"]
@@ -549,81 +551,204 @@ class TestMerger:
         video_path.write_bytes(b"fake video content")
         output_path = tmp_path / "output.mp4"
 
-        with patch("tubearchive.domain.media.merger.shutil.copy2") as mock_copy:
+        with patch("tubearchive.domain.media.merger.subprocess.run") as run:
             result = merger.merge([video_path], output_path)
 
-            mock_copy.assert_called_once_with(video_path, output_path)
-            assert result == output_path
+        run.assert_not_called()
+        assert result == output_path
+        assert output_path.read_bytes() == video_path.read_bytes() == b"fake video content"
+
+    def test_copy_detects_input_alias(self, merger: Merger, tmp_path: Path) -> None:
+        source = tmp_path / "Source.mp4"
+        source.write_bytes(b"original")
+        alias = tmp_path / "source.mp4"
+        if not alias.exists():
+            alias.hardlink_to(source)
+        with pytest.raises(ValueError, match="입력 파일"):
+            merger.merge([source], alias)
+        assert source.samefile(alias)
+        assert source.read_bytes() == b"original"
+
+    def test_missing_merge_input_is_not_ignored(self, merger: Merger, tmp_path: Path) -> None:
+        source = tmp_path / "original.mp4"
+        source.write_bytes(b"original")
+        output = tmp_path / "final.mp4"
+
+        def concat(paths: list[Path], candidate: Path) -> None:
+            candidate.write_bytes(b"combined")
+            source.rename(output)
+
+        with patch.object(merger, "_concat", side_effect=concat), pytest.raises(FileNotFoundError):
+            merger.merge([source, tmp_path / "other.mp4"], output)
+        assert output.read_bytes() == b"original"
+
+    def test_output_changed_while_checking_original_is_preserved(
+        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        source = tmp_path / "source.mov"
+        source.write_bytes(b"original")
+        local = tmp_path / "local.mp4"
+        local.write_bytes(b"encoded")
+        output = tmp_path / "output.mp4"
+        output.write_bytes(b"previous")
+        previous = output.stat()
+        original_stat = os.stat
+
+        def move_on_lookup(path: Path, **kwargs: bool) -> object:
+            if path == source:
+                source.replace(output)
+            return original_stat(path, **kwargs)
+
+        monkeypatch.setattr(os, "stat", move_on_lookup)
+        with pytest.raises(ValueError, match="출력"):
+            merger.merge([local], output, source_sizes={source: 8}, previous_output=previous)
+        assert output.read_bytes() == b"original"
+
+    def test_missing_original_does_not_block_local_replacement(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        original = tmp_path / "disconnected" / "source.mov"
+        local = tmp_path / "transcoded_1.mp4"
+        local.write_bytes(b"complete")
+        output = tmp_path / "final.mp4"
+        output.write_bytes(b"previous")
+
+        merger.merge([local], output, source_sizes={original: 1234}, previous_output=output.stat())
+
+        assert output.read_bytes() == b"complete"
+        assert local.read_bytes() == b"complete"
+
+    @pytest.mark.parametrize("lookup", ["output.mp4", "original.mov"])
+    def test_lookup_failure_keeps_existing_file(
+        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lookup: str
+    ) -> None:
+        import errno
+        import os
+
+        source = tmp_path / "clip.mp4"
+        source.write_bytes(b"new")
+        out = tmp_path / "output.mp4"
+        out.write_bytes(b"previous")
+        original_stat = os.stat
+
+        def unavailable(path: Path, **kwargs: bool) -> object:
+            if path == tmp_path / lookup:
+                raise OSError(errno.EIO, "mount unavailable")
+            return original_stat(path, **kwargs)
+
+        monkeypatch.setattr(os, "stat", unavailable)
+        with pytest.raises(OSError, match="mount unavailable"):
+            merger.merge([source], out, source_sizes={tmp_path / "original.mov": 1234})
+        assert out.read_bytes() == b"previous"
+
+    @pytest.mark.parametrize("link", [False, True])
+    def test_readonly_and_link_outputs_are_not_replaced(
+        self, merger: Merger, tmp_path: Path, link: bool
+    ) -> None:
+        source = tmp_path / "clip.mp4"
+        source.write_bytes(b"new")
+        previous = tmp_path / "previous.mp4"
+        previous.write_bytes(b"prior")
+        out = previous
+        if link:
+            out = tmp_path / "link.mp4"
+            out.symlink_to(previous)
+        else:
+            out.chmod(0o444)
+        with pytest.raises((PermissionError, ValueError)):
+            merger.merge([source], out)
+        assert out.is_symlink() == link
+        assert previous.read_bytes() == b"prior"
+
+    def test_replacement_does_not_grant_additional_permissions(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source.mp4"
+        source.write_bytes(b"new")
+        source.chmod(0o644)
+        out = tmp_path / "output.mp4"
+        out.write_bytes(b"old")
+        out.chmod(0o600)
+        merger.merge([source], out)
+        assert out.read_bytes() == b"new"
+        assert out.stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.parametrize(("mode", "expected"), [(0o640, 0o600), (0o604, 0o600), (0o644, 0o644)])
+    def test_replacement_does_not_transfer_group_access(
+        self, tmp_path: Path, mode: int, expected: int
+    ) -> None:
+        import os
+        import stat
+
+        from tubearchive.infra.storage import restrict_replacement_mode
+
+        candidate = tmp_path / "candidate.mp4"
+        candidate.touch(mode=0o644)
+        candidate.chmod(0o644)
+        before = list(candidate.stat())
+        before[stat.ST_GID] += 1
+        before[stat.ST_MODE] = stat.S_IFREG | mode
+
+        restrict_replacement_mode(os.stat_result(before), candidate)
+        assert stat.S_IMODE(candidate.stat().st_mode) == expected
+
+    def test_link_candidate_cannot_change_target_permissions(self, tmp_path: Path) -> None:
+        from tubearchive.infra.storage import restrict_replacement_mode
+
+        previous = tmp_path / "out.mp4"
+        previous.touch()
+        previous.chmod(0o600)
+        target = tmp_path / "another.mp4"
+        target.touch()
+        target.chmod(0o644)
+        link = tmp_path / "subtitled.mp4"
+        link.symlink_to(target)
+        with pytest.raises(ValueError, match="일반 파일"):
+            restrict_replacement_mode(previous.stat(), link)
+        assert target.stat().st_mode & 0o777 == 0o644
+
+    def test_failed_copy_does_not_replace_previous_output(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "input.mp4"
+        source.write_bytes(b"source")
+        output = tmp_path / "out.mp4"
+        output.write_bytes(b"prior")
+
+        def fail_copy(_source: Path, target: Path) -> None:
+            target.write_bytes(b"partial")
+            raise OSError("disconnected")
+
+        with (
+            patch("tubearchive.domain.media.merger.shutil.copy2", side_effect=fail_copy),
+            pytest.raises(OSError, match="disconnected"),
+        ):
+            merger.merge([source], output)
+
+        assert output.read_bytes() == b"prior"
+        assert set(tmp_path.iterdir()) == {source, output}
+
+    def test_partial_merge_never_replaces_a_new_output(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "input.mp4"
+        source.write_bytes(b"source")
+        output = tmp_path / "out.mp4"
+
+        def concurrent_copy(original: Path, target: Path) -> None:
+            target.write_bytes(original.read_bytes())
+            output.write_bytes(b"other")
+
+        with (
+            patch("tubearchive.domain.media.merger.shutil.copy2", side_effect=concurrent_copy),
+            pytest.raises(FileExistsError),
+        ):
+            merger.merge([source], output, overwrite=False)
+        assert output.read_bytes() == b"other"
 
     def test_merge_empty_list_raises_error(self, merger: Merger, tmp_path: Path) -> None:
         """빈 리스트는 ValueError."""
         with pytest.raises(ValueError, match="No video files"):
             merger.merge([], tmp_path / "output.mp4")
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_merge_calls_check_sample_rates_before_merge(
-        self,
-        mock_run: MagicMock,
-        merger: Merger,
-        tmp_path: Path,
-    ) -> None:
-        """샘플레이트 검증이 병합 전에 호출됨."""
-        call_order: list[str] = []
-
-        def side_effect(cmd: list[str], **kwargs: object) -> MagicMock:
-            if "sample_rate" in cmd:
-                call_order.append("probe_sample_rate")
-                return MagicMock(returncode=0, stdout="48000\n")
-            elif "codec_type,duration" in str(cmd):
-                call_order.append("probe_duration")
-                return MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n")
-            else:
-                call_order.append("ffmpeg_merge")
-                return MagicMock(returncode=0, stderr="", stdout="")
-
-        mock_run.side_effect = side_effect
-
-        video_paths = [tmp_path / "a.mp4", tmp_path / "b.mp4"]
-        for p in video_paths:
-            p.touch()
-
-        merger.merge(video_paths, tmp_path / "out.mp4")
-
-        # 샘플레이트 probe가 merge 앞에 와야 함
-        merge_idx = call_order.index("ffmpeg_merge")
-        sample_rate_indices = [i for i, v in enumerate(call_order) if v == "probe_sample_rate"]
-        assert all(i < merge_idx for i in sample_rate_indices)
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_merge_calls_duration_check_after_merge(
-        self,
-        mock_run: MagicMock,
-        merger: Merger,
-        tmp_path: Path,
-    ) -> None:
-        """오디오/비디오 길이 검증이 병합 후에 호출됨."""
-        call_order: list[str] = []
-
-        def side_effect(cmd: list[str], **kwargs: object) -> MagicMock:
-            if "sample_rate" in cmd:
-                call_order.append("probe_sample_rate")
-                return MagicMock(returncode=0, stdout="48000\n")
-            elif "codec_type,duration" in str(cmd):
-                call_order.append("probe_duration")
-                return MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n")
-            else:
-                call_order.append("ffmpeg_merge")
-                return MagicMock(returncode=0, stderr="", stdout="")
-
-        mock_run.side_effect = side_effect
-
-        video_paths = [tmp_path / "a.mp4", tmp_path / "b.mp4"]
-        for p in video_paths:
-            p.touch()
-
-        merger.merge(video_paths, tmp_path / "out.mp4")
-
-        # duration probe가 merge 뒤에 와야 함
-        merge_idx = call_order.index("ffmpeg_merge")
-        duration_idx = call_order.index("probe_duration")
-        assert duration_idx > merge_idx

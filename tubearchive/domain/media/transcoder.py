@@ -41,7 +41,11 @@ from tubearchive.infra.ffmpeg.effects import (
     create_silence_remove_filter,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
-from tubearchive.infra.ffmpeg.parsers import SilenceSegment, is_missing_drawtext_filter
+from tubearchive.infra.ffmpeg.parsers import (
+    SilenceSegment,
+    is_input_error,
+    is_missing_drawtext_filter,
+)
 from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR, EncodingProfile, get_fallback_profile
 from tubearchive.shared.progress import ProgressInfo
 
@@ -640,6 +644,8 @@ class Transcoder:
                             progress_info_callback,
                         )
                     except FFmpegError as exc:
+                        if is_input_error(exc.stderr):
+                            raise
                         if retries_left:
                             retries_left -= 1
                             if watermark_enabled and is_missing_drawtext_filter(
@@ -655,6 +661,10 @@ class Transcoder:
                                 continue
                         raise
                     break
+
+            # 조각 단위 MP4는 중간에서 끊겨도 정상 EOF처럼 디코딩될 수 있다.
+            if video_file.path.stat().st_size != video_file.size_bytes:
+                raise OSError(f"변환 중 원본 영상 크기가 변경됐습니다: {video_file.path}")
 
         self._completed_job_id = job_id
         logger.info("Transcoding completed with %s: %s", profile.name, output_path)

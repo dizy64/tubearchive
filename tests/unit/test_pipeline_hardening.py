@@ -177,10 +177,12 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
 
     final_path = tmp_path / "merged.mp4"
     final_path.write_bytes(b"original")
+    final_path.chmod(0o600)
     subtitle_path = tmp_path / "merged.srt"
     subtitle_path.write_text("captions", encoding="utf-8")
     burned_path = tmp_path / "merged_subtitled.mp4"
     burned_path.write_bytes(b"burned")
+    burned_path.chmod(0o644)
     args = SimpleNamespace(
         normalize_audio=False,
         bgm_path=None,
@@ -217,6 +219,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
 
     mock_unlink.assert_not_called()
     assert final_path.read_bytes() == b"burned"
+    assert final_path.stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize(

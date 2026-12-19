@@ -162,7 +162,8 @@ class FFmpegExecutor:
         Returns:
             FFmpeg 명령어 리스트
         """
-        cmd = [self.ffmpeg_path]
+        # 읽기가 중단된 MP4도 FFmpeg가 일부만 변환하고 정상 종료할 수 있다.
+        cmd = [self.ffmpeg_path, "-xerror"]
 
         # 덮어쓰기
         if overwrite:

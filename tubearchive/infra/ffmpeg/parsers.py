@@ -1,4 +1,4 @@
-"""FFmpeg 1차 분석 로그에서 후속 필터가 사용할 값만 추출한다."""
+"""FFmpeg 분석 결과와 재시도 판단에 필요한 오류를 추출한다."""
 
 import json
 import math
@@ -138,3 +138,20 @@ def is_missing_drawtext_filter(message: str, stderr: str | None = None) -> bool:
     text = f"{message}\n{stderr or ''}".lower()
     indicators = ("no such filter", "filter not found", "unable to find filter")
     return "drawtext" in text and any(indicator in text for indicator in indicators)
+
+
+# 입력 파일명과 title에도 오류 문구가 들어갈 수 있어 FFmpeg 진단 행의 시작만 본다.
+_INPUT_ERROR = re.compile(
+    r"^(?:\[[^\]\r\n]+\][ \t]*)*"
+    r"(?:error opening input|error during demuxing|corrupt input packet"
+    r"|(?:stream \d+,|root atom) offset \S+: partial file"
+    r"|error while decoding stream|decoding error:"
+    r"|error submitting packet to decoder|error processing packet in decoder"
+    r"|decoding requested, but no decoder found)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def is_input_error(stderr: str | None) -> bool:
+    """입력 열기·역다중화·디코딩 실패는 출력 인코더를 바꿔도 해결되지 않는다."""
+    return _INPUT_ERROR.search(_ANSI_COLOR.sub("", stderr or "")) is not None
