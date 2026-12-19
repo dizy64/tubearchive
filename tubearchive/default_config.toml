@@ -5,6 +5,7 @@
 # 주석 해제 후 값을 수정하세요.
 
 [general]
+# progress = "simple"                      # simple/rich/tui (CLI --progress 우선)
 # output_dir = "~/Videos/output"            # TUBEARCHIVE_OUTPUT_DIR
 # parallel = 1                              # TUBEARCHIVE_PARALLEL
 # db_path = "~/.tubearchive/tubearchive.db" # TUBEARCHIVE_DB_PATH

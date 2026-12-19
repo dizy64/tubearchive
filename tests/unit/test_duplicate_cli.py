@@ -29,6 +29,7 @@ def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def invoke(*argv: str) -> None:
     with (
+        patch.dict(os.environ),
         patch("sys.argv", ["tubearchive", *argv]),
         patch("tubearchive.app.cli.main.setup_logging"),
         patch("tubearchive.app.cli.main._upload_after_pipeline", side_effect=AssertionError),
@@ -287,6 +288,7 @@ def test_reject_watch_before_two_inputs_can_share_an_output(
         cfg.write_text(f"[watch]\npaths = ['{folder}']\n")
         args = ["--config", str(cfg)]
     with (
+        patch.dict(os.environ),
         patch("tubearchive.app.cli.main._run_watch_mode") as start,
         patch("tubearchive.app.cli.main.run_hooks"),
         patch("tubearchive.app.cli.main.setup_logging"),

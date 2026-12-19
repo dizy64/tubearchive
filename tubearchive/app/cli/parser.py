@@ -18,6 +18,7 @@ from tubearchive.config import (
     ENV_PARALLEL,
     ENV_YOUTUBE_PLAYLIST,
     MIN_CHUNK_MB,
+    PROGRESS_MODES,
     UploadChunk,
 )
 from tubearchive.domain.media.ordering import SortKey
@@ -161,6 +162,18 @@ def create_parser() -> CLIArgumentParser:
         nargs="*",
         default=[],
         help="영상 파일 또는 디렉토리 (기본: 현재 디렉토리)",
+    )
+
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument(
+        "--progress", choices=PROGRESS_MODES, help="진행 표시 (기본 simple, tui는 대시보드 열기)"
+    )
+    display.add_argument(
+        "--tui",
+        dest="progress",
+        action="store_const",
+        const="tui",
+        help="tui [경로]와 같은 대시보드 열기 (--config 허용)",
     )
 
     parser.add_argument(

@@ -88,6 +88,7 @@ ENV_NOTIFY_SLACK = "TUBEARCHIVE_NOTIFY_SLACK"
 ENV_SLACK_WEBHOOK_URL = "TUBEARCHIVE_SLACK_WEBHOOK_URL"
 
 
+PROGRESS_MODES = ("simple", "rich", "tui")
 _LEVELS = ("light", "medium", "heavy")
 _CROPS = ("crop", "expand")
 _MODELS = ("tiny", "base", "small", "medium", "large")
@@ -176,6 +177,7 @@ def _setting[T](
 
 @dataclass(frozen=True)
 class GeneralConfig:
+    progress: str | None = _setting(None, choices=PROGRESS_MODES, pcm=True)
     output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, env_parse=_directory, pcm=True)
     # 일반 TOML은 기존대로 정수를 보존하고 작업자 수를 결정할 때와 PCM 검증에서만 양수를 요구한다.
     parallel: int | None = _setting(

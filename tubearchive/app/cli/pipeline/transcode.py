@@ -391,12 +391,13 @@ def _transcode_parallel(
             else:
                 success = True
 
-            status = "완료" if success else "실패"
-            print(
-                f"\r🎬 트랜스코딩: [{completed}/{total_count}] {status}: {path.name}",
-                end="\n" if completed == total_count else "",
-                flush=True,
-            )
+            if context is None or context.on_progress is None:
+                status = "완료" if success else "실패"
+                print(
+                    f"\r🎬 트랜스코딩: [{completed}/{total_count}] {status}: {path.name}",
+                    end="\n" if completed == total_count else "",
+                    flush=True,
+                )
             _emit_progress(
                 context, FileDoneEvent(filename=path.name, file_index=idx, success=success)
             )
@@ -430,12 +431,15 @@ def _transcode_sequential(
         트랜스코딩 결과 리스트 (출력 경로, video_id, 클립 정보)
     """
     results: list[TranscodeResult] = []
-    progress = MultiProgressBar(total_files=len(video_files))
+    progress = (
+        None if context and context.on_progress else MultiProgressBar(total_files=len(video_files))
+    )
     cache = metadata_cache or {}
 
     with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
-            progress.start_file(video_file.path.name)
+            if progress is not None:
+                progress.start_file(video_file.path.name)
 
             try:
                 result = _transcode_single(
@@ -450,7 +454,8 @@ def _transcode_sequential(
                     progress=progress,
                 )
                 results.append(result)
-                progress.finish_file()
+                if progress is not None:
+                    progress.finish_file()
             except Exception:
                 _emit_progress(
                     context,

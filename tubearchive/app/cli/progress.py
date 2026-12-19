@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import shutil
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
-from tubearchive.app.cli.context import Stage, StageEvent, StageStatus
+from tubearchive.app.cli.context import (
+    FileDoneEvent,
+    FileProgressEvent,
+    FileStartEvent,
+    ProgressEvent,
+    Stage,
+    StageEvent,
+    StageStatus,
+)
 from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
-from tubearchive.shared.progress import format_size
+from tubearchive.shared.progress import format_size, format_time
 
 STAGE_LABELS: dict[Stage, str] = {
     "scan": "스캔",
@@ -37,3 +48,66 @@ def disk_usage_text() -> str:
     except OSError:
         return "임시 디스크 조회 불가"
     return f"임시 디스크 사용 {format_size(usage.used)} / {format_size(usage.total)}"
+
+
+@contextmanager
+def cli_progress(mode: str) -> Iterator[Callable[[ProgressEvent], None] | None]:
+    """터미널에서 Rich를 선택한 경우에만 기본 텍스트 출력을 대체한다."""
+    if mode != "rich" or not (sys.stdout.isatty() and sys.stderr.isatty()):
+        yield None
+        return
+
+    from rich.console import Console
+    from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn
+
+    with Progress(
+        TextColumn("{task.description}", markup=False),
+        BarColumn(),
+        TextColumn("{task.fields[status]}", markup=False),
+        TimeElapsedColumn(),
+        console=Console(stderr=True),
+    ) as progress:
+        files: dict[int, TaskID] = {}
+        stage = progress.add_task("준비", status="대기", total=None)
+        completed = 0
+        total = 0
+
+        def update(event: ProgressEvent) -> None:
+            nonlocal completed, total
+            if isinstance(event, StageEvent):
+                status = stage_status(event)
+                if event.stage == "transcode" and total:
+                    progress.update(stage, status=f"{completed}/{total} {status}")
+                else:
+                    progress.update(
+                        stage,
+                        description=STAGE_LABELS[event.stage],
+                        total=100,
+                        completed=100 if event.status == "done" else (event.percent or 0),
+                        status=status,
+                    )
+            elif isinstance(event, FileStartEvent):
+                total = event.total_files
+                progress.update(stage, total=total, status=f"{completed}/{total}")
+                files[event.file_index] = progress.add_task(event.filename, status="0%")
+            elif isinstance(event, FileProgressEvent):
+                info = event.info
+                eta = info.calculate_eta()
+                speed = f" {info.fps:.1f} fps" if info.fps > 0 else ""
+                remaining = f" ETA {format_time(eta)}" if eta and eta > 0 else ""
+                progress.update(
+                    files[event.file_index],
+                    completed=info.percent,
+                    status=f"{info.percent}%{speed}{remaining}",
+                )
+            elif isinstance(event, FileDoneEvent):
+                task = files.pop(event.file_index, None)
+                if event.success:
+                    completed += 1
+                    progress.update(stage, completed=completed, status=f"{completed}/{total}")
+                    if task is not None:
+                        progress.remove_task(task)
+                elif task is not None:
+                    progress.update(task, status="실패")
+
+        yield update
