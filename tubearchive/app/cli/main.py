@@ -574,7 +574,7 @@ def main() -> None:
         # 프리셋 입력 오류로 처리 작업의 실패 훅을 실행하지 않는다.
         if validated_args is None and "--preset" in parser.provided_options:
             parser.error(str(e))
-        if not master_mode:
+        if not master_mode and not args.dry_run:
             _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
         logger.error(str(e))
         sys.exit(1)
@@ -590,7 +590,7 @@ def main() -> None:
             from tubearchive.infra.notification import error_event
 
             notifier.notify(error_event(error_message=str(e), stage="pipeline"))
-        if not master_mode:
+        if not master_mode and not args.dry_run:
             _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
         logger.exception(f"Unexpected error: {e}")
         sys.exit(1)

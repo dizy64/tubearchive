@@ -190,6 +190,10 @@ def test_cli_presets_render_single_upload(
 ) -> None:
     """단일 파일도 처리한 결과와 실제 생성된 썸네일만 전송 단계에 전달한다."""
     from tubearchive.app.cli.main import main
+    from tubearchive.domain.media.detector import detect_metadata
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.infra.db import database_session
+    from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
 
     source = create_test_video(e2e_video_dir / "original.mp4", duration=3, width=320, height=180)
     original = source.read_bytes()
@@ -217,7 +221,23 @@ def test_cli_presets_render_single_upload(
         patch("tubearchive.app.cli.main.setup_logging"),
         patch("tubearchive.app.cli.main._upload_after_pipeline") as upload,
     ):
+        # 외부 녹음이나 효과가 다른 이전 실행의 완료본은 프리셋 업로드에 쓰지 않는다.
+        previous = create_test_video(
+            tmp_path / "previous.mp4", duration=1, width=320, height=180, audio=False
+        )
+        old_data = previous.read_bytes()
+        with database_session() as db:
+            video_id = VideoRepository(db).create(scan_videos([source])[0], detect_metadata(source))
+            jobs = TranscodingJobRepository(db)
+            old_job = jobs.create(video_id)
+            jobs.mark_completed(old_job, previous)
         main()
+        with database_session() as db:
+            latest = TranscodingJobRepository(db).get_latest_by_video_id(video_id)
+            assert latest is not None and latest.id != old_job
+        assert previous.read_bytes() == old_data
+        assert get_video_duration(output) == pytest.approx(3, abs=0.25)
+        assert get_audio_stream_count(output) == 1
     upload.assert_called_once()
     assert upload.call_args.args[0] == output
     assert output.is_file() and source.read_bytes() == original

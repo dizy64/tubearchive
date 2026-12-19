@@ -355,7 +355,16 @@ def test_preset_cannot_watch_its_own_outputs(settings: Path, option: str) -> Non
         assert error.value.code == 2
 
 
-@pytest.mark.parametrize("collision", ["final.mp4", "final_timelapse_5x.mp4", "final_thumb_01.jpg"])
+@pytest.mark.parametrize(
+    "collision",
+    [
+        "final.mp4",
+        "final_timelapse_5x.mp4",
+        "final_thumb_01.jpg",
+        "final.srt",
+        "final_subtitled.mp4",
+    ],
+)
 def test_preset_rejects_existing_outputs_before_render(settings: Path, collision: str) -> None:
     from tubearchive.app.cli.pipeline import run_pipeline
 
@@ -364,7 +373,9 @@ def test_preset_rejects_existing_outputs_before_render(settings: Path, collision
     source.write_bytes(b"original")
     existing = settings.parent / collision
     existing.symlink_to(source)
-    args = _dry_run(settings, "--preset", "travel,drone", "-o", str(out))
+    args = _dry_run(
+        settings, "--preset", "travel,drone", "--subtitle", "--subtitle-burn", "-o", str(out)
+    )
     args.dry_run = False
     args.targets = [source]
     with (
@@ -373,3 +384,71 @@ def test_preset_rejects_existing_outputs_before_render(settings: Path, collision
     ):
         run_pipeline(args)
     assert existing.is_symlink() and source.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("override", ["invalid", "253x192", "192x253"])
+def test_preset_validates_final_resolution(settings: Path, override: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        _dry_run(settings, "--preset", "drone", "--timelapse-resolution", override)
+    assert error.value.code == 2
+
+
+def test_preset_never_reuses_previous_render(settings: Path) -> None:
+    assert _dry_run(settings, "--preset", "drone", "--upload").no_resume
+    assert not _dry_run(settings).no_resume
+
+
+def test_preset_rejects_silence_analysis_before_upload(settings: Path) -> None:
+    with pytest.raises(SystemExit) as error:
+        _invoke(
+            settings, "--preset", "travel", "--detect-silence", "--upload", str(settings.parent)
+        )
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("cause", [ValueError("excluded"), RuntimeError("read")])
+def test_preset_dry_run_error_never_runs_hook(settings: Path, cause: Exception) -> None:
+    with (
+        patch("tubearchive.app.cli.main._cmd_dry_run", side_effect=cause),
+        pytest.raises(SystemExit) as error,
+    ):
+        _invoke(settings, "--preset", "travel", "--dry-run", str(settings.parent))
+    assert error.value.code == 1
+
+
+def test_preset_watch_rejects_fixed_output(settings: Path) -> None:
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    with (
+        patch("tubearchive.app.cli.main._run_watch_mode", side_effect=AssertionError),
+        pytest.raises(SystemExit) as error,
+    ):
+        _invoke(
+            settings,
+            "--preset",
+            "drone",
+            "--watch",
+            str(inbox),
+            "-o",
+            str(settings.parent / "fixed.mp4"),
+        )
+    assert error.value.code == 2
+
+
+def test_preset_watch_each_event_uses_distinct_output(settings: Path) -> None:
+    from tubearchive.app.cli.pipeline import _resolve_output_path
+    from tubearchive.app.cli.watch import _run_watch_pipeline
+
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    out = settings.parent / "out"
+    out.mkdir()
+    with patch("tubearchive.app.cli.main._run_watch_mode") as watcher:
+        _invoke(settings, "--preset", "drone", "--watch", str(inbox), "--output-dir", str(out))
+    namespace, options = watcher.call_args.args
+    with patch("tubearchive.app.cli.watch.run_pipeline") as pipeline:
+        for name in ("one.mp4", "two.mp4", "one.mp4"):
+            _run_watch_pipeline(inbox / name, namespace, options)
+    paths = [_resolve_output_path(call.args[0]) for call in pipeline.call_args_list]
+    assert len(set(paths)) == 3
+    assert all(path.parent == out and path.suffix == ".mp4" for path in paths)

@@ -2,12 +2,12 @@
 
 import argparse
 
-from tubearchive.app.cli.validators import parse_timelapse_speed
+from tubearchive.app.cli.validators import parse_timelapse_speed, validate_timelapse_resolution
 from tubearchive.config import AppConfig, parse_preset
-from tubearchive.domain.media.timelapse import TimelapseGenerator
 
 # 프리셋과 함께 요청해도 미디어 파이프라인에 진입하지 않는 명령.
 _COMMANDS = {
+    "--detect-silence",
     "--init-config",
     "--reset-build",
     "--reset-upload",
@@ -58,9 +58,7 @@ def _read(table: dict[str, object], name: str) -> dict[str, object]:
     resolution = values.get("timelapse_resolution")
     if isinstance(resolution, str):
         try:
-            width, height = TimelapseGenerator.parse_resolution(resolution)
-            if width % 2 or height % 2:
-                raise ValueError("yuv420p requires even dimensions")
+            validate_timelapse_resolution(resolution)
         except ValueError:
             raise ValueError(f"presets.{name}.timelapse_resolution 해상도를 확인하세요.") from None
     return values

@@ -228,6 +228,15 @@ def parse_timelapse_speed(value: str) -> int:
     return speed
 
 
+def validate_timelapse_resolution(resolution: str) -> None:
+    """프리셋과 CLI 재정의 모두 타임랩스의 4:2:0 출력 조건을 만족해야 한다."""
+    from tubearchive.domain.media.timelapse import TimelapseGenerator
+
+    width, height = TimelapseGenerator.parse_resolution(resolution)
+    if width % 2 or height % 2:
+        raise ValueError("타임랩스 해상도의 너비와 높이는 짝수여야 합니다.")
+
+
 def validate_args(
     args: argparse.Namespace,
     device_luts: dict[str, str] | None = None,
@@ -301,6 +310,8 @@ def validate_args(
     watch_paths_raw = watch_arg if watch_arg is not None else list(get_default_watch_paths())
     watch_mode = bool(watch_paths_raw)
     has_preset = bool(getattr(args, "preset", None))
+    if watch_mode and has_preset and output is not None:
+        raise ValueError("프리셋 감시에는 고정 파일명 대신 --output-dir을 지정하세요.")
     if watch_mode and has_preset and args.dry_run:
         raise ValueError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []
@@ -572,15 +583,11 @@ def validate_args(
     split_size: str | None = getattr(args, "split_size", None)
     if watch_mode and (split_duration or split_size or has_preset):
         main_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
-        watch_outputs = {main_dir}
-        if has_preset and getattr(args, "timelapse", None) and output_dir:
-            watch_outputs.add(output_dir.resolve())
         # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
         if any(
             parent.samefile(root)
-            for directory in watch_outputs
             for root in watch_paths
-            for parent in (directory, *directory.parents)
+            for parent in (main_dir, *main_dir.parents)
         ):
             kind = "프리셋" if has_preset else "분할"
             raise ValueError(f"{kind} 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
@@ -610,6 +617,8 @@ def validate_args(
 
     timelapse_audio: bool = getattr(args, "timelapse_audio", False)
     timelapse_resolution: str | None = getattr(args, "timelapse_resolution", None)
+    if has_preset and timelapse_resolution is not None:
+        validate_timelapse_resolution(timelapse_resolution)
 
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)
@@ -721,7 +730,8 @@ def validate_args(
         targets=targets,
         output=output,
         output_dir=output_dir,
-        no_resume=args.no_resume,
+        # 이전 임시 영상의 오디오와 효과 설정이 현재 프리셋과 같은지 확인할 수 없다.
+        no_resume=args.no_resume or has_preset,
         keep_temp=args.keep_temp,
         dry_run=args.dry_run,
         denoise=denoise_flag,

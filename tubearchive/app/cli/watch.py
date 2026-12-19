@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.pipeline import _run_error_hook, run_pipeline
@@ -98,9 +99,15 @@ def _run_watch_pipeline(
     hooks: HooksConfig | None = None,
 ) -> None:
     """watch 이벤트가 들어온 단일 파일에 대해 파이프라인 1회 실행."""
+    output = validated_args.output
+    if validated_args.has_preset:
+        # 폴더명은 모든 이벤트에서 같고 카메라는 파일명을 재사용할 수 있다.
+        directory = validated_args.output_dir or Path.cwd()
+        output = directory / f"{file_path.stem}_{uuid4().hex[:12]}.mp4"
     pipeline_args = replace(
         validated_args,
         targets=[file_path],
+        output=output,
         watch=False,
         watch_paths=[],
     )
