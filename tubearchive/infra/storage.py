@@ -1,4 +1,4 @@
-"""원격 입력의 속도 측정에 사용할 마운트 지점 조회."""
+"""입력 마운트 조회와 출력 파일 권한 처리."""
 
 import logging
 import os
@@ -30,3 +30,16 @@ def network_mounts() -> list[Path]:
         if path and options.startswith(("nfs,", "smbfs,", "nfs)", "smbfs)")):
             mounts.append(Path("/" + path))
     return sorted(mounts, key=lambda p: len(p.parts), reverse=True)
+
+
+def restrict_replacement_mode(previous: os.stat_result, candidate: Path) -> None:
+    """교체 전 파일보다 새 파일의 POSIX 접근 권한을 넓히지 않는다."""
+    current = candidate.stat()
+    if previous.st_uid != current.st_uid:
+        raise PermissionError("소유자가 다른 출력은 교체할 수 없습니다.")
+    mode = previous.st_mode & current.st_mode & 0o777
+    if previous.st_gid != current.st_gid:
+        # 그룹이 바뀌면 일반 사용자에게도 열려 있던 권한까지만 허용한다.
+        mode &= 0o707 | ((mode & 0o007) << 3)
+    if mode != current.st_mode & 0o7777:
+        candidate.chmod(mode)

@@ -14,6 +14,7 @@ from tubearchive.app.cli.pipeline.io_utils import _get_media_duration, _has_audi
 from tubearchive.app.cli.pipeline.transcode import TranscodeResult
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.models.video import VideoFile
+from tubearchive.infra.storage import restrict_replacement_mode
 
 logger = logging.getLogger(__name__)
 POST_MERGE_AAC_TARGET_TP: Final = -2.8
@@ -50,6 +51,7 @@ def _apply_post_merge_processing(
         # 정규화가 스킵된 경우(오디오 없음·분석 실패) 원본 경로 그대로 반환되므로
         # ``shutil.move`` 호출 시 ``SameFileError``가 발생한다. 경로가 동일하면 무동작.
         if normalized_path != final_path:
+            restrict_replacement_mode(final_path.stat(), normalized_path)
             shutil.move(str(normalized_path), str(final_path))
             logger.info(f"Loudnorm applied: {final_path}")
         else:
@@ -68,6 +70,7 @@ def _apply_post_merge_processing(
             output_path=temp_bgm_output,
         )
         # 원본을 BGM 믹싱된 파일로 대체
+        restrict_replacement_mode(final_path.stat(), bgm_mixed_path)
         shutil.move(str(bgm_mixed_path), str(final_path))
         logger.info(f"BGM mixing applied: {final_path}")
 
@@ -99,6 +102,7 @@ def _apply_post_merge_processing(
                 subtitle_path=subtitle_path,
             )
             # 원본을 burned 파일로 교체하여 --output 경로를 유지
+            restrict_replacement_mode(final_path.stat(), burned_path)
             burned_path.replace(final_path)
 
     # 화질 리포트 출력 (선택)

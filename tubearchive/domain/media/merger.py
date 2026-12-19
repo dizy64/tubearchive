@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER
+from tubearchive.infra.storage import restrict_replacement_mode
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def _check_replacement(output: Path, candidate: Path, inputs: set[Path]) -> None
         raise ValueError("출력 경로가 입력 파일과 같습니다.")
     if not info.st_mode & 0o222 or not os.access(output, os.W_OK):
         raise PermissionError(f"출력 파일에 쓰기 권한이 없습니다: {output}")
-    candidate.chmod(info.st_mode & candidate.stat().st_mode & 0o777)
+    restrict_replacement_mode(info, candidate)
 
 
 class Merger:

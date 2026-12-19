@@ -623,6 +623,25 @@ class TestMerger:
         assert out.read_bytes() == b"new"
         assert out.stat().st_mode & 0o777 == 0o600
 
+    @pytest.mark.parametrize(("mode", "expected"), [(0o640, 0o600), (0o644, 0o644)])
+    def test_replacement_does_not_transfer_group_access(
+        self, tmp_path: Path, mode: int, expected: int
+    ) -> None:
+        import os
+        import stat
+
+        from tubearchive.infra.storage import restrict_replacement_mode
+
+        candidate = tmp_path / "candidate.mp4"
+        candidate.touch(mode=0o644)
+        candidate.chmod(0o644)
+        before = list(candidate.stat())
+        before[stat.ST_GID] += 1
+        before[stat.ST_MODE] = stat.S_IFREG | mode
+
+        restrict_replacement_mode(os.stat_result(before), candidate)
+        assert stat.S_IMODE(candidate.stat().st_mode) == expected
+
     def test_failed_copy_does_not_replace_previous_output(
         self, merger: Merger, tmp_path: Path
     ) -> None:
