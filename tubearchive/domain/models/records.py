@@ -70,7 +70,7 @@ class ActiveTranscodingJob(_Record):
 
 @dataclass(frozen=True, slots=True)
 class ArchiveHistory(_Record):
-    """아카이브 이력. 전체 이력 조회 시 등록된 영상 경로도 포함한다."""
+    """개별 원본의 아카이브 이력."""
 
     id: int
     video_id: int
@@ -78,4 +78,10 @@ class ArchiveHistory(_Record):
     original_path: Path
     destination_path: Path | None
     archived_at: str | None
-    video_original_path: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveHistoryWithVideo(ArchiveHistory):
+    """전체 이력의 LEFT JOIN에서만 영상 등록 경로가 일곱 번째 열로 추가된다."""
+
+    video_original_path: Path | None

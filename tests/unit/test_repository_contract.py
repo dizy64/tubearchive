@@ -161,6 +161,31 @@ def test_archive_queries_keep_join_and_limit(
     assert len(repo.get_all()) == 2
 
 
+@pytest.mark.parametrize("joined", [False, True])
+def test_archive_column_access_matches_selected_columns(
+    db: sqlite3.Connection,
+    video: tuple[VideoFile, VideoMetadata],
+    joined: bool,
+) -> None:
+    video_id = VideoRepository(db).create(*video)
+    repo = ArchiveHistoryRepository(db)
+    repo.create(video_id, "delete", video[0].path)
+    if joined:
+        (record,) = repo.get_all_history()
+        row = db.execute(
+            "SELECT a.*, v.original_path AS video_original_path FROM archive_history a "
+            "LEFT JOIN videos v ON v.id = a.video_id"
+        ).fetchone()
+    else:
+        (record,) = repo.get_history_by_video(video_id)
+        row = db.execute("SELECT * FROM archive_history").fetchone()
+    assert record.keys() == row.keys()
+    assert len(record) == len(row)
+    assert tuple(record) == tuple(row)
+    assert dict(record) == dict(row)
+    assert record[-1] == row[-1]
+
+
 def test_active_job_has_typed_status_and_path(
     db: sqlite3.Connection,
     video: tuple[VideoFile, VideoMetadata],

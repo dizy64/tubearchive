@@ -33,6 +33,7 @@ from tubearchive.domain.models.job import (
 from tubearchive.domain.models.records import (
     ActiveTranscodingJob,
     ArchiveHistory,
+    ArchiveHistoryWithVideo,
     VideoRecord,
     VideoReference,
 )
@@ -997,7 +998,7 @@ class ArchiveHistoryRepository(BaseRepository[ArchiveHistory]):
 
     get_history_by_video = get_by_video_id
 
-    def get_all_history(self, limit: int = 100) -> list[ArchiveHistory]:
+    def get_all_history(self, limit: int = 100) -> list[ArchiveHistoryWithVideo]:
         """전체 아카이브 이력 조회.
 
         Args:
@@ -1016,20 +1017,27 @@ class ArchiveHistoryRepository(BaseRepository[ArchiveHistory]):
             """,
             (limit,),
         )
-        return [self._row_to_entity(row) for row in cursor]
+        return [
+            ArchiveHistoryWithVideo(
+                *self._history_fields(row),
+                video_original_path=Path(path) if (path := row["video_original_path"]) else None,
+            )
+            for row in cursor
+        ]
+
+    @staticmethod
+    def _history_fields(row: sqlite3.Row) -> tuple[int, int, str, Path, Path | None, str | None]:
+        return (
+            row["id"],
+            row["video_id"],
+            row["operation"],
+            Path(row["original_path"]),
+            Path(row["destination_path"]) if row["destination_path"] else None,
+            row["archived_at"],
+        )
 
     def _row_to_entity(self, row: sqlite3.Row) -> ArchiveHistory:
-        columns = row.keys()
-        video_path = row["video_original_path"] if "video_original_path" in columns else None
-        return ArchiveHistory(
-            id=row["id"],
-            video_id=row["video_id"],
-            operation=row["operation"],
-            original_path=Path(row["original_path"]),
-            destination_path=Path(row["destination_path"]) if row["destination_path"] else None,
-            archived_at=row["archived_at"],
-            video_original_path=Path(video_path) if video_path else None,
-        )
+        return ArchiveHistory(*self._history_fields(row))
 
     def count_by_operation(self, operation: str) -> int:
         """특정 작업 타입의 이력 개수 조회.
