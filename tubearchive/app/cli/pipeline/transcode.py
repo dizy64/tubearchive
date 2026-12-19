@@ -106,6 +106,7 @@ class TranscodeOptions:
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
     no_resume: bool = False
+    codec: str = "hevc"
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,7 @@ def _build_transcode_options(
     long_audio = validated_args.external_audio_scope == "long"
     return TranscodeOptions(
         no_resume=validated_args.no_resume,
+        codec=validated_args.codec or "hevc",
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
         external_audio_path=None if long_audio else validated_args.external_audio_path,
@@ -282,6 +284,7 @@ def _transcode_single(
         output_path, video_id, silence_segments = worker.transcode_video(
             video_file,
             metadata=metadata,
+            codec=opts.codec,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,
@@ -524,6 +527,8 @@ def _can_skip_transcoding(
     """
     if not video_files:
         return False, "no input files", {}
+    if transcode_opts.codec != "hevc":
+        return False, f"requested output codec: {transcode_opts.codec}", {}
 
     if template_intro_file is not None or template_outro_file is not None:
         return False, "template intro/outro present", {}

@@ -1,0 +1,153 @@
+"""출력 코덱의 설정 우선순위와 변환 경계."""
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from tubearchive.app.cli.parser import create_parser
+from tubearchive.app.cli.pipeline.transcode import _build_transcode_options
+from tubearchive.app.cli.validators import direct_upload_if_single, validate_args
+from tubearchive.config import apply_config_to_env, load_config
+
+
+@pytest.fixture(autouse=True)
+def isolate_codec() -> Iterator[None]:
+    with patch.dict(os.environ):
+        os.environ.pop("TUBEARCHIVE_CODEC", None)
+        yield
+
+
+@pytest.mark.parametrize(
+    ("setting", "env", "option", "expected"),
+    [
+        (None, None, None, "hevc"),
+        ("av1", None, None, "av1"),
+        ("av1", "vp9", None, "vp9"),
+        ("av1", "vp9", "h264", "h264"),
+        ("av1", None, "hevc", "hevc"),
+    ],
+)
+def test_output_codec_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str | None,
+    env: str | None,
+    option: str | None,
+    expected: str,
+) -> None:
+    if env:
+        monkeypatch.setenv("TUBEARCHIVE_CODEC", env)
+    if setting:
+        config = tmp_path / "config.toml"
+        config.write_text(f'[general]\ncodec = "{setting}"\n')
+        apply_config_to_env(load_config(config))
+    args = create_parser().parse_args(["--codec", option] if option else [])
+    validated = validate_args(args)
+    assert _build_transcode_options(validated, {}, None).codec == expected
+
+
+def test_unsupported_codec_is_rejected() -> None:
+    with pytest.raises(SystemExit) as exc:
+        create_parser().parse_args(["--codec", "mpeg1"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("codec", ["hevc", "h264", "av1", "vp9"])
+def test_upload_transcodes_when_codec_requested(codec: str) -> None:
+    parse = create_parser().parse_args
+    assert direct_upload_if_single(validate_args(parse(["--upload"])))
+    assert not direct_upload_if_single(validate_args(parse(["--upload", "--codec", codec])))
+
+
+def test_master_copy_rejects_configured_codec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TUBEARCHIVE_CODEC", "vp9")
+    args = create_parser().parse_args(
+        ["--audio-master", "master.wav", "--audio-master-manifest", "index.json"]
+    )
+    with pytest.raises(ValueError, match="TUBEARCHIVE_CODEC"):
+        validate_args(args)
+
+
+@pytest.mark.parametrize(
+    ("codec", "encoder", "pix_fmt", "crf"),
+    [
+        ("av1", "libsvtav1", "yuv420p10le", "30"),
+        ("vp9", "libvpx-vp9", "yuv420p", "31"),
+        ("h264", "libx264", "yuv420p", "23"),
+    ],
+)
+def test_software_codec_output(codec: str, encoder: str, pix_fmt: str, crf: str) -> None:
+    from tubearchive.infra.ffmpeg.profiles import get_fallback_profile
+
+    args = get_fallback_profile(codec).to_ffmpeg_args()
+    assert args[args.index("-c:v") + 1] == encoder
+    assert args[args.index("-pix_fmt") + 1] == pix_fmt
+    assert args[args.index("-crf") + 1] == crf
+    assert "hvc1" not in args
+    assert args[args.index("-c:a") + 1] == "aac"
+    assert args[args.index("-ar") + 1] == "48000"
+    if codec == "vp9":
+        assert args[args.index("-b:v") + 1] == "0"
+        assert args[args.index("-cpu-used") + 1] == "2"
+    else:
+        assert "-b:v" not in args
+
+
+def test_subtitle_burn_preserves_vp9_and_copies_audio(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline.postprocess import _apply_subtitle_burn
+
+    subtitle = tmp_path / "captions.srt"
+    subtitle.write_text("captions")
+    with patch("tubearchive.app.cli.pipeline.postprocess.subprocess.run") as run:
+        run.return_value.returncode = 0
+        _apply_subtitle_burn(tmp_path / "video.mp4", subtitle, codec="vp9")
+
+    cmd = run.call_args.args[0]
+    assert cmd[cmd.index("-c:v") + 1] == "libvpx-vp9"
+    assert cmd[cmd.index("-c:a") + 1] == "copy"
+    assert "-b:a" not in cmd
+
+
+def test_missing_av1_hardware_is_probed_once() -> None:
+    from tubearchive.infra.ffmpeg.profiles import get_profiles
+
+    with patch("subprocess.run") as run:
+        run.return_value.returncode = 8
+        for _ in range(2):
+            profiles = get_profiles("av1", ffmpeg_path="/test/no-av1-hw/ffmpeg")
+            assert [p.video_codec for p in profiles] == ["libsvtav1"]
+        run.assert_called_once()
+        assert "av1_videotoolbox" in run.call_args.args[0]
+        assert run.call_args.kwargs["timeout"] > 0
+
+
+def test_upload_only_rejects_explicit_conversion(tmp_path: Path) -> None:
+    from tubearchive.app.cli.main import main
+
+    config = tmp_path / "settings.toml"
+    config.touch()
+    source = tmp_path / "input.mp4"
+    source.touch()
+    argv = ["tubearchive", "--config", str(config), "--upload-only", str(source), "--codec", "vp9"]
+    with (
+        patch("sys.argv", argv),
+        patch("tubearchive.app.cli.main.cmd_upload_only") as upload,
+        patch("tubearchive.app.cli.main.setup_logging"),
+        pytest.raises(SystemExit) as result,
+    ):
+        main()
+    assert result.value.code == 1
+    upload.assert_not_called()
+
+
+def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    monkeypatch.setenv("TUBEARCHIVE_CODEC", "vp9")
+    args = build_validated_args([Path("test.mp4")], TuiOptionState(upload=True))
+    assert args.codec == "vp9"
+    assert not direct_upload_if_single(args)

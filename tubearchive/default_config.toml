@@ -5,6 +5,7 @@
 # 주석 해제 후 값을 수정하세요.
 
 [general]
+# codec = "hevc"                           # hevc/av1/vp9/h264 (TUBEARCHIVE_CODEC)
 # progress = "simple"                      # simple/rich/tui (CLI --progress 우선)
 # output_dir = "~/Videos/output"            # TUBEARCHIVE_OUTPUT_DIR
 # parallel = 1                              # TUBEARCHIVE_PARALLEL

@@ -73,8 +73,10 @@ _VALUE_EFFECTS = (
     config.ENV_SILENCE_THRESHOLD,
     config.ENV_SILENCE_MIN_DURATION,
     config.ENV_PARALLEL,
+    config.ENV_CODEC,
 )
 _FORBIDDEN_FIELDS = (
+    "codec",
     "normalize_audio",
     "denoise",
     "denoise_level",

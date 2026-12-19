@@ -18,6 +18,7 @@ from tubearchive.config import (
     ENV_PARALLEL,
     ENV_YOUTUBE_PLAYLIST,
     MIN_CHUNK_MB,
+    OUTPUT_CODECS,
     PROGRESS_MODES,
     UploadChunk,
 )
@@ -172,6 +173,8 @@ def create_parser() -> CLIArgumentParser:
         default=[],
         help="영상 파일 또는 디렉토리 (기본: 현재 디렉토리)",
     )
+
+    parser.add_argument("--codec", choices=OUTPUT_CODECS, help="병합 영상의 출력 코덱 (기본 hevc)")
 
     display = parser.add_mutually_exclusive_group()
     display.add_argument(

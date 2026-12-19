@@ -29,11 +29,13 @@ from pathlib import Path
 from typing import Any, Literal, cast, get_args, get_origin, get_type_hints
 
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
+from tubearchive.infra.ffmpeg.profiles import CODEC_PROFILES
 
 logger = logging.getLogger(__name__)
 
 # 환경변수 매핑
 ENV_OUTPUT_DIR = "TUBEARCHIVE_OUTPUT_DIR"
+ENV_CODEC = "TUBEARCHIVE_CODEC"
 ENV_PARALLEL = "TUBEARCHIVE_PARALLEL"
 ENV_DB_PATH = "TUBEARCHIVE_DB_PATH"
 ENV_YOUTUBE_CLIENT_SECRETS = "TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS"
@@ -88,6 +90,7 @@ ENV_NOTIFY_SLACK = "TUBEARCHIVE_NOTIFY_SLACK"
 ENV_SLACK_WEBHOOK_URL = "TUBEARCHIVE_SLACK_WEBHOOK_URL"
 
 
+OUTPUT_CODECS = tuple(CODEC_PROFILES)
 PROGRESS_MODES = ("simple", "rich", "tui")
 _LEVELS = ("light", "medium", "heavy")
 _CROPS = ("crop", "expand")
@@ -177,6 +180,7 @@ def _setting[T](
 
 @dataclass(frozen=True)
 class GeneralConfig:
+    codec: str | None = _setting(None, ENV_CODEC, choices=OUTPUT_CODECS, pcm=True)
     progress: str | None = _setting(None, choices=PROGRESS_MODES, pcm=True)
     output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, env_parse=_directory, pcm=True)
     # 일반 TOML은 기존대로 정수를 보존하고 작업자 수를 결정할 때와 PCM 검증에서만 양수를 요구한다.
@@ -714,6 +718,7 @@ class ConfigDefaults[T]:
 
 # 기존 이름과 반환 타입은 정적으로 내보내고 옵션의 규칙과 기본값은 필드에서만 읽는다.
 get_default_output_dir = ConfigDefaults[Path | None].bind(GeneralConfig, "output_dir")
+get_default_codec = ConfigDefaults[str | None].bind(GeneralConfig, "codec")
 get_default_parallel = ConfigDefaults[int].bind(GeneralConfig, "parallel")
 get_default_denoise = ConfigDefaults[bool].bind(GeneralConfig, "denoise")
 get_default_denoise_level = ConfigDefaults[str | None].bind(GeneralConfig, "denoise_level")

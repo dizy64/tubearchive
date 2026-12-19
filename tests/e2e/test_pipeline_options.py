@@ -36,6 +36,45 @@ pytestmark = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("codec", "encoder", "tag"),
+    [("av1", "libsvtav1", "av01"), ("vp9", "libvpx-vp9", "vp09"), ("h264", "libx264", "avc1")],
+)
+def test_selected_output_codec(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    codec: str,
+    encoder: str,
+    tag: str,
+) -> None:
+    encoders = subprocess.check_output(
+        ["ffmpeg", "-hide_banner", "-encoders"], text=True, timeout=10
+    )
+    if encoder not in encoders:
+        pytest.skip(f"FFmpeg build without {encoder}")
+
+    source = create_test_video(
+        e2e_video_dir / "source.mp4", duration=0.3, width=320, height=180, audio=False
+    )
+    output = e2e_output_dir / f"{codec}.mp4"
+    args = make_pipeline_args(
+        [source],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        codec=codec,
+        fade_duration=0,
+        normalize_audio=False,
+    )
+    run_pipeline(args)
+    video, audio = probe_video(output)["streams"]
+    assert (video["codec_name"], video["codec_tag_string"]) == (codec, tag)
+    assert (video["width"], video["height"], video["color_range"]) == (3840, 2160, "tv")
+    assert (audio["codec_name"], audio["sample_rate"]) == ("aac", "48000")
+
+
 class TestDryRun:
     """dry-run 옵션 테스트."""
 

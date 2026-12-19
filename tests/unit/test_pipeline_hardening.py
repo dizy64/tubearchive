@@ -191,6 +191,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
         subtitle_model="tiny",
         subtitle_lang="ko",
         subtitle_burn=True,
+        codec="av1",
         quality_report=False,
     )
 
@@ -205,7 +206,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
         patch(
             "tubearchive.app.cli.pipeline.postprocess._apply_subtitle_burn",
             return_value=burned_path,
-        ),
+        ) as burn,
         patch.object(Path, "unlink", autospec=True) as mock_unlink,
     ):
         _apply_post_merge_processing(
@@ -218,6 +219,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
         )
 
     mock_unlink.assert_not_called()
+    assert burn.call_args.kwargs["codec"] == "av1"
     assert final_path.read_bytes() == b"burned"
     assert final_path.stat().st_mode & 0o077 == 0
 

@@ -946,6 +946,8 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     print_video_list(video_files, header="최종 클립 순서")
 
     print(f"Output: {output_str}")
+    if validated_args.codec:
+        print(f"Video codec: {validated_args.codec}")
     print("Temp dir: /tmp/tubearchive/<uuid>")
     print(f"Resume enabled: {not validated_args.no_resume}")
     print(f"Keep temp files: {validated_args.keep_temp}")

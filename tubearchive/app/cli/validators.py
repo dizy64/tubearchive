@@ -18,6 +18,7 @@ from tubearchive.config import (
     get_default_bgm_loop,
     get_default_bgm_path,
     get_default_bgm_volume,
+    get_default_codec,
     get_default_denoise,
     get_default_denoise_level,
     get_default_fade_duration,
@@ -161,6 +162,8 @@ class ValidatedArgs:
     has_preset: bool = False
     skip_duplicates: bool = False
     duplicate_threshold: float = DEFAULT_DUPLICATE_THRESHOLD
+    # 미지정 상태를 보존해 단일 파일 원본 업로드와 명시적 HEVC 변환을 구분한다.
+    codec: str | None = None
 
 
 class PresetError(ValueError):
@@ -171,6 +174,7 @@ def direct_upload_if_single(args: ValidatedArgs) -> bool:
     """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
     return (
         args.upload
+        and args.codec is None
         and not args.skip_duplicates
         and args.external_audio_path is None
         and args.external_audio_dir is None
@@ -759,6 +763,7 @@ def validate_args(
         skip_duplicates=skip_duplicates,
         duplicate_threshold=getattr(args, "duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD),
         keep_temp=args.keep_temp,
+        codec=getattr(args, "codec", None) or get_default_codec(),
         dry_run=args.dry_run,
         denoise=denoise_flag,
         denoise_level=resolved_denoise_level,

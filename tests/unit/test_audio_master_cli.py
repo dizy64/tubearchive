@@ -63,6 +63,7 @@ def test_keeps_all_legacy_parser_defaults() -> None:
     baseline = Path(__file__).parents[1] / "fixtures" / "cli-defaults-0.6.3.json"
     expected = json.loads(baseline.read_text(encoding="utf-8"))
     actual = vars(create_parser().parse_args([]))
+    assert actual.pop("codec") is None
     assert actual.pop("progress") is None
     assert actual.pop("audio_master") is None
     assert actual.pop("audio_master_manifest") is None
