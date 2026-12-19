@@ -48,6 +48,16 @@ class VideoRecord(_Record):
     is_portrait: bool | None
     metadata_json: str | None
     created_at: str | None
+    phash: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessedFingerprint:
+    """과거에 병합한 원본의 영상 지문."""
+
+    original_path: Path
+    phash: str
+    processed_at: str
 
 
 @dataclass(frozen=True, slots=True)

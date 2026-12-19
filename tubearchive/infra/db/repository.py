@@ -34,6 +34,7 @@ from tubearchive.domain.models.records import (
     ActiveTranscodingJob,
     ArchiveHistory,
     ArchiveHistoryWithVideo,
+    ProcessedFingerprint,
     VideoRecord,
     VideoReference,
 )
@@ -121,7 +122,22 @@ class VideoRepository(BaseRepository[VideoRecord]):
             is_portrait=bool(row["is_portrait"]) if row["is_portrait"] is not None else None,
             metadata_json=row["metadata_json"],
             created_at=row["created_at"],
+            phash=row["phash"] if "phash" in row.keys() else None,  # noqa: SIM118 - SQLite Row는 값을 비교한다
         )
+
+    def processed_fingerprints(self) -> list[ProcessedFingerprint]:
+        """읽기 전용 조회는 이전 버전 DB도 변경 없이 열 수 있다."""
+        if "phash" not in {row[1] for row in self.conn.execute("PRAGMA table_info(videos)")}:
+            return []
+        rows = self.conn.execute(
+            """
+            SELECT v.original_path, v.phash, MAX(t.completed_at) AS processed_at
+            FROM videos v JOIN transcoding_jobs t ON t.video_id = v.id
+            WHERE v.phash IS NOT NULL AND t.status = 'merged' AND t.completed_at IS NOT NULL
+            GROUP BY v.id ORDER BY processed_at DESC, v.id DESC
+            """
+        )
+        return [ProcessedFingerprint(Path(row[0]), row[1], row[2]) for row in rows]
 
     def get_stats(self, period: str | None = None) -> dict[str, object]:
         """영상 통계를 집계한다.
@@ -458,20 +474,35 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             for row in cursor
         ]
 
-    def mark_merged_results(self, results: list[tuple[int, Path]]) -> int:
-        """같은 작업 ID의 경로가 다른 실행에서 바뀌었으면 해당 완료본을 건드리지 않는다."""
+    def mark_merged_results(
+        self,
+        results: list[tuple[int, Path]],
+        *,
+        fingerprints: dict[int, str] | None = None,
+    ) -> int:
+        """작업과 출력 경로가 모두 일치할 때만 상태와 해당 원본의 지문을 함께 확정한다."""
         if not results:
             return 0
+        count = 0
         with self.transaction():
-            cursor = self.conn.executemany(
-                "UPDATE transcoding_jobs SET status = ? "
-                "WHERE id = ? AND temp_file_path = ? AND status = ?",
-                (
-                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value)
-                    for job_id, path in results
-                ),
-            )
-        return cursor.rowcount
+            for job_id, path in results:
+                cursor = self.conn.execute(
+                    "UPDATE transcoding_jobs SET status = ? "
+                    "WHERE id = ? AND temp_file_path = ? AND status = ?",
+                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value),
+                )
+                if not cursor.rowcount:
+                    continue
+                count += 1
+                # 경로가 재사용될 수 있어 지문 없이 다시 처리하면 예전 지문을 무효화한다.
+                phash = fingerprints.get(job_id) if fingerprints else None
+                self.conn.execute(
+                    "UPDATE videos SET phash = ? "
+                    "WHERE id = (SELECT video_id FROM transcoding_jobs WHERE id = ?) "
+                    "AND phash IS NOT ?",
+                    (phash, job_id, phash),
+                )
+        return count
 
     @deprecated("병합한 작업 ID와 경로를 mark_merged_results()에 전달하세요.", category=None)
     def mark_merged_by_video_ids(self, video_ids: list[int]) -> int:

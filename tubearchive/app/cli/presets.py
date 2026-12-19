@@ -3,33 +3,10 @@
 import argparse
 import logging
 
+from tubearchive.app.cli.parser import NON_PIPELINE_COMMANDS
 from tubearchive.app.cli.validators import parse_timelapse_speed, validate_timelapse_resolution
 from tubearchive.config import AppConfig, parse_preset
 
-# 프리셋과 함께 요청해도 미디어 파이프라인에 진입하지 않는 명령.
-_COMMANDS = {
-    "--detect-silence",
-    "--init-config",
-    "--reset-build",
-    "--reset-upload",
-    "--fix-device-models",
-    "--export-db",
-    "--import-db",
-    "--run-hook",
-    "--notify-test",
-    "--upload-only",
-    "--setup-youtube",
-    "--youtube-auth",
-    "--list-playlists",
-    "--project-list",
-    "--project-detail",
-    "--status",
-    "--status-detail",
-    "--stats",
-    "--catalog",
-    "--search",
-    "--device",
-}
 _IMPLIED = {
     "denoise": {"denoise_level"},
     "video_denoise": {"video_denoise_level"},
@@ -147,7 +124,7 @@ def handle_presets(
             name = args.preset_show
             print(tomlkit.dumps({"presets": {name: _read(table, name)}}), end="")
         return True
-    if conflicts := provided & _COMMANDS:
+    if conflicts := provided & NON_PIPELINE_COMMANDS:
         raise ValueError(f"--preset과 {min(conflicts)}는 함께 사용할 수 없습니다.")
 
     combined: dict[str, object] = {}
