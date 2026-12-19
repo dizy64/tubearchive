@@ -13,7 +13,6 @@ from tubearchive.app.cli.pipeline.io_utils import _get_media_duration, _has_audi
 from tubearchive.app.cli.pipeline.transcode import TranscodeResult
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.models.video import VideoFile
-from tubearchive.shared.temp_manager import output_directory, publish_new_file
 
 logger = logging.getLogger(__name__)
 POST_MERGE_AAC_TARGET_TP: Final = -2.8
@@ -73,17 +72,14 @@ def _apply_post_merge_processing(
 
         logger.info("Generating subtitles for merged output...")
         generated = final_path.with_suffix(f".{validated_args.subtitle_format}")
-        with output_directory(final_path.parent, stage=validated_args.has_preset) as directory:
-            subtitle_result = generate_subtitles(
-                final_path,
-                model=validated_args.subtitle_model,
-                language=validated_args.subtitle_lang,
-                output_format=validated_args.subtitle_format,
-                output_path=directory / generated.name,
-            )
-            subtitle_path = subtitle_result.subtitle_path
-            if validated_args.has_preset:
-                subtitle_path = publish_new_file(subtitle_path, generated)
+        subtitle_result = generate_subtitles(
+            final_path,
+            model=validated_args.subtitle_model,
+            language=validated_args.subtitle_lang,
+            output_format=validated_args.subtitle_format,
+            output_path=generated,
+        )
+        subtitle_path = subtitle_result.subtitle_path
         if subtitle_result.detected_language and validated_args.subtitle_lang is None:
             validated_args.subtitle_lang = subtitle_result.detected_language
         if generated_subtitle_paths is not None:
@@ -91,13 +87,12 @@ def _apply_post_merge_processing(
 
         if validated_args.subtitle_burn:
             logger.info("Applying hardcoded subtitles...")
-            with output_directory(final_path.parent, stage=validated_args.has_preset) as directory:
-                burned_path = _apply_subtitle_burn(
-                    input_path=final_path,
-                    subtitle_path=subtitle_path,
-                    output_dir=directory,
-                )
-                burned_path.replace(final_path)
+            burned_path = _apply_subtitle_burn(
+                input_path=final_path,
+                subtitle_path=subtitle_path,
+            )
+            # 원본을 burned 파일로 교체하여 --output 경로를 유지
+            burned_path.replace(final_path)
 
     # 화질 리포트 출력 (선택)
     if validated_args.quality_report:
@@ -319,39 +314,26 @@ def _generate_thumbnails(
                 logger.warning("Invalid thumbnail timestamp '%s': %s", ts, e)
         timestamps = parsed if parsed else None
 
-    parent = validated_args.output_dir or video_path.parent
-    with output_directory(parent, stage=validated_args.has_preset) as directory:
-        try:
-            images = extract_thumbnails(
-                video_path,
-                timestamps=timestamps,
-                output_dir=directory if validated_args.has_preset else validated_args.output_dir,
-                quality=validated_args.thumbnail_quality,
-            )
-        except Exception:
-            logger.warning("Failed to generate thumbnails", exc_info=True)
-            return []
-        if validated_args.has_preset:
-            return [publish_new_file(image, parent / image.name) for image in images]
-        return images
-
-
-def _subtitle_burn_path(video: Path) -> Path:
-    return video.with_name(f"{video.stem}_subtitled{video.suffix}")
+    try:
+        return extract_thumbnails(
+            video_path,
+            timestamps=timestamps,
+            output_dir=validated_args.output_dir,
+            quality=validated_args.thumbnail_quality,
+        )
+    except Exception:
+        logger.warning("Failed to generate thumbnails", exc_info=True)
+        return []
 
 
 def _apply_subtitle_burn(
     input_path: Path,
     subtitle_path: Path,
-    *,
-    output_dir: Path | None = None,
 ) -> Path:
     """자막을 비디오에 하드코딩한다."""
     from tubearchive.domain.media.subtitle import build_subtitle_filter
 
-    output_path = _subtitle_burn_path(input_path)
-    if output_dir is not None:
-        output_path = output_dir / output_path.name
+    output_path = input_path.with_name(f"{input_path.stem}_subtitled{input_path.suffix}")
     subtitle_filter = build_subtitle_filter(subtitle_path)
 
     logger.info("Applying hardcoded subtitle: %s", output_path.name)
@@ -428,39 +410,6 @@ def _print_quality_report(
                 print(f"    경고: {err}")
 
 
-def _timelapse_path(video_path: Path, args: ValidatedArgs) -> Path:
-    directory = args.output_dir or video_path.parent
-    return directory / f"{video_path.stem}_timelapse_{args.timelapse_speed}x{video_path.suffix}"
-
-
-def check_preset_outputs(video_path: Path, args: ValidatedArgs) -> None:
-    """프리셋이 자동 요청하는 부가 파일까지 처리 전에 경로 충돌을 확인한다."""
-    from tubearchive.infra.ffmpeg.thumbnail import (
-        DEFAULT_PERCENTAGES,
-        generate_thumbnail_paths,
-        parse_timestamp,
-    )
-
-    paths = [video_path]
-    if args.subtitle:
-        paths.append(video_path.with_suffix(f".{args.subtitle_format}"))
-        if args.subtitle_burn:
-            paths.append(_subtitle_burn_path(video_path))
-    if args.timelapse_speed:
-        paths.append(_timelapse_path(video_path, args))
-    if args.thumbnail:
-        # 잘못된 시각이 모두 무시되면 기본 개수로 바뀌므로 경로 검사 전에 거부한다.
-        for ts in args.thumbnail_timestamps or ():
-            parse_timestamp(ts)
-        count = len(args.thumbnail_timestamps or DEFAULT_PERCENTAGES)
-        paths.extend(generate_thumbnail_paths(video_path, count, args.output_dir))
-    for path in paths:
-        if path.exists() or path.is_symlink():
-            raise ValueError(
-                f"프리셋 출력 경로에 파일이나 링크가 있습니다. 다른 경로를 지정하세요. {path}"
-            )
-
-
 def _generate_timelapse(
     video_path: Path,
     validated_args: ValidatedArgs,
@@ -481,24 +430,22 @@ def _generate_timelapse(
     if validated_args.timelapse_speed is None:
         return None
 
-    output_path = _timelapse_path(video_path, validated_args)
+    # 출력 경로 생성
+    stem = video_path.stem
+    suffix = video_path.suffix
+    output_dir = validated_args.output_dir or video_path.parent
+    output_path = output_dir / f"{stem}_timelapse_{validated_args.timelapse_speed}x{suffix}"
 
-    with output_directory(output_path.parent, stage=validated_args.has_preset) as directory:
-        try:
-            logger.info(
-                f"Generating {validated_args.timelapse_speed}x timelapse: {output_path.name}"
-            )
-            generator = TimelapseGenerator()
-            rendered = generator.generate(
-                input_path=video_path,
-                output_path=directory / output_path.name,
-                speed=validated_args.timelapse_speed,
-                keep_audio=validated_args.timelapse_audio,
-                resolution=validated_args.timelapse_resolution,
-            )
-        except Exception:
-            logger.warning("Failed to generate timelapse", exc_info=True)
-            return None
-        if validated_args.has_preset:
-            return publish_new_file(rendered, output_path)
-        return rendered
+    try:
+        logger.info(f"Generating {validated_args.timelapse_speed}x timelapse: {output_path.name}")
+        generator = TimelapseGenerator()
+        return generator.generate(
+            input_path=video_path,
+            output_path=output_path,
+            speed=validated_args.timelapse_speed,
+            keep_audio=validated_args.timelapse_audio,
+            resolution=validated_args.timelapse_resolution,
+        )
+    except Exception:
+        logger.warning("Failed to generate timelapse", exc_info=True)
+        return None

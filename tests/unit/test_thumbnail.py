@@ -419,21 +419,20 @@ class TestPrepareThumbnailForYoutube:
         """작은 이미지면 ffmpeg로 변환."""
         image = tmp_path / "image.jpg"
         image.write_bytes(b"x")
+        output = tmp_path / "image_youtube.jpg"
 
         mock_probe.return_value = (640, 360)
 
-        def _run(command: list[str], **_kwargs: object) -> MagicMock:
-            Path(command[-1]).write_bytes(b"prepared")
+        def _run(_: list[str], **_kwargs: object) -> MagicMock:
+            output.write_bytes(b"prepared")
             return MagicMock(returncode=0)
 
         mock_run.side_effect = _run
 
         result = prepare_thumbnail_for_youtube(image)
 
+        assert result == output
         command = mock_run.call_args[0][0]
-        assert result == Path(command[-1]) and result != image
-        assert result.read_bytes() == b"prepared"
-        result.unlink()
         assert command[0] == "ffmpeg"
         assert "-vf" in command
         assert (
@@ -453,15 +452,15 @@ class TestPrepareThumbnailForYoutube:
         """크기 초과 시 품질을 늘려 재시도."""
         image = tmp_path / "image.jpg"
         image.write_bytes(b"x")
+        output = tmp_path / "image_youtube.jpg"
 
         image.write_bytes(b"x" * (YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES + 1))
         mock_probe.return_value = (1920, 1080)
 
         call_count = 0
 
-        def _run(command: list[str], **_kwargs: object) -> MagicMock:
+        def _run(_: list[str], **_kwargs: object) -> MagicMock:
             nonlocal call_count
-            output = Path(command[-1])
             call_count += 1
             if call_count == 1:
                 output.write_bytes(b"x" * (YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES + 1))
@@ -472,10 +471,9 @@ class TestPrepareThumbnailForYoutube:
         mock_run.side_effect = _run
         result = prepare_thumbnail_for_youtube(image)
 
-        assert result == Path(mock_run.call_args.args[0][-1]) and result != image
+        assert result == output
         assert call_count == 2
-        assert result.stat().st_size <= YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES
-        result.unlink()
+        assert output.stat().st_size <= YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES
 
     @patch("tubearchive.infra.ffmpeg.thumbnail._probe_image_size", return_value=(640, 360))
     @patch("tubearchive.infra.ffmpeg.thumbnail.subprocess.run")
@@ -513,11 +511,12 @@ class TestPrepareThumbnailForYoutube:
         """최대 품질까지 재시도해도 크기가 크면 오류."""
         image = tmp_path / "image.jpg"
         image.write_bytes(b"x" * (YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES + 1))
+        output = tmp_path / "image_youtube.jpg"
 
         mock_probe.return_value = (1920, 1080)
 
-        def _run(command: list[str], **_kwargs: object) -> MagicMock:
-            Path(command[-1]).write_bytes(b"x" * (YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES + 1))
+        def _run(_: list[str], **_kwargs: object) -> MagicMock:
+            output.write_bytes(b"x" * (YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES + 1))
             return MagicMock(returncode=0)
 
         mock_run.side_effect = _run
@@ -525,35 +524,7 @@ class TestPrepareThumbnailForYoutube:
         with pytest.raises(RuntimeError, match="Failed to prepare thumbnail"):
             prepare_thumbnail_for_youtube(image)
 
-        assert all(not Path(call.args[0][-1]).exists() for call in mock_run.call_args_list)
+        assert not output.exists()  # 최종 실패 시 정리됨
         assert mock_run.call_count == (
             YOUTUBE_THUMBNAIL_MAX_QUALITY - YOUTUBE_THUMBNAIL_MIN_QUALITY + 1
         )
-
-
-@pytest.mark.parametrize("existing", ["file", "link"])
-def test_thumbnail_conversion_keeps_existing_neighbor(tmp_path: Path, existing: str) -> None:
-    source = tmp_path / "thumb.jpg"
-    source.write_bytes(b"source")
-    neighbor = tmp_path / "thumb_youtube.jpg"
-    if existing == "link":
-        neighbor.symlink_to(source)
-    else:
-        neighbor.write_bytes(b"old")
-
-    def convert(cmd: list[str], **kwargs: object) -> MagicMock:
-        Path(cmd[-1]).write_bytes(b"converted")
-        return MagicMock(returncode=0)
-
-    with (
-        patch("tubearchive.infra.ffmpeg.thumbnail._probe_image_size", return_value=(640, 360)),
-        patch("tubearchive.infra.ffmpeg.thumbnail.subprocess.run", side_effect=convert),
-    ):
-        path = prepare_thumbnail_for_youtube(source)
-    try:
-        assert path.read_bytes() == b"converted"
-        assert neighbor.read_bytes() == (b"source" if existing == "link" else b"old")
-        assert neighbor.is_symlink() == (existing == "link")
-        assert source.read_bytes() == b"source"
-    finally:
-        path.unlink(missing_ok=True)

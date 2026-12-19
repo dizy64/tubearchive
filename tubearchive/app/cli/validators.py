@@ -11,8 +11,6 @@ from tubearchive.app.cli.audio_master_options import validate_audio_master_optio
 from tubearchive.app.cli.parser import parse_schedule_datetime
 from tubearchive.config import (
     HooksConfig,
-    get_default_archive_destination,
-    get_default_archive_policy,
     get_default_auto_lut,
     get_default_auto_white_balance,
     get_default_backup_include_originals,
@@ -52,7 +50,6 @@ from tubearchive.domain.media.subtitle import (
 )
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 from tubearchive.infra.ffmpeg.effects import LUT_SUPPORTED_EXTENSIONS
-from tubearchive.shared.temp_manager import RUN_ROOT
 from tubearchive.shared.validators import (
     ValidationError,
     parse_clip_adjust_list,
@@ -150,7 +147,6 @@ class ValidatedArgs:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
-    has_preset: bool = False
     watch: bool = False
     watch_paths: list[Path] = field(default_factory=list)
     watch_poll_interval: float = 1.0
@@ -162,6 +158,7 @@ class ValidatedArgs:
     hooks: HooksConfig = field(default_factory=HooksConfig)
     upload_privacy: str = "unlisted"
     playlist: list[str] | None = None
+    has_preset: bool = False
 
 
 def _resolve_set_thumbnail_path(
@@ -240,35 +237,6 @@ def validate_timelapse_resolution(resolution: str) -> None:
         raise ValueError("타임랩스 해상도의 너비와 높이는 짝수여야 합니다.")
 
 
-def _validate_watch_destination(roots: list[Path], destination: Path, kind: str) -> None:
-    # 아직 만들지 않은 하위 폴더와 대소문자가 다른 경로도 같은 루트인지 확인한다.
-    directory = destination.resolve()
-    for parent in (directory, *directory.parents):
-        if parent.exists() and any(parent.samefile(root) for root in roots):
-            raise ValueError(f"{kind} 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
-
-
-def local_backup_directory(remote: str) -> Path | None:
-    """rclone에 직접 넘기는 로컬 경로만 검증한다. 원격 별칭은 해석하지 않는다."""
-    if remote.startswith(("-", ":local,")):
-        raise ValueError("백업 대상은 옵션이 없는 경로로 지정하세요.")
-    if remote.startswith(":local:"):
-        return Path(remote.removeprefix(":local:"))
-    if ":" in remote.split("/", 1)[0]:
-        return None
-    return Path(remote)
-
-
-def _validate_watch_copies(roots: list[Path], archive: Path | None, backup: str | None) -> None:
-    if archive is None and get_default_archive_policy() == "move":
-        archive = get_default_archive_destination()
-    if archive:
-        _validate_watch_destination(roots, archive, "원본 이동")
-    _validate_watch_destination(roots, RUN_ROOT, "임시")
-    if backup and (local := local_backup_directory(backup)) is not None:
-        _validate_watch_destination(roots, local, "로컬 백업")
-
-
 def validate_args(
     args: argparse.Namespace,
     device_luts: dict[str, str] | None = None,
@@ -298,15 +266,11 @@ def validate_args(
         args, provided_options=provided_options, hooks=hooks
     )
 
-    has_preset = bool(getattr(args, "preset", None))
-
     def expand_path(value: str, option: str) -> Path:
         if audio_master is not None and not value.strip():
             raise ValueError(f"--audio-master: empty path for {option}")
         try:
-            path = Path(value).expanduser()
-            # FFmpeg가 file: 등의 상대 경로를 프로토콜로 해석하지 않도록 한다.
-            return path.absolute() if has_preset else path
+            return Path(value).expanduser()
         except RuntimeError as exc:
             raise ValueError(f"Cannot expand path for {option}") from exc
 
@@ -325,8 +289,6 @@ def validate_args(
     output: Path | None = None
     if args.output or (audio_master is not None and args.output is not None):
         output = expand_path(args.output, "--output")
-        if has_preset and output.suffix.lower() != ".mp4":
-            raise ValueError("프리셋의 출력 경로에는 .mp4 파일을 지정하세요.")
         if audio_master is not None and (
             output.suffix.lower() != ".mp4" or not output.parent.is_dir()
         ):
@@ -342,15 +304,12 @@ def validate_args(
             raise FileNotFoundError(f"Output directory not found: {args.output_dir}")
     else:
         output_dir = get_default_output_dir()
-        if has_preset and output_dir:
-            output_dir = output_dir.absolute()
 
     # watch 모드 경로 결정 (CLI > config)
     watch_arg = getattr(args, "watch", None)
     watch_paths_raw = watch_arg if watch_arg is not None else list(get_default_watch_paths())
     watch_mode = bool(watch_paths_raw)
-    if watch_mode and has_preset and output is not None:
-        raise ValueError("프리셋 감시에는 고정 파일명 대신 --output-dir을 지정하세요.")
+    has_preset = bool(getattr(args, "preset", None))
     if watch_mode and has_preset and args.dry_run:
         raise ValueError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []
@@ -580,8 +539,6 @@ def validate_args(
     else:
         # 환경변수/설정파일에서 기본값
         bgm_path = get_default_bgm_path()
-        if has_preset and bgm_path:
-            bgm_path = bgm_path.absolute()
 
     bgm_volume_arg = getattr(args, "bgm_volume", None)
     if bgm_volume_arg is not None:
@@ -622,9 +579,15 @@ def validate_args(
     # 영상 분할 옵션
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
-    if watch_mode and (split_duration or split_size or has_preset):
-        main_dir = output.parent if output else output_dir or Path.cwd()
-        _validate_watch_destination(watch_paths, main_dir, "프리셋" if has_preset else "분할")
+    if watch_mode and (split_duration or split_size):
+        part_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
+        # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
+        if any(
+            parent.samefile(root)
+            for root in watch_paths
+            for parent in (part_dir, *part_dir.parents)
+        ):
+            raise ValueError("분할 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
 
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)
@@ -643,9 +606,6 @@ def validate_args(
     backup_all: bool = bool(getattr(args, "backup_all", False)) or (
         get_default_backup_include_originals()
     )
-
-    if watch_mode and has_preset:
-        _validate_watch_copies(watch_paths, archive_originals, backup_remote)
 
     # 타임랩스 옵션 검증
     timelapse_speed: int | None = None
@@ -767,8 +727,7 @@ def validate_args(
         targets=targets,
         output=output,
         output_dir=output_dir,
-        # 이전 임시 영상의 오디오와 효과 설정이 현재 프리셋과 같은지 확인할 수 없다.
-        no_resume=args.no_resume or has_preset,
+        no_resume=args.no_resume,
         keep_temp=args.keep_temp,
         dry_run=args.dry_run,
         denoise=denoise_flag,

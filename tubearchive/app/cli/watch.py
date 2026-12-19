@@ -10,7 +10,6 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.pipeline import _run_error_hook, run_pipeline
@@ -99,15 +98,9 @@ def _run_watch_pipeline(
     hooks: HooksConfig | None = None,
 ) -> None:
     """watch 이벤트가 들어온 단일 파일에 대해 파이프라인 1회 실행."""
-    output = validated_args.output
-    if validated_args.has_preset:
-        # 폴더명은 모든 이벤트에서 같고 카메라는 파일명을 재사용할 수 있다.
-        directory = validated_args.output_dir or Path.cwd()
-        output = directory / f"{file_path.stem}_{uuid4().hex[:12]}.mp4"
     pipeline_args = replace(
         validated_args,
         targets=[file_path],
-        output=output,
         watch=False,
         watch_paths=[],
     )
@@ -143,13 +136,12 @@ def _run_watch_mode(
     verbose: bool = False,
 ) -> None:
     """watch 모드 실행."""
-    from collections import OrderedDict, deque
+    from collections import deque
 
     # Lazy import: setup_logging is defined in main.py and stays there
     from tubearchive.app.cli.main import setup_logging
 
     queue: deque[Path] = deque()
-    recent: OrderedDict[Path, tuple[int, int, int, int]] = OrderedDict()
     lock = Lock()
     stop_event = Event()
     reload_event = Event()
@@ -211,9 +203,6 @@ def _run_watch_mode(
                 while not stop_event.is_set():
                     if reload_event.is_set():
                         reload_event.clear()
-                        if current_args.has_preset:
-                            logger.info("프리셋 감시 설정을 변경하려면 다시 시작하세요.")
-                            continue
                         break
 
                     pending: Path | None = None
@@ -237,12 +226,6 @@ def _run_watch_mode(
                         continue
 
                     try:
-                        version = None
-                        if current_args.has_preset:
-                            stat = pending.stat()
-                            version = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                            if recent.get(pending) == version:
-                                continue
                         effective_hooks = (
                             current_args.hooks if current_args.hooks is not None else hooks
                         )
@@ -253,12 +236,6 @@ def _run_watch_mode(
                             notifier=notifier,
                             hooks=effective_hooks,
                         )
-                        if version is not None:
-                            # 안정화 대기 중 다시 큐에 들어온 동일 이벤트만 건너뛴다.
-                            recent[pending] = version
-                            recent.move_to_end(pending)
-                            if len(recent) > 1024:
-                                recent.popitem(last=False)
                     except Exception as e:
                         logger.error("watch pipeline failed for %s: %s", pending, e)
                         _run_error_hook(

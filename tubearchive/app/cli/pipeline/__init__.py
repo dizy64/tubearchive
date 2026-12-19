@@ -48,7 +48,6 @@ from tubearchive.app.cli.pipeline.postprocess import (
     _generate_thumbnails,
     _generate_timelapse,
     _print_quality_report,
-    check_preset_outputs,
 )
 from tubearchive.app.cli.pipeline.single_file import (
     handle_single_file_upload,
@@ -362,11 +361,6 @@ def _prepare_video_assembly(
 
     # 트랜스코딩용 임시 디렉토리 (이후 단계에서도 공유)
     temp_dir = get_temp_dir()
-    if validated_args.has_preset:
-        from tubearchive.infra.db.resume import NO_REUSE_MARKER
-
-        # 프리셋 실행이 병합 전에 중단되어도 다음 일반 실행에 효과와 음원을 넘기지 않는다.
-        (temp_dir / NO_REUSE_MARKER).touch()
     logger.info(f"Using temp directory: {temp_dir}")
 
     external_audio_segments: dict[Path, ExternalAudioSegment] | None = None
@@ -624,19 +618,20 @@ def run_pipeline(
         _detect_silence_only(video_files, validated_args)
         return Path()  # 빈 경로 반환
 
-    if validated_args.has_preset:
-        check_preset_outputs(_resolve_output_path(validated_args), validated_args)
-
-    # 프리셋을 선택한 경우에는 단일 파일도 효과를 적용한 결과물만 전달한다.
+    # 단일 파일 + --upload 시 빠른 경로
     if (
         len(video_files) == 1
         and validated_args.upload
-        and not validated_args.has_preset
         and validated_args.external_audio_path is None
         and validated_args.external_audio_dir is None
         and validated_args.template_intro is None
         and validated_args.template_outro is None
     ):
+        if validated_args.has_preset:
+            raise ValueError(
+                "단일 원본 직접 업로드에는 프리셋이 적용되지 않습니다. "
+                "--upload 없이 먼저 처리한 뒤 결과 파일을 --upload-only로 전송하세요."
+            )
         source = handle_single_file_upload(video_files[0], validated_args, context)
         if validated_args.split_duration or validated_args.split_size:
             _run_splitting(
@@ -721,12 +716,9 @@ def run_pipeline(
     # 3. 병합
     logger.info("Merging videos...")
     output_path = _resolve_output_path(validated_args)
-    if validated_args.has_preset:
-        check_preset_outputs(output_path, validated_args)
     final_path = Merger(temp_dir=temp_dir).merge(
         [r.output_path for r in results],
         output_path,
-        overwrite=not validated_args.has_preset,
     )
     logger.info(f"Final output: {final_path}")
 
@@ -878,13 +870,6 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     print_video_list(video_files, header="최종 클립 순서")
 
     print(f"Output: {output_str}")
-    if validated_args.has_preset:
-        print(f"Auto LUT: {validated_args.auto_lut}")
-        print(f"Auto white balance: {validated_args.auto_white_balance}")
-        print(f"Video denoise: {validated_args.video_denoise}")
-        if validated_args.timelapse_speed:
-            resolution = validated_args.timelapse_resolution or "source"
-            print(f"Timelapse: {validated_args.timelapse_speed}x ({resolution})")
     print("Temp dir: /tmp/tubearchive/<uuid>")
     print(f"Resume enabled: {not validated_args.no_resume}")
     print(f"Keep temp files: {validated_args.keep_temp}")

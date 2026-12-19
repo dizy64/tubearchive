@@ -6,7 +6,6 @@
 import json
 import logging
 import subprocess
-import tempfile
 from pathlib import Path
 
 from tubearchive.domain.media.detector import detect_metadata
@@ -47,10 +46,6 @@ def _probe_image_size(
                 "-print_format",
                 "json",
                 "-show_streams",
-                "-f",
-                "image2",
-                "-pattern_type",
-                "none",
                 str(image_path),
             ],
             capture_output=True,
@@ -98,10 +93,6 @@ def _build_thumbnail_prepare_command(
     command = [
         ffmpeg_path,
         "-y",
-        "-f",
-        "image2",
-        "-pattern_type",
-        "none",
         "-i",
         str(source),
     ]
@@ -125,10 +116,6 @@ def _build_thumbnail_prepare_command(
         [
             "-q:v",
             str(quality),
-            "-frames:v",
-            "1",
-            "-update",
-            "1",
             str(output),
         ]
     )
@@ -147,7 +134,7 @@ def prepare_thumbnail_for_youtube(
     - 최대 크기: 2MB 초과하면 재인코딩
 
     조건을 만족하면 원본 경로를 그대로 반환하고,
-    변환하면 호출자가 정리할 임시 JPEG 경로를 반환한다.
+    조건 미충족 시 `_youtube` 접미사가 붙은 JPEG 파일로 변환 후 반환한다.
     """
     source = thumbnail_path.expanduser().resolve()
 
@@ -165,22 +152,13 @@ def prepare_thumbnail_for_youtube(
     if not needs_resize and not source_is_too_large:
         return source
 
-    # 같은 폴더의 기존 사진이나 링크는 업로드용 임시 파일이 아니다.
-    with tempfile.NamedTemporaryFile(
-        prefix="tubearchive-thumb-", suffix=".jpg", delete=False
-    ) as temp:
-        output = Path(temp.name)
-    try:
-        return _convert_thumbnail(source, output, ffmpeg_path, needs_resize)
-    except BaseException:
-        output.unlink(missing_ok=True)
-        raise
-
-
-def _convert_thumbnail(source: Path, output: Path, ffmpeg_path: str, needs_resize: bool) -> Path:
+    output = source.with_name(f"{source.stem}_youtube.jpg")
     quality = YOUTUBE_THUMBNAIL_MIN_QUALITY
 
     while quality <= YOUTUBE_THUMBNAIL_MAX_QUALITY:
+        if output.exists():
+            output.unlink(missing_ok=True)
+
         command = _build_thumbnail_prepare_command(
             source,
             output,
@@ -204,7 +182,7 @@ def _convert_thumbnail(source: Path, output: Path, ffmpeg_path: str, needs_resiz
         if result.returncode != 0:
             raise RuntimeError(f"Failed to prepare thumbnail: {result.stderr}")
 
-        if not output.exists() or not output.stat().st_size:
+        if not output.exists():
             raise RuntimeError(f"Failed to create thumbnail: {output}")
 
         if output.stat().st_size <= YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES:
@@ -216,6 +194,9 @@ def _convert_thumbnail(source: Path, output: Path, ffmpeg_path: str, needs_resiz
             quality + 1,
         )
         quality += 1
+
+    if output.exists():
+        output.unlink(missing_ok=True)
 
     raise RuntimeError(
         f"Failed to prepare thumbnail: size remains above {YOUTUBE_THUMBNAIL_MAX_SIZE_BYTES} bytes."
@@ -336,9 +317,6 @@ def build_thumbnail_command(
         "-i",
         str(input_path),
         "-vframes",
-        "1",
-        # image2가 경로의 %02d 등을 시퀀스 번호로 바꾸지 않도록 단일 파일을 지정한다.
-        "-update",
         "1",
         "-q:v",
         str(quality),

@@ -25,7 +25,6 @@ from tubearchive.domain.media.audio_sync import (
     probe_media_duration,
 )
 from tubearchive.domain.models.video import VideoFile
-from tubearchive.shared.temp_manager import RUN_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +55,7 @@ def get_temp_dir() -> Path:
     원자적으로 생성한 서브디렉토리로 격리하여 각 실행이 독립적인
     트랜잭션을 갖도록 한다.
     """
-    temp_base = RUN_ROOT
+    temp_base = Path("/tmp/tubearchive")  # noqa: S108
     temp_base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="run-", dir=temp_base))
 

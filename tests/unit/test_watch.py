@@ -216,7 +216,7 @@ def test_reload_failure_does_not_restart_observer(tmp_path, missing):
     if not missing:
         config_path.write_text("[broken")
     parsed_args = MagicMock(config=str(config_path))
-    args = MagicMock(watch=True, watch_paths=[tmp_path], watch_log=None, has_preset=False)
+    args = MagicMock(watch=True, watch_paths=[tmp_path], watch_log=None)
     observer = MagicMock()
     stop = MagicMock()
     stop.is_set.side_effect = [False, False, False, False, False, True]

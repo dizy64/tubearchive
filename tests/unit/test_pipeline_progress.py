@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tubearchive.app.cli.context import PipelineContext
-from tubearchive.app.cli.validators import ValidatedArgs
 
 
 def test_run_pipeline_accepts_context_parameter(tmp_path: Path) -> None:
@@ -147,15 +146,44 @@ def test_run_pipeline_notifier_called_on_merge(
         merged.touch()
         mock_merger_cls.return_value.merge.return_value = merged
 
-        args = ValidatedArgs(
-            targets=[tmp_path],
-            output=None,
-            output_dir=None,
-            no_resume=False,
-            keep_temp=False,
-            dry_run=False,
-            group_sequences=False,
-        )
+        args = MagicMock()
+        args.targets = [tmp_path]
+        args.output = None
+        args.output_dir = None
+        args.no_resume = False
+        args.keep_temp = False
+        args.dry_run = False
+        args.audio_master = None
+        args.external_audio_path = None
+        args.external_audio_dir = None
+        args.detect_silence = False
+        args.upload = False
+        args.template_intro = None
+        args.template_outro = None
+        args.group_sequences = False
+        args.parallel = 1
+        args.split_duration = None
+        args.split_size = None
+        args.archive_originals = None
+        args.notify = False
+        args.project = None
+        args.quality_report = False
+        args.subtitle = False
+        args.bgm_path = None
+        args.timelapse_speed = None
+        args.thumbnail = False
+        args.backup_remote = None
+        args.hooks = None
+        args.reorder = False
+        args.sort_key = "time"
+        args.exclude_patterns = None
+        args.include_only_patterns = None
+        args.stabilize = False
+        args.fade_duration = 0.5
+        args.watermark = False
+        # MagicMock의 기본 attribute는 truthy MagicMock이므로 명시적으로 False 설정.
+        # 누락 시 post-merge loudnorm 분기로 진입해 CI 환경의 ffprobe 부재로 실패한다.
+        args.normalize_audio = False
 
         run_pipeline(args, context=ctx)
         mark_merged.assert_called_once_with([(93, fake_result.output_path)])

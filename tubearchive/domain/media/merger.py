@@ -11,8 +11,6 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from tubearchive.shared.temp_manager import output_directory, publish_new_file
-
 logger = logging.getLogger(__name__)
 
 # 병합 후 오디오/비디오 길이 차이 허용 임계값 (초)
@@ -166,7 +164,8 @@ class Merger:
         """
         cmd = [self.ffmpeg_path]
 
-        cmd.append("-y" if overwrite else "-n")
+        if overwrite:
+            cmd.append("-y")
 
         cmd.extend(
             [
@@ -266,12 +265,7 @@ class Merger:
         # 단일 파일은 복사만
         if len(video_paths) == 1:
             logger.info(f"Single file, copying: {video_paths[0]} -> {output_path}")
-            if overwrite:
-                shutil.copy2(video_paths[0], output_path)
-            else:
-                with video_paths[0].open("rb") as source, output_path.open("xb") as dest:
-                    shutil.copyfileobj(source, dest)
-                shutil.copystat(video_paths[0], output_path)
+            shutil.copy2(video_paths[0], output_path)
             return output_path
 
         # 병합 전 샘플레이트 일치 검증
@@ -281,24 +275,20 @@ class Merger:
         concat_file = create_concat_file(video_paths, self.temp_dir)
 
         try:
-            with output_directory(output_path.parent, stage=not overwrite) as directory:
-                rendered = directory / output_path.name
-                # 명령어 빌드 및 실행
-                cmd = self.build_merge_command(concat_file, rendered, overwrite)
-                logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
+            # 명령어 빌드 및 실행
+            cmd = self.build_merge_command(concat_file, output_path, overwrite)
+            logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
 
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                )
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+            )
 
-                if result.returncode != 0:
-                    logger.error(f"FFmpeg merge failed: {result.stderr}")
-                    raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
+            if result.returncode != 0:
+                logger.error(f"FFmpeg merge failed: {result.stderr}")
+                raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
 
-                if not overwrite:
-                    publish_new_file(rendered, output_path)
             logger.info(f"Merge completed: {output_path}")
 
         finally:
