@@ -328,8 +328,6 @@ class _VideoAssembly:
     external_audio_segments: dict[Path, ExternalAudioSegment] | None
     template_intro_file: VideoFile | None
     template_outro_file: VideoFile | None
-    template_intro_count: int
-    template_outro_count: int
 
 
 def _prepare_video_assembly(
@@ -358,9 +356,6 @@ def _prepare_video_assembly(
         )
     ):
         template_outro_file = _to_video_file(validated_args.template_outro)
-
-    template_intro_count = 1 if template_intro_file is not None else 0
-    template_outro_count = 1 if template_outro_file is not None else 0
 
     # 그룹핑 및 재정렬
     if validated_args.group_sequences:
@@ -456,8 +451,6 @@ def _prepare_video_assembly(
         external_audio_segments=external_audio_segments,
         template_intro_file=template_intro_file,
         template_outro_file=template_outro_file,
-        template_intro_count=template_intro_count,
-        template_outro_count=template_outro_count,
     )
 
 
@@ -533,90 +526,8 @@ def _run_splitting(
     return split_files
 
 
-def _run_transcoding(
-    video_files: list[VideoFile],
-    main_video_files: list[VideoFile],
-    transcode_opts: TranscodeOptions,
-    temp_dir: Path,
-    validated_args: ValidatedArgs,
-    template_intro_file: VideoFile | None,
-    template_outro_file: VideoFile | None,
-    context: PipelineContext | None,
-) -> list[TranscodeResult]:
-    """스킵 판정 결과에 따라 stream-copy / 병렬 / 순차 트랜스코딩을 디스패치한다.
-
-    모든 입력이 PROFILE_SDR과 정합하고 필터가 없으면 트랜스코딩을 통째로 건너뛰고
-    원본을 concat demuxer로 stream-copy 병합한다. 메타데이터 캐시를 재사용해
-    스킵 분기의 재-probe(ffprobe 2N → N)를 방지한다.
-    """
-    can_skip, skip_reason, metadata_cache = _can_skip_transcoding(
-        main_video_files,
-        transcode_opts,
-        validated_args,
-        template_intro_file,
-        template_outro_file,
-    )
-    parallel = validated_args.parallel
-    if can_skip:
-        logger.info(f"트랜스코딩 스킵 (stream-copy 모드): {skip_reason}")
-        # 스킵이 가능한 경우 템플릿이 없음이 보장되므로 video_files == main_video_files.
-        return _run_skip_transcoding(
-            main_video_files,
-            temp_dir,
-            metadata_cache,
-            context=context,
-            no_resume=transcode_opts.no_resume,
-        )
-    if parallel > 1:
-        logger.debug(f"Skip not eligible: {skip_reason}")
-        logger.info(f"Starting parallel transcoding (workers: {parallel})...")
-        return _transcode_parallel(
-            video_files,
-            temp_dir,
-            parallel,
-            transcode_opts,
-            context=context,
-            metadata_cache=metadata_cache,
-        )
-    logger.debug(f"Skip not eligible: {skip_reason}")
-    logger.info("Starting transcoding...")
-    return _transcode_sequential(
-        video_files,
-        temp_dir,
-        transcode_opts,
-        context=context,
-        metadata_cache=metadata_cache,
-    )
-
-
-def run_pipeline(
-    validated_args: ValidatedArgs,
-    context: PipelineContext | None = None,
-    generated_thumbnail_paths: list[Path] | None = None,
-    generated_subtitle_paths: list[Path] | None = None,
-) -> Path:
-    """
-    전체 파이프라인 실행.
-
-    스캔 → 트랜스코딩 → 병합 → DB 저장 → 정리 → Summary 출력
-
-    Args:
-        validated_args: 검증된 인자
-        context: 파이프라인 실행 컨텍스트 (notifier + on_progress 콜백, None이면 비활성화)
-        generated_thumbnail_paths: 썸네일 생성 결과 저장용 출력 버퍼 (기본값 None)
-        generated_subtitle_paths: 자막 생성 결과 저장용 출력 버퍼 (기본값 None)
-
-    Returns:
-        최종 출력 파일 경로
-    """
-    context = context or PipelineContext()
-    context.merge_job_id = None
-    if validated_args.audio_master is not None:
-        from tubearchive.app.cli.pipeline.audio_master import run_audio_master_pipeline
-
-        return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
-    notifier = context.notifier
-    # 1. 파일 스캔
+def _scan_inputs(validated_args: ValidatedArgs) -> tuple[list[VideoFile], DuplicateScan | None]:
+    """스캔과 정렬, 중복 제외를 끝낸 뒤 실제 처리할 입력을 검증한다."""
     logger.info("Scanning video files...")
     video_files = scan_videos(validated_args.targets)
 
@@ -642,6 +553,197 @@ def run_pipeline(
     ):
         raise ValueError("external audio currently supports exactly one input video")
 
+    return video_files, scan
+
+
+def _run_transcoding(
+    assembly: _VideoAssembly,
+    validated_args: ValidatedArgs,
+    context: PipelineContext,
+) -> list[TranscodeResult]:
+    """입력 조립 결과로 옵션을 만들고 복사·순차·병렬 실행 중 하나를 선택한다."""
+    transcode_opts = _build_transcode_options(
+        validated_args, assembly.fade_map, assembly.external_audio_segments
+    )
+
+    if validated_args.stabilize:
+        logger.info(
+            "영상 안정화 활성화 (vidstab 2-pass, strength=%s, crop=%s) "
+            "— 트랜스코딩 시간이 증가합니다",
+            validated_args.stabilize_strength,
+            validated_args.stabilize_crop,
+        )
+
+    can_skip, skip_reason, metadata_cache = _can_skip_transcoding(
+        assembly.main_video_files,
+        transcode_opts,
+        validated_args,
+        assembly.template_intro_file,
+        assembly.template_outro_file,
+    )
+    parallel = validated_args.parallel
+    if can_skip:
+        logger.info(f"트랜스코딩 스킵 (stream-copy 모드): {skip_reason}")
+        # 템플릿이 있으면 복사 병합 판정에서 이미 제외된다.
+        return _run_skip_transcoding(
+            assembly.main_video_files,
+            assembly.temp_dir,
+            metadata_cache,
+            context=context,
+            no_resume=transcode_opts.no_resume,
+        )
+    logger.debug("Skip not eligible: %s", skip_reason)
+    if parallel > 1:
+        logger.info(f"Starting parallel transcoding (workers: {parallel})...")
+        return _transcode_parallel(
+            assembly.video_files,
+            assembly.temp_dir,
+            parallel,
+            transcode_opts,
+            context=context,
+            metadata_cache=metadata_cache,
+        )
+    logger.info("Starting transcoding...")
+    return _transcode_sequential(
+        assembly.video_files,
+        assembly.temp_dir,
+        transcode_opts,
+        context=context,
+        metadata_cache=metadata_cache,
+    )
+
+
+def _merge_videos(
+    assembly: _VideoAssembly,
+    results: list[TranscodeResult],
+    validated_args: ValidatedArgs,
+    context: PipelineContext,
+    *,
+    overwrite: bool,
+) -> Path:
+    """템플릿까지 병합하고 완료 훅에는 전체 입력, 알림에는 본편 수를 전달한다."""
+    logger.info("Merging videos...")
+    output_path = _resolve_output_path(validated_args)
+    final_path = Merger(temp_dir=assembly.temp_dir).merge(
+        [r.output_path for r in results],
+        output_path,
+        overwrite=overwrite,
+    )
+    logger.info(f"Final output: {final_path}")
+
+    run_hooks(
+        validated_args.hooks,
+        "on_merge",
+        context=HookContext(
+            output_path=final_path,
+            input_paths=tuple(vf.path for vf in assembly.video_files),
+        ),
+    )
+
+    # 알림: 병합 완료
+    if context.notifier:
+        from tubearchive.infra.notification import merge_complete_event
+
+        context.notifier.notify(
+            merge_complete_event(
+                output_path=str(final_path),
+                file_count=len(assembly.main_video_files),
+                total_size_bytes=final_path.stat().st_size if final_path.exists() else 0,
+            )
+        )
+
+    return final_path
+
+
+def _generate_additional_outputs(
+    final_path: Path,
+    validated_args: ValidatedArgs,
+    merge_job_id: int | None,
+    generated_thumbnail_paths: list[Path] | None,
+) -> tuple[list[Path], Path | None]:
+    """썸네일을 호출자에게 전달하고 백업 대상인 분할본과 타임랩스를 반환한다."""
+    if generated_thumbnail_paths is not None:
+        generated_thumbnail_paths.clear()
+
+    if validated_args.thumbnail:
+        thumbnail_paths = _generate_thumbnails(final_path, validated_args)
+        if generated_thumbnail_paths is not None:
+            generated_thumbnail_paths.extend(thumbnail_paths)
+        if thumbnail_paths:
+            print(f"\n🖼️  썸네일 {len(thumbnail_paths)}장 생성:")
+            for tp in thumbnail_paths:
+                print(f"  - {tp}")
+
+    split_files = _run_splitting(final_path, validated_args, merge_job_id)
+
+    timelapse_path: Path | None = None
+    if validated_args.timelapse_speed:
+        timelapse_path = _generate_timelapse(final_path, validated_args)
+        if timelapse_path:
+            print(f"\n⏩ 타임랩스 ({validated_args.timelapse_speed}x) 생성:")
+            print(f"  - {timelapse_path}")
+
+    return split_files, timelapse_path
+
+
+def _record_merged_jobs(
+    results: list[TranscodeResult],
+    main_clips: list[tuple[TranscodeResult, VideoFile]],
+    scan: DuplicateScan | None,
+) -> None:
+    """전체 작업을 병합 처리하고 본편 원본에만 검증한 지문을 기록한다."""
+    merged_outputs = []
+    for result in results:
+        if result.job_id is None:
+            logger.warning(
+                "Skipping merged status for video_id=%s: missing job_id", result.video_id
+            )
+            continue
+        merged_outputs.append((result.job_id, result.output_path))
+    if scan is not None:
+        try:
+            scan.check_sources()
+        except OSError, ValueError:
+            # 병합은 끝났으나 원본이 교체됐다. 다음 실행에서 이전 변환본을 재사용하지 않는다.
+            _mark_transcoding_jobs_merged(merged_outputs, fingerprints={})
+            raise
+        fingerprints = {
+            r.job_id: scan.fingerprints[vf.path]
+            for r, vf in main_clips
+            if r.job_id is not None and vf.path in scan.fingerprints
+        }
+        _mark_transcoding_jobs_merged(merged_outputs, fingerprints=fingerprints)
+    else:
+        _mark_transcoding_jobs_merged(merged_outputs)
+
+
+def run_pipeline(
+    validated_args: ValidatedArgs,
+    context: PipelineContext | None = None,
+    generated_thumbnail_paths: list[Path] | None = None,
+    generated_subtitle_paths: list[Path] | None = None,
+) -> Path:
+    """
+    전체 파이프라인 실행.
+
+    스캔 → 변환 → 병합 → 후처리 → 이력 저장 → 추가 출력·백업 → 정리·보관
+
+    Args:
+        validated_args: 검증된 인자
+        context: 파이프라인 실행 컨텍스트 (notifier + on_progress 콜백, None이면 비활성화)
+        generated_thumbnail_paths: 썸네일 생성 결과 저장용 출력 버퍼 (기본값 None)
+        generated_subtitle_paths: 자막 생성 결과 저장용 출력 버퍼 (기본값 None)
+
+    Returns:
+        최종 출력 파일 경로
+    """
+    context = context or PipelineContext()
+    context.merge_job_id = None
+    if validated_args.audio_master is not None:
+        from tubearchive.app.cli.pipeline.audio_master import run_audio_master_pipeline
+
+        return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
+    video_files, scan = _scan_inputs(validated_args)
     # --detect-silence: 분석만 수행 후 종료
     if validated_args.detect_silence:
         _detect_silence_only(video_files, validated_args)
@@ -664,161 +766,58 @@ def run_pipeline(
             )
         return source
 
-    # 1.5 입력 조립: 템플릿 삽입 + 시퀀스 그룹핑 + fade_map + 외부 오디오 세그먼트
     assembly = _prepare_video_assembly(validated_args, video_files)
-    video_files = assembly.video_files
-    main_video_files = assembly.main_video_files
-    groups = assembly.groups
-    fade_map = assembly.fade_map
-    temp_dir = assembly.temp_dir
-    external_audio_segments = assembly.external_audio_segments
-    template_intro_file = assembly.template_intro_file
-    template_outro_file = assembly.template_outro_file
-    template_intro_count = assembly.template_intro_count
-    template_outro_count = assembly.template_outro_count
+    results = _run_transcoding(assembly, validated_args, context)
 
-    # 2. 트랜스코딩
-    transcode_opts = _build_transcode_options(validated_args, fade_map, external_audio_segments)
-
-    if validated_args.stabilize:
-        logger.info(
-            "영상 안정화 활성화 (vidstab 2-pass, strength=%s, crop=%s) "
-            "— 트랜스코딩 시간이 증가합니다",
-            validated_args.stabilize_strength,
-            validated_args.stabilize_crop,
-        )
-
-    results = _run_transcoding(
-        video_files,
-        main_video_files,
-        transcode_opts,
-        temp_dir,
-        validated_args,
-        template_intro_file,
-        template_outro_file,
-        context,
-    )
-
-    main_start = template_intro_count
-    main_end = len(results) - template_outro_count if template_outro_count else len(results)
-    if main_start >= main_end:
-        # 템플릿만 들어간 경우(또는 인덱스 역전) 대비: 전체 결과를 사용
-        main_start = 0
-        main_end = len(results)
-    main_results = results[main_start:main_end]
-    main_video_files = video_files[main_start:main_end]
-    if not main_video_files:
-        main_video_files = video_files
-        main_video_ids = [r.video_id for r in results]
-        main_video_clips = [r.clip_info for r in results]
-    else:
-        main_video_ids = [r.video_id for r in main_results]
-        main_video_clips = [r.clip_info for r in main_results]
+    # 템플릿은 병합과 변환 작업 관리에만 포함한다. 이력·백업·보관은 본편 기준이다.
+    start = 1 if assembly.template_intro_file is not None else 0
+    main_results = results[start : start + len(assembly.main_video_files)]
+    main_clips = list(zip(main_results, assembly.main_video_files, strict=True))
 
     run_hooks(
         validated_args.hooks,
         "on_transcode",
         context=HookContext(
-            input_paths=tuple(vf.path for vf in video_files),
+            input_paths=tuple(vf.path for vf in assembly.video_files),
             output_path=results[0].output_path if results else None,
         ),
     )
 
-    # 알림: 트랜스코딩 완료
-    if notifier:
+    if context.notifier:
         from tubearchive.infra.notification import transcode_complete_event
 
-        notifier.notify(
+        context.notifier.notify(
             transcode_complete_event(
                 file_count=len(main_results),
                 total_duration=sum(r.clip_info.duration for r in main_results),
             )
         )
 
-    # 3. 병합
-    logger.info("Merging videos...")
-    output_path = _resolve_output_path(validated_args)
-    final_path = Merger(temp_dir=temp_dir).merge(
-        [r.output_path for r in results],
-        output_path,
-        overwrite=scan is None,
-    )
-    logger.info(f"Final output: {final_path}")
-
-    run_hooks(
-        validated_args.hooks,
-        "on_merge",
-        context=HookContext(
-            output_path=final_path,
-            input_paths=tuple(vf.path for vf in video_files),
-        ),
-    )
-
-    # 알림: 병합 완료
-    if notifier:
-        from tubearchive.infra.notification import merge_complete_event
-
-        notifier.notify(
-            merge_complete_event(
-                output_path=str(final_path),
-                file_count=len(main_results),
-                total_size_bytes=final_path.stat().st_size if final_path.exists() else 0,
-            )
-        )
-
-    # 3.4 후처리: 라우드니스 정규화 → BGM 믹싱 → 자막 → 화질 리포트 (순서 중요)
+    final_path = _merge_videos(assembly, results, validated_args, context, overwrite=scan is None)
     _apply_post_merge_processing(
         final_path,
-        temp_dir,
+        assembly.temp_dir,
         validated_args,
-        main_video_files,
+        assembly.main_video_files,
         main_results,
         generated_subtitle_paths,
     )
 
-    # 4. DB 저장 및 Summary 생성
     summary, merge_job_id = save_merge_job_to_db(
         final_path,
-        main_video_clips,
+        [r.clip_info for r in main_results],
         validated_args.targets,
-        main_video_ids,
-        groups=groups,
+        [r.video_id for r in main_results],
+        groups=assembly.groups,
     )
-
     context.merge_job_id = merge_job_id
-
-    # 4.1 프로젝트 연결 (--project 옵션 시)
     if validated_args.project and merge_job_id is not None:
         _link_merge_job_to_project(validated_args.project, merge_job_id)
 
-    # 4.5 썸네일 생성 (비필수)
-    if generated_thumbnail_paths is not None:
-        generated_thumbnail_paths.clear()
-
-    if validated_args.thumbnail:
-        thumbnail_paths = _generate_thumbnails(final_path, validated_args)
-        if generated_thumbnail_paths is not None:
-            generated_thumbnail_paths.extend(thumbnail_paths)
-        if thumbnail_paths:
-            print(f"\n🖼️  썸네일 {len(thumbnail_paths)}장 생성:")
-            for tp in thumbnail_paths:
-                print(f"  - {tp}")
-
-    # 4.6 영상 분할 (비필수)
-    split_files = _run_splitting(final_path, validated_args, merge_job_id)
-
-    # 4.7 타임랩스 생성 (비필수)
-    timelapse_path: Path | None = None
-    if validated_args.timelapse_speed:
-        timelapse_path = _generate_timelapse(final_path, validated_args)
-        if timelapse_path:
-            print(f"\n⏩ 타임랩스 ({validated_args.timelapse_speed}x) 생성:")
-            print(f"  - {timelapse_path}")
-
-    # 4.8 클라우드 백업 (결과물 + 옵션에 따라 원본)
-    video_paths_for_archive = [
-        (r.video_id, vf.path) for r, vf in zip(main_results, main_video_files, strict=True)
-    ]
+    split_files, timelapse_path = _generate_additional_outputs(
+        final_path, validated_args, merge_job_id, generated_thumbnail_paths
+    )
+    video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
     if validated_args.backup_remote:
         original_for_backup = (
             [path for _, path in video_paths_for_archive] if validated_args.backup_all else []
@@ -832,39 +831,11 @@ def run_pipeline(
             merge_job_id=merge_job_id,
         )
 
-    # 5. 임시 파일 정리 및 DB 상태 업데이트 (--keep-temp와 무관하게 항상 실행)
-    merged_outputs = []
-    for result in results:
-        if result.job_id is None:
-            logger.warning(
-                "Skipping merged status for video_id=%s: missing job_id", result.video_id
-            )
-            continue
-        merged_outputs.append((result.job_id, result.output_path))
-    if scan is not None:
-        try:
-            scan.check_sources()
-        except OSError, ValueError:
-            # 병합은 끝났으나 원본이 교체됐다. 다음 실행에서 이전 변환본을 재사용하지 않는다.
-            _mark_transcoding_jobs_merged(merged_outputs, fingerprints={})
-            raise
-        fingerprints = {
-            r.job_id: scan.fingerprints[vf.path]
-            for r, vf in zip(main_results, main_video_files, strict=True)
-            if r.job_id is not None and vf.path in scan.fingerprints
-        }
-        _mark_transcoding_jobs_merged(merged_outputs, fingerprints=fingerprints)
-    else:
-        _mark_transcoding_jobs_merged(merged_outputs)
+    _record_merged_jobs(results, main_clips, scan)
     if not validated_args.keep_temp:
-        _cleanup_temp(temp_dir, results, final_path)
-
-    # 5.5 원본 파일 아카이빙 (CLI 옵션 또는 config 정책)
+        _cleanup_temp(assembly.temp_dir, results, final_path)
     _archive_originals(video_paths_for_archive, validated_args)
-
-    # 6. Summary 출력
     _print_summary(summary)
-
     return final_path
 
 
