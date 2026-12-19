@@ -201,3 +201,75 @@ def test_skipping_one_input_cannot_replace_existing_merge(source: Path) -> None:
     assert error.value.code == 1
     assert output.read_bytes() == b"merged"
     assert not source.with_name("state.db").exists()
+
+
+@pytest.mark.parametrize("from_env", [False, True])
+def test_report_uses_the_configured_database_without_writing(
+    source: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    from_env: bool,
+) -> None:
+    config = source.with_name("config.toml")
+    db = source.with_name("state.db" if from_env else "configured.db")
+    if not from_env:
+        monkeypatch.delenv("TUBEARCHIVE_DB_PATH")
+    config.write_text(f"[general]\ndb_path = '{source.with_name('configured.db')}'\n")
+    save_history(db)
+    before = db.read_bytes()
+    with patch("tubearchive.domain.media.scanner.scan_fingerprint", return_value=fingerprint()):
+        invoke("--check-duplicates", "--config", str(config), str(source))
+    assert "이전 처리" in capsys.readouterr().out
+    assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "extra, existing",
+    [
+        ([], "out.mp4"),
+        (["--timelapse", "2x"], "out_timelapse_2x.mp4"),
+        (["--subtitle", "--subtitle-burn"], "out_subtitled.mp4"),
+    ],
+)
+@pytest.mark.parametrize("preview", [False, True])
+def test_duplicate_run_protects_existing_video_even_when_every_input_is_new(
+    source: Path, extra: list[str], existing: str, preview: bool
+) -> None:
+    old = source.with_name(existing)
+    old.write_bytes(b"older merge")
+    args = ["--skip-duplicates", "-o", str(source.with_name("out.mp4")), *extra, str(source)]
+    if preview:
+        args.insert(0, "--dry-run")
+    with (
+        patch("tubearchive.domain.media.scanner.scan_fingerprint", return_value=fingerprint()),
+        patch(
+            "tubearchive.app.cli.pipeline._prepare_video_assembly", side_effect=AssertionError
+        ) as prepare,
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.main.run_hooks"),
+        patch("sys.argv", ["tubearchive", *args]),
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    prepare.assert_not_called()
+    assert error.value.code == 1
+    assert old.read_bytes() == b"older merge"
+    assert not source.with_name("state.db").exists()
+
+
+def test_equal_timestamps_keep_the_same_first_copy(
+    source: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import datetime
+
+    for i in range(10):
+        source.with_name(f"clip{i}.mp4").write_bytes(source.read_bytes())
+    with (
+        patch(
+            "tubearchive.domain.media.scanner._get_creation_time", return_value=datetime(2026, 1, 1)
+        ),
+        patch("tubearchive.domain.media.scanner.scan_fingerprint", return_value=fingerprint()),
+    ):
+        for options in (["--check-duplicates"], ["--skip-duplicates", "--dry-run"]):
+            invoke(*options, str(source.parent))
+            assert f"그룹 1 · {source.resolve()} " in capsys.readouterr().out

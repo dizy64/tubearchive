@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tubearchive.app.cli.parser import DEFAULT_DUPLICATE_THRESHOLD, NON_PIPELINE_COMMANDS
 from tubearchive.app.cli.validators import ValidatedArgs
-from tubearchive.config import AppConfig
+from tubearchive.config import AppConfig, apply_config_to_env
 from tubearchive.domain.media import scanner
 from tubearchive.domain.media.fingerprint import Fingerprint
 from tubearchive.domain.models.video import VideoFile
@@ -129,7 +129,7 @@ def find_duplicates(videos: list[VideoFile], threshold: float, *, skip: bool) ->
 def handle_duplicate_options(
     args: argparse.Namespace, config: AppConfig, provided: frozenset[str], *, master: bool
 ) -> bool:
-    """조회 경로는 실제 처리용 환경변수·훅·감시·업로드 설정을 적용하기 전에 끝낸다."""
+    """조회를 수행할 때는 DB 설정을 적용하되 훅·감시·업로드는 시작하지 않는다."""
     if not provided.intersection(
         {"--check-duplicates", "--skip-duplicates", "--duplicate-threshold"}
     ):
@@ -161,6 +161,8 @@ def handle_duplicate_options(
         raise ValueError("중복 조회에는 입력과 필터, 정렬, 임계값만 지정할 수 있습니다.")
 
     from tubearchive.app.cli.pipeline import _apply_ordering
+
+    apply_config_to_env(config)
 
     try:
         targets = [Path(target).expanduser() for target in args.targets]

@@ -171,8 +171,8 @@ def scan_videos(targets: list[Path]) -> list[VideoFile]:
     # VideoFile 객체 생성
     videos = [_create_video_file(path) for path in video_paths]
 
-    # 생성 시간 순 정렬
-    videos.sort(key=lambda v: v.creation_time)
+    # 생성 시간이 같은 복사본도 조회와 실행에서 같은 파일을 먼저 선택한다.
+    videos.sort(key=lambda v: (v.creation_time, v.path))
 
     return videos
 

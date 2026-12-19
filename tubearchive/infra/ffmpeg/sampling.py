@@ -1,5 +1,6 @@
 """영상 지문용 프레임과 스트림별 비교 정보 추출."""
 
+import hashlib
 import json
 import math
 import re
@@ -15,7 +16,7 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type",
+            "format=duration:stream=codec_type,start_time,duration,nb_frames:stream_disposition=attached_pic",
             "-of",
             "json",
             str(path),
@@ -25,10 +26,27 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
         timeout=30,
     )
     info = json.loads(probe.stdout)
-    duration = float(info.get("format", {}).get("duration", "nan"))
+    videos = [
+        stream
+        for stream in info.get("streams", [])
+        if stream.get("codec_type") == "video"
+        and not stream.get("disposition", {}).get("attached_pic")
+    ]
+    if len(videos) != 1:
+        raise ValueError("단일 영상 트랙을 확인할 수 없습니다.")
+    video = videos[0]
+    duration = float(video.get("duration", info.get("format", {}).get("duration", "nan")))
     if not math.isfinite(duration) or not 0.001 <= duration < 10**9:
         raise ValueError("영상 길이가 올바르지 않습니다.")
-    audio_count = sum(s.get("codec_type") == "audio" for s in info.get("streams", []))
+    frame_count = int(video.get("nb_frames", 0))
+    last = duration * (frame_count - 1) / frame_count if frame_count > 0 else duration
+    offsets = []
+    for stream in info["streams"]:
+        if stream.get("codec_type") == "audio":
+            offset = float(stream.get("start_time", "nan")) - float(video.get("start_time", "nan"))
+            if not math.isfinite(offset) or abs(offset) >= 10**9:
+                raise ValueError("오디오와 영상의 상대 시작 시각을 확인할 수 없습니다.")
+            offsets.append(round(offset * 1000))
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
     frames = []
     for position in (0.1, 0.3, 0.5, 0.7, 0.9):
@@ -36,7 +54,7 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
             [
                 *command,
                 "-ss",
-                f"{duration * position:.6f}",
+                f"{min(last, duration * position):.6f}",
                 "-i",
                 str(path),
                 "-map",
@@ -87,6 +105,9 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
         if not match or int(match[1]) != len(streams):
             raise ValueError("스트림 해시를 읽을 수 없습니다.")
         streams.append(match[2].decode("ascii"))
-    if len(streams) != 1 + audio_count:
+    if len(streams) != 1 + len(offsets):
         raise ValueError("일부 스트림만 읽혔습니다.")
+    # 동일한 오디오 패킷이라도 영상과의 싱크가 바뀌면 별개로 보존한다.
+    for index, offset_ms in enumerate(offsets, 1):
+        streams[index] = hashlib.sha256(f"{offset_ms}:{streams[index]}".encode()).hexdigest()
     return round(duration * 1000), frames, tuple(streams)

@@ -171,6 +171,7 @@ def direct_upload_if_single(args: ValidatedArgs) -> bool:
     """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
     return (
         args.upload
+        and not args.skip_duplicates
         and args.external_audio_path is None
         and args.external_audio_dir is None
         and args.template_intro is None

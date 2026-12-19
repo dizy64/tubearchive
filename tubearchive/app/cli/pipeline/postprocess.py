@@ -326,6 +326,14 @@ def _generate_thumbnails(
         return []
 
 
+def subtitle_burn_path(video: Path) -> Path:
+    return video.with_name(f"{video.stem}_subtitled{video.suffix}")
+
+
+def timelapse_output_path(video: Path, speed: int, directory: Path | None) -> Path:
+    return (directory or video.parent) / f"{video.stem}_timelapse_{speed}x{video.suffix}"
+
+
 def _apply_subtitle_burn(
     input_path: Path,
     subtitle_path: Path,
@@ -333,7 +341,7 @@ def _apply_subtitle_burn(
     """자막을 비디오에 하드코딩한다."""
     from tubearchive.domain.media.subtitle import build_subtitle_filter
 
-    output_path = input_path.with_name(f"{input_path.stem}_subtitled{input_path.suffix}")
+    output_path = subtitle_burn_path(input_path)
     subtitle_filter = build_subtitle_filter(subtitle_path)
 
     logger.info("Applying hardcoded subtitle: %s", output_path.name)
@@ -430,11 +438,9 @@ def _generate_timelapse(
     if validated_args.timelapse_speed is None:
         return None
 
-    # 출력 경로 생성
-    stem = video_path.stem
-    suffix = video_path.suffix
-    output_dir = validated_args.output_dir or video_path.parent
-    output_path = output_dir / f"{stem}_timelapse_{validated_args.timelapse_speed}x{suffix}"
+    output_path = timelapse_output_path(
+        video_path, validated_args.timelapse_speed, validated_args.output_dir
+    )
 
     try:
         logger.info(f"Generating {validated_args.timelapse_speed}x timelapse: {output_path.name}")
