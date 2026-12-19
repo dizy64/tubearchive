@@ -239,9 +239,9 @@ class TranscodingJobRepository:
         return self._row_to_job(row)
 
     def get_by_video_id(self, video_id: int) -> list[TranscodingJob]:
-        """video_id로 작업 조회."""
+        """영상의 작업을 최신순으로 조회한다. 같은 초에 생성된 작업은 큰 ID가 먼저다."""
         cursor = self.conn.execute(
-            "SELECT * FROM transcoding_jobs WHERE video_id = ? ORDER BY created_at DESC",
+            "SELECT * FROM transcoding_jobs WHERE video_id = ? ORDER BY created_at DESC, id DESC",
             (video_id,),
         )
         return [self._row_to_job(row) for row in cursor.fetchall()]
