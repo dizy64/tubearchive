@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
+from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.pipeline.io_utils import _get_media_duration, _has_audio_stream
 from tubearchive.app.cli.pipeline.transcode import TranscodeResult
 from tubearchive.app.cli.validators import ValidatedArgs
@@ -25,6 +26,8 @@ def _apply_post_merge_processing(
     main_video_files: list[VideoFile],
     main_results: list[TranscodeResult],
     generated_subtitle_paths: list[Path] | None,
+    *,
+    context: PipelineContext | None = None,
 ) -> None:
     """병합 결과물에 라우드니스 정규화·BGM·자막·화질 리포트를 순서대로 적용한다.
 
@@ -34,6 +37,7 @@ def _apply_post_merge_processing(
     순서가 중요하다: loudnorm은 BGM보다 먼저 수행해야 정규화된 원본 오디오에
     BGM 비율이 의도대로 적용된다.
     """
+    context = context or PipelineContext()
     # 라우드니스 정규화 (옵션) — 병합 결과 전체에 1회 적용.
     # 클립별이 아닌 한 번에 측정/정규화하므로 클립 간 상대 라우드니스가 보존된다.
     if validated_args.normalize_audio:
@@ -53,6 +57,7 @@ def _apply_post_merge_processing(
 
     # BGM 믹싱 (옵션)
     if validated_args.bgm_path:
+        context.check_cancelled()
         logger.info("Applying BGM mixing...")
         temp_bgm_output = temp_dir / f"bgm_mixed_{final_path.name}"
         bgm_mixed_path = _apply_bgm_mixing(
@@ -68,6 +73,7 @@ def _apply_post_merge_processing(
 
     # 자막 생성/하드코딩 (선택)
     if validated_args.subtitle:
+        context.check_cancelled()
         from tubearchive.domain.media.subtitle import generate_subtitles
 
         logger.info("Generating subtitles for merged output...")
@@ -86,6 +92,7 @@ def _apply_post_merge_processing(
             generated_subtitle_paths.append(subtitle_path)
 
         if validated_args.subtitle_burn:
+            context.check_cancelled()
             logger.info("Applying hardcoded subtitles...")
             burned_path = _apply_subtitle_burn(
                 input_path=final_path,
@@ -96,6 +103,7 @@ def _apply_post_merge_processing(
 
     # 화질 리포트 출력 (선택)
     if validated_args.quality_report:
+        context.check_cancelled()
         _print_quality_report(main_video_files, main_results)
 
 

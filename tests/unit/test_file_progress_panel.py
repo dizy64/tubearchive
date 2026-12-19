@@ -171,3 +171,37 @@ async def test_stage_speed_disk_and_pending_server_confirmation() -> None:
         panel.handle_event(StageEvent("upload", "cancelled"))
         assert "업로드 취소" in str(stages.render())
         assert "업로드 완료" not in str(stages.render())
+
+
+@pytest.mark.asyncio
+async def test_compact_dashboard_shows_latest_rows_and_file_count() -> None:
+    from textual.widgets import Label
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.screens.pipeline import PipelinePane
+    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel, _FileRow
+    from tubearchive.shared.progress import ProgressInfo, format_time
+
+    app = TubeArchiveApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        pane = app.query_one(PipelinePane)
+        pane._show_progress_view()
+        panel = pane.query_one(FileProgressPanel)
+        panel.start()
+        for index in range(14):
+            name = "촬영" * 20 + f"-{index}.mp4"
+            panel.handle_event(FileStartEvent(name, index, 14))
+            if index < 12:
+                panel.handle_event(FileDoneEvent(f"video-{index}.mp4", index, True))
+        info = ProgressInfo(30, 3000, 10000, 42.2)
+        panel.handle_event(FileProgressEvent(name, 13, info))
+        await pilot.pause()
+        visible = panel.query(_FileRow).last().render_line(0).text
+        assert f"42.2 fps  ETA {format_time(info.calculate_eta())}" in visible
+        count = panel.query_one("#fp-file-count", Label)
+        assert "12/14" in str(count.render())
+        assert panel.query_one("#fp-log").region.height >= 3
+        assert panel.query_one("#fp-overall-bar").region.bottom <= panel.region.bottom
+        assert (
+            panel.query(_FileRow).last().region.bottom <= panel.query_one("#fp-files").region.bottom
+        )

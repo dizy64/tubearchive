@@ -623,7 +623,7 @@ async def test_upload_warning_uses_modal_and_escape_cancels(tmp_path: Path) -> N
     from tubearchive.app.tui.app import TubeArchiveApp
     from tubearchive.app.tui.bridge import build_validated_args
     from tubearchive.app.tui.models import TuiOptionState
-    from tubearchive.app.tui.screens.pipeline import _UploadPrompt
+    from tubearchive.app.tui.screens.pipeline import _PipelinePrompt
 
     source = tmp_path / "clip.mov"
     source.touch()
@@ -643,16 +643,16 @@ async def test_upload_warning_uses_modal_and_escape_cancels(tmp_path: Path) -> N
             worker = pane._run_pipeline_worker(args, None)
             for _ in range(20):
                 await pilot.pause(0.05)
-                if isinstance(app.screen, _UploadPrompt) or worker.is_finished:
+                if isinstance(app.screen, _PipelinePrompt) or worker.is_finished:
                     break
-            assert isinstance(app.screen, _UploadPrompt)
+            assert isinstance(app.screen, _PipelinePrompt)
             assert "YouTube" in app.screen.message
             await pilot.press("y", "enter")
             for _ in range(20):
                 await pilot.pause(0.05)
-                if isinstance(app.screen, _UploadPrompt) or worker.is_finished:
+                if isinstance(app.screen, _PipelinePrompt) or worker.is_finished:
                     break
-            assert isinstance(app.screen, _UploadPrompt)
+            assert isinstance(app.screen, _PipelinePrompt)
             assert "업로드 크기 확인" in app.screen.message
             await pilot.press("escape")
             await worker.wait()

@@ -123,6 +123,15 @@ class CLIArgumentParser(argparse.ArgumentParser):
             option = argument.split("=", 1)[0]
             if option in self._option_string_actions:
                 provided.add(option)
+            elif option.startswith("-") and not option.startswith("--"):
+                # 붙여 쓴 단축 옵션(-j2, -vo파일)은 값이 시작되는 지점까지만 읽는다.
+                for flag in option[1:]:
+                    action = self._option_string_actions.get("-" + flag)
+                    if action is None:
+                        break
+                    provided.add("-" + flag)
+                    if action.nargs != 0:
+                        break
             elif option.startswith("--"):
                 matches = [key for key in self._option_string_actions if key.startswith(option)]
                 if len(matches) == 1:

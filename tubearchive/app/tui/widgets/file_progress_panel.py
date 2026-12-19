@@ -14,6 +14,7 @@ import time
 from typing import Literal
 
 from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
@@ -70,19 +71,22 @@ class _FileRow(Static):
         self._fps = ""
         self._last_refresh = 0.0
 
-    def render(self) -> str:
-        icon = _ICONS[self._status]
+    def render(self) -> Text:
         color = _COLORS[self._status]
-        name = escape(self._filename[:40])
         if self._status == "processing":
-            pct = f"{self._percent:3d}%"
             eta = f"  ETA {self._eta}" if self._eta else ""
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]{pct}{self._fps}{eta}[/]"
-        if self._status == "done":
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]완료[/]"
-        if self._status == "error":
-            return f"[{color}]{icon}[/]  {name:<42} [{color}]오류[/]"
-        return f"[{color}]{icon}[/]  {name}"
+            status = f"{self._percent:3d}%{self._fps}{eta}"
+        else:
+            status = {"done": "완료", "error": "오류", "pending": ""}[self._status]
+        row = Text(f"{_ICONS[self._status]}  ", style=color, no_wrap=True)
+        # 한글 파일명도 실제 터미널 칸 수로 잘라 속도와 ETA 자리를 남긴다.
+        suffix = Text(f"  {status}", style=color)
+        width = max(1, self.content_size.width - row.cell_len - suffix.cell_len)
+        name = Text(self._filename, style="default")
+        name.truncate(min(42, width), overflow="ellipsis", pad=True)
+        row.append_text(name)
+        row.append_text(suffix)
+        return row
 
     def mark_processing(self) -> None:
         self._status = "processing"
@@ -116,13 +120,12 @@ class FileProgressPanel(Widget):
         padding: 0 1;
     }
     #fp-header {
-        height: 2;
-        align: left middle;
-        margin-bottom: 1;
+        height: auto;
+        max-height: 2;
     }
     #fp-files {
         height: auto;
-        max-height: 12;
+        max-height: 45%;
     }
     #fp-overall-bar {
         width: 1fr;
@@ -228,6 +231,7 @@ class FileProgressPanel(Widget):
         if self._files_container is None:
             self._files_container = self.query_one("#fp-files", VerticalScroll)
         self._files_container.remove_children()
+        self._files_container.anchor()
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
         self._bar.display = False

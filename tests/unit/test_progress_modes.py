@@ -26,6 +26,7 @@ def test_dashboard_opens_selection_without_starting_pipeline(
         patch("sys.argv", ["tubearchive", *options, str(tmp_path), "--config", str(config)]),
         patch("sys.stdin.isatty", return_value=True),
         patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stderr.isatty", return_value=True),
         patch("tubearchive.app.tui.launch_tui") as launch,
         patch("tubearchive.app.cli.main.run_pipeline") as run,
     ):
@@ -40,6 +41,8 @@ def test_dashboard_opens_selection_without_starting_pipeline(
     "options",
     [
         ["--tui", "--upload"],
+        ["--tui", "-oexport.mp4"],
+        ["--tui", "-vj2"],
         ["--progress", "tui", "first", "second"],
         ["--tui", "--progress", "simple"],
         ["--tui", "--dry-run"],
@@ -51,6 +54,7 @@ def test_invalid_modes_do_not_ignore_other_arguments(options: list[str]) -> None
         patch("sys.argv", ["tubearchive", *options]),
         patch("sys.stdin.isatty", return_value=True),
         patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stderr.isatty", return_value=True),
         patch("tubearchive.app.tui.launch_tui") as launch,
         patch("tubearchive.app.cli.main.run_pipeline") as run,
         pytest.raises(SystemExit) as error,
@@ -61,10 +65,13 @@ def test_invalid_modes_do_not_ignore_other_arguments(options: list[str]) -> None
     run.assert_not_called()
 
 
-def test_explicit_dashboard_cannot_start_unattended(capsys) -> None:
+@pytest.mark.parametrize("redirect", ["stdin", "stdout", "stderr"])
+def test_explicit_dashboard_cannot_start_unattended(capsys, redirect: str) -> None:
     with (
         patch("sys.argv", ["tubearchive", "--tui"]),
-        patch("sys.stdin.isatty", return_value=False),
+        patch("sys.stdin.isatty", return_value=redirect != "stdin"),
+        patch("sys.stdout.isatty", return_value=redirect != "stdout"),
+        patch("sys.stderr.isatty", return_value=redirect != "stderr"),
         patch("tubearchive.app.tui.launch_tui") as launch,
         patch("tubearchive.app.cli.main.run_pipeline") as run,
         pytest.raises(SystemExit) as error,
@@ -80,6 +87,7 @@ def test_explicit_dashboard_cannot_start_unattended(capsys) -> None:
     ("mode", "options", "tty"),
     [
         ("tui", ["--progress", "simple"], True),
+        ("tui", ["-j2"], True),
         ("tui", [], False),
         ("rich", [], False),
         ("simple", ["--progress", "rich"], False),
@@ -145,3 +153,50 @@ def test_rich_displays_concurrent_files_and_failure(
     assert "스캔" in captured.err
     assert "변환" in captured.err and "실패" in captured.err
     assert "[a].mp4" in captured.err and "1/2" in captured.err
+
+
+def test_configured_watch_takes_priority_over_default_dashboard(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(f"[general]\nprogress = 'tui'\n[watch]\npaths = ['{tmp_path}']\n")
+    with (
+        patch.dict("os.environ"),
+        patch("sys.argv", ["tubearchive", "--config", str(config)]),
+        patch("sys.stdin.isatty", return_value=True),
+        patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stderr.isatty", return_value=True),
+        patch("tubearchive.app.tui.launch_tui") as launch,
+        patch("tubearchive.app.cli.main._run_watch_mode") as watch,
+    ):
+        main()
+    launch.assert_not_called()
+    watch.assert_called_once()
+
+
+def test_upload_elapsed_starts_after_merge() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from tubearchive.app.cli.progress import cli_progress
+
+    seconds = 0.0
+    text = StringIO()
+    console = Console(file=text, get_time=lambda: seconds, width=100)
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stderr.isatty", return_value=True),
+        patch("rich.console.Console", return_value=console),
+        cli_progress("rich") as report,
+    ):
+        assert report is not None
+        report(StageEvent("merge", "running"))
+        seconds = 5
+        report(StageEvent("merge", "done"))
+        report(StageEvent("upload", "running"))
+        seconds = 10
+        report(StageEvent("upload", "running", 100))
+        seconds = 12
+        report(StageEvent("upload", "running", 0))
+        seconds = 92
+        report(StageEvent("upload", "done"))
+    assert "0:01:27" in text.getvalue()

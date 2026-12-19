@@ -401,12 +401,83 @@ def test_tui_confirmation_precedes_playlist_and_upload(video: Path, send: MagicM
         TuiOptionState(upload=True, upload_privacy="private", upload_playlists=[" ", " target "]),
     )
     assert args.playlist == ["target"]
+    args.project = "Concert"
     with (
         patch("tubearchive.app.cli.upload.resolve_playlist_ids") as playlists,
         pytest.raises(PipelineCancelledError),
     ):
-        upload_pipeline_output(video, args, PipelineContext(prompt=prompt), [], [])
+        upload_pipeline_output(
+            video, args, PipelineContext(prompt=prompt, merge_job_id=_record_merge(video)), [], []
+        )
     message = prompt.call_args.args[0]
     assert video.name in message and "private" in message
+    assert "Concert" in message and "생성" in message
     playlists.assert_not_called()
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_cancel_after_transfer_keeps_id_without_further_requests(
+    video: Path, send: MagicMock, split: bool
+) -> None:
+    from threading import Event
+
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+
+    job_id = _record_merge(video, split=split)
+    args = create_parser().parse_args(["--upload", str(video), "--playlist", "dest"])
+    cancel = Event()
+    context = PipelineContext(cancel_event=cancel)
+
+    def transfer(**kwargs):
+        cancel.set()
+        return MagicMock(video_id="first-id")
+
+    send.side_effect = transfer
+    with (
+        patch("tubearchive.infra.youtube.uploader.YouTubeUploader") as uploader,
+        patch("tubearchive.infra.youtube.playlist.add_to_playlist") as add,
+        patch.object(upload, "run_hooks") as hooks,
+        pytest.raises(PipelineCancelledError),
+    ):
+        uploader.return_value.upload = send
+        upload._upload_after_pipeline(
+            video,
+            args,
+            merge_job_id=job_id,
+            context=context,
+            explicit_thumbnail=video,
+            subtitle_path=video,
+            hooks=HooksConfig(),
+        )
+
+    send.assert_called_once()
+    uploader.return_value.set_thumbnail.assert_not_called()
+    uploader.return_value.set_captions.assert_not_called()
+    add.assert_not_called()
+    hooks.assert_not_called()
+    with database_session() as conn:
+        if split:
+            assert SplitJobRepository(conn).get_by_merge_job_id(job_id)[0].youtube_ids == [
+                "first-id"
+            ]
+        else:
+            assert MergeJobRepository(conn).get_by_id(job_id).youtube_id == "first-id"
+
+
+@pytest.mark.parametrize("selection", [[], ["chosen"]])
+def test_tui_playlist_override_reaches_only_selected_destinations(
+    video: Path, send: MagicMock, selection: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.app.cli.context import PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    monkeypatch.setenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", "previous")
+    state = TuiOptionState(upload=True, upload_playlists=selection)
+    args = build_validated_args([video], state)
+    with patch("tubearchive.infra.youtube.playlist.add_to_playlist") as add:
+        upload_pipeline_output(video, args, PipelineContext(prompt=lambda _: "y"), [], [])
+    send.assert_called_once()
+    assert [call.args[1] for call in add.call_args_list] == selection

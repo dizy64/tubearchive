@@ -12,7 +12,7 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -130,7 +130,7 @@ class TuiOptionState:
 
     # YouTube
     upload_privacy: str = "unlisted"
-    upload_playlists: list[str] = field(default_factory=list)
+    upload_playlists: list[str] | None = None
 
 
 # ---------------------------------------------------------------------------

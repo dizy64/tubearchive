@@ -86,14 +86,19 @@ def cli_progress(mode: str) -> Iterator[Callable[[ProgressEvent], None] | None]:
             nonlocal completed, total
             if isinstance(event, StageEvent):
                 status = stage_status(event)
-                if event.stage == "transcode" and total:
+                if event.status == "running" and event.percent is None:
+                    progress.reset(
+                        stage, description=STAGE_LABELS[event.stage], total=100, status=status
+                    )
+                elif event.stage == "transcode" and total:
                     progress.update(stage, status=f"{completed}/{total} {status}")
                 else:
                     progress.update(
                         stage,
                         description=STAGE_LABELS[event.stage],
                         total=100,
-                        completed=100 if event.status == "done" else (event.percent or 0),
+                        # 각 파트가 100%를 보내도 전체 완료 전에는 Rich의 시계를 멈추지 않는다.
+                        completed=100 if event.status == "done" else min(event.percent or 0, 99),
                         status=status,
                     )
                 # 짧은 단계는 주기적인 화면 갱신 전에 끝날 수 있다.

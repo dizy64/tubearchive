@@ -292,11 +292,12 @@ def test_backup_copies_only_the_scanned_original(tmp_path: Path, source_state: s
             executor.return_value.copy.assert_called_once_with(output)
             archive.assert_not_called()
         else:
-            assert pipeline.run_pipeline(args) == output
+            context = pipeline.PipelineContext()
+            assert pipeline.run_pipeline(args, context=context) == output
             assert [c.args[0] for c in executor.return_value.copy.call_args_list] == [
                 output,
                 source,
             ]
-            archive.assert_called_once_with([(1, source)], args)
+            archive.assert_called_once_with([(1, source)], args, context=context)
     fingerprints = {17: "checked"} if source_state == "unchanged" else {}
     mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints=fingerprints)

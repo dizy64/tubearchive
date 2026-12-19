@@ -194,7 +194,7 @@ def upload_to_youtube(
             on_progress=on_progress,
         )
 
-        if thumbnail is not None:
+        if thumbnail is not None and not (context and context.cancelled):
             try:
                 uploader.set_thumbnail(result.video_id, thumbnail)
                 print("🖼️  썸네일 업로드 완료")
@@ -202,7 +202,7 @@ def upload_to_youtube(
                 logger.warning(f"Failed to set thumbnail for {result.video_id}: {e}")
                 print(f"⚠️  썸네일 업로드 실패: {e}")
 
-        if subtitle_path is not None:
+        if subtitle_path is not None and not (context and context.cancelled):
             try:
                 uploader.set_captions(
                     video_id=result.video_id,
@@ -231,6 +231,8 @@ def upload_to_youtube(
         # 플레이리스트에 추가
         if playlist_ids:
             for pid in playlist_ids:
+                if context and context.cancelled:
+                    break
                 try:
                     item_id = add_to_playlist(service, pid, result.video_id)
                     print(f"📋 플레이리스트에 추가됨: {pid} (item: {item_id})")
@@ -685,22 +687,26 @@ def _upload_after_pipeline(
         if not part.is_file():
             raise FileNotFoundError(f"분할 영상 파일을 찾을 수 없습니다: {part}")
 
+    project_name = getattr(args, "project", None)
     if context is not None:
         context.check_cancelled()
         if context.prompt:
             target = (
                 f"{output_path} (분할 {len(split_files)}개)" if split_files else str(output_path)
             )
-            answer = context.prompt(
-                f"YouTube에 업로드할까요? (y/N)\n{target}\n공개 범위 {args.upload_privacy}"
-            )
+            details = f"{target}\n공개 범위 {args.upload_privacy}"
+            if project_name and merge_job_id is not None:
+                details += (
+                    f"\n프로젝트 재생목록 '{project_name}'에 추가합니다."
+                    " 목록이 없으면 영상 전송 전에 같은 공개 범위로 생성합니다."
+                )
+            answer = context.prompt(f"YouTube에 업로드할까요? (y/N)\n{details}")
             if answer.lower() not in ("y", "yes"):
                 raise PipelineCancelledError("업로드를 취소했습니다.")
             context.check_cancelled()
     playlist_ids = resolve_playlist_ids(args.playlist)
 
     # 프로젝트 플레이리스트 자동 생성/사용
-    project_name = getattr(args, "project", None)
     if project_name and merge_job_id is not None:
         project_playlist_id = _get_or_create_project_playlist(
             project_name, merge_job_id, privacy=args.upload_privacy
@@ -743,6 +749,9 @@ def _upload_after_pipeline(
         if video_id:
             uploaded_ids = [video_id]
 
+    # 이미 전송한 영상의 ID를 저장한 후에 취소를 전달한다.
+    if context is not None:
+        context.check_cancelled()
     # 성공한 파트의 ID는 보존하되 전체 성공 시에만 완료를 알린다.
     if len(uploaded_ids) != (len(split_files) or 1):
         # 진행 화면에서는 일부 성공을 전체 완료로 표시하지 않는다.

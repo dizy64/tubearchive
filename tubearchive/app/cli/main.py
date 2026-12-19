@@ -42,6 +42,7 @@ from tubearchive.config import (
     AppConfig,
     apply_config_to_env,
     get_default_config_path,
+    get_default_watch_paths,
     load_config,
 )
 from tubearchive.domain.media.hooks import HookContext, HookEvent, run_hooks
@@ -371,12 +372,18 @@ def main() -> None:
                 and len(args.targets) <= 1
                 and parser.provided_options <= {"--tui", "--progress", "--config"}
             )
-            interactive = sys.stdin.isatty() and sys.stdout.isatty()
+            interactive = sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
             if args.progress == "tui" and not compatible:
                 parser.error("tui는 경로 한 개와 --config만 지원합니다.")
             if args.progress == "tui" and not interactive:
                 parser.error("tui에는 대화형 터미널이 필요합니다.")
-            if compatible and interactive:
+            if (
+                compatible
+                and interactive
+                and (
+                    args.progress == "tui" or not (config.watch.paths or get_default_watch_paths())
+                )
+            ):
                 _open_dashboard(parser, args.targets[0] if args.targets else None, config)
                 return
         if handle_duplicate_options(args, config, parser.provided_options, master=master_mode):

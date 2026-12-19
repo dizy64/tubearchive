@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from threading import Event
 from typing import TYPE_CHECKING, Literal
 
+from tubearchive.app.cli.duplicates import AllVideosSkippedError
+
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
     from tubearchive.shared.progress import ProgressInfo
@@ -76,8 +78,12 @@ class PipelineContext:
             except Exception:
                 logging.getLogger(__name__).debug("Progress callback failed", exc_info=True)
 
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event is not None and self.cancel_event.is_set()
+
     def check_cancelled(self) -> None:
-        if self.cancel_event is not None and self.cancel_event.is_set():
+        if self.cancelled:
             raise PipelineCancelledError("사용자가 작업을 취소했습니다.")
 
     @contextmanager
@@ -87,8 +93,10 @@ class PipelineContext:
             self.check_cancelled()
             self.emit(StageEvent(name, "running"))
             yield
-            if name in ("scan", "transcode"):
-                self.check_cancelled()
+            self.check_cancelled()
+        except AllVideosSkippedError:
+            self.emit(StageEvent(name, "skipped"))
+            raise
         except KeyboardInterrupt, PipelineCancelledError:
             self.emit(StageEvent(name, "cancelled"))
             raise

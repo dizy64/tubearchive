@@ -88,12 +88,12 @@ class _TuiLogHandler(logging.Handler):
 # ---------------------------------------------------------------------------
 
 
-class _UploadPrompt(ModalScreen[str | None]):
-    """업로드 확인과 썸네일 번호를 터미널 입력 대신 화면에서 받는다."""
+class _PipelinePrompt(ModalScreen[str | None]):
+    """실행 중 정렬 명령과 확인 응답을 화면에서 받는다."""
 
     DEFAULT_CSS = """
-    _UploadPrompt { align: center middle; }
-    _UploadPrompt > Vertical {
+    _PipelinePrompt { align: center middle; }
+    _PipelinePrompt > Vertical {
         width: 72; max-width: 98%; height: auto; max-height: 90%;
         border: round $accent; background: $surface; padding: 1 2; overflow-y: auto;
     }
@@ -107,7 +107,7 @@ class _UploadPrompt(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label(self.message, markup=False)
-            yield Input(placeholder="입력 후 Enter")
+            yield Input(placeholder="입력 후 Enter · Esc로 작업 취소")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.dismiss(event.value.strip())
@@ -473,10 +473,10 @@ class PipelinePane(Widget):
 
         def _prompt(message: str) -> str:
             reply: str | None = self.app.call_from_thread(
-                self.app.push_screen_wait, _UploadPrompt(message)
+                self.app.push_screen_wait, _PipelinePrompt(message)
             )
             if reply is None:
-                raise PipelineCancelledError("업로드를 취소했습니다.")
+                raise PipelineCancelledError("작업을 취소했습니다.")
             return reply
 
         writer = _TuiWriter(_safe_append)

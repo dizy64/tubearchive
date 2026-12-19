@@ -12,6 +12,7 @@ from tubearchive.app.cli.context import (
     FileDoneEvent,
     FileProgressEvent,
     FileStartEvent,
+    PipelineCancelledError,
     PipelineContext,
 )
 from tubearchive.app.cli.pipeline.io_utils import _emit_progress
@@ -377,12 +378,16 @@ def _transcode_parallel(
                 )
             ] = i
 
+        cancelled: PipelineCancelledError | None = None
         first_error: Exception | None = None
         for completed, future in enumerate(as_completed(futures), start=1):
             idx = futures[future]
             path = video_files[idx].path
             try:
                 results[idx] = future.result()
+            except PipelineCancelledError as exc:
+                cancelled = exc
+                continue
             except Exception as e:
                 logger.error("Failed to transcode %s: %s", path, e)
                 if first_error is None:
@@ -403,6 +408,8 @@ def _transcode_parallel(
             )
         if first_error is not None:
             raise first_error
+        if cancelled is not None:
+            raise cancelled
 
     return [results[i] for i in range(total_count)]
 
@@ -456,6 +463,8 @@ def _transcode_sequential(
                 results.append(result)
                 if progress is not None:
                     progress.finish_file()
+            except PipelineCancelledError:
+                raise
             except Exception:
                 _emit_progress(
                     context,

@@ -147,6 +147,7 @@ def _apply_ordering(
     validated_args: ValidatedArgs,
     *,
     allow_interactive: bool = True,
+    context: PipelineContext | None = None,
 ) -> list[VideoFile]:
     """필터링·정렬·인터랙티브 재정렬을 순차 적용한다.
 
@@ -175,7 +176,7 @@ def _apply_ordering(
         video_files = sort_videos(video_files, SortKey(validated_args.sort_key))
 
     if allow_interactive and validated_args.reorder:
-        video_files = interactive_reorder(video_files)
+        video_files = interactive_reorder(video_files, input_fn=context.prompt if context else None)
         if not video_files:
             raise ValueError("No files remaining after reorder")
 
@@ -526,7 +527,9 @@ def _run_splitting(
     return split_files
 
 
-def _scan_inputs(validated_args: ValidatedArgs) -> tuple[list[VideoFile], DuplicateScan | None]:
+def _scan_inputs(
+    validated_args: ValidatedArgs, context: PipelineContext
+) -> tuple[list[VideoFile], DuplicateScan | None]:
     """스캔과 정렬, 중복 제외를 끝낸 뒤 실제 처리할 입력을 검증한다."""
     logger.info("Scanning video files...")
     video_files = scan_videos(validated_args.targets)
@@ -539,7 +542,8 @@ def _scan_inputs(validated_args: ValidatedArgs) -> tuple[list[VideoFile], Duplic
     for video_file in video_files:
         logger.info(f"  - {video_file.path.name}")
 
-    video_files = _apply_ordering(video_files, validated_args)
+    context.check_cancelled()
+    video_files = _apply_ordering(video_files, validated_args, context=context)
     scan = None
     if validated_args.skip_duplicates:
         scan = _scan_for_deduplication(video_files, validated_args)
@@ -630,6 +634,7 @@ def _merge_videos(
         overwrite=overwrite,
     )
     logger.info(f"Final output: {final_path}")
+    context.check_cancelled()
 
     run_hooks(
         validated_args.hooks,
@@ -660,11 +665,13 @@ def _generate_additional_outputs(
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
     generated_thumbnail_paths: list[Path] | None,
+    context: PipelineContext,
 ) -> tuple[list[Path], Path | None]:
     """썸네일을 호출자에게 전달하고 백업 대상인 분할본과 타임랩스를 반환한다."""
     if generated_thumbnail_paths is not None:
         generated_thumbnail_paths.clear()
 
+    context.check_cancelled()
     if validated_args.thumbnail:
         thumbnail_paths = _generate_thumbnails(final_path, validated_args)
         if generated_thumbnail_paths is not None:
@@ -674,10 +681,12 @@ def _generate_additional_outputs(
             for tp in thumbnail_paths:
                 print(f"  - {tp}")
 
+    context.check_cancelled()
     split_files = _run_splitting(final_path, validated_args, merge_job_id)
 
     timelapse_path: Path | None = None
     if validated_args.timelapse_speed:
+        context.check_cancelled()
         timelapse_path = _generate_timelapse(final_path, validated_args)
         if timelapse_path:
             print(f"\n⏩ 타임랩스 ({validated_args.timelapse_speed}x) 생성:")
@@ -743,41 +752,43 @@ def run_pipeline(
         from tubearchive.app.cli.pipeline.audio_master import run_audio_master_pipeline
 
         return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
+    direct_source = None
     with context.stage("scan"):
         if validated_args.dry_run:
             _cmd_dry_run(validated_args)
         else:
-            video_files, scan = _scan_inputs(validated_args)
+            video_files, scan = _scan_inputs(validated_args, context)
+            context.check_cancelled()
             if validated_args.detect_silence:
                 _detect_silence_only(video_files, validated_args)
-    if validated_args.dry_run or validated_args.detect_silence:
+            elif len(video_files) == 1 and direct_upload_if_single(validated_args):
+                if validated_args.has_preset:
+                    raise PresetError(
+                        "단일 원본 직접 업로드에는 프리셋이 적용되지 않습니다. "
+                        "--upload 없이 먼저 처리한 뒤 결과 파일을 --upload-only로 전송하세요."
+                    )
+                direct_source = handle_single_file_upload(video_files[0], validated_args, context)
+                if validated_args.split_duration or validated_args.split_size:
+                    context.check_cancelled()
+                    _run_splitting(
+                        direct_source,
+                        validated_args,
+                        context.merge_job_id,
+                        output_parent=_resolve_output_path(validated_args).parent,
+                    )
+
+    if validated_args.dry_run or validated_args.detect_silence or direct_source is not None:
         context.emit(StageEvent("transcode", "skipped"))
         context.emit(StageEvent("merge", "skipped"))
+        if direct_source is not None:
+            return direct_source
         context.emit(StageEvent("upload", "skipped"))
         return Path()
-
-    # 중복을 빼고 하나만 남아도 처리 결과와 해당 영상의 병합 이력을 남긴다.
-    if len(video_files) == 1 and direct_upload_if_single(validated_args):
-        if validated_args.has_preset:
-            raise PresetError(
-                "단일 원본 직접 업로드에는 프리셋이 적용되지 않습니다. "
-                "--upload 없이 먼저 처리한 뒤 결과 파일을 --upload-only로 전송하세요."
-            )
-        context.emit(StageEvent("transcode", "skipped"))
-        context.emit(StageEvent("merge", "skipped"))
-        source = handle_single_file_upload(video_files[0], validated_args, context)
-        if validated_args.split_duration or validated_args.split_size:
-            _run_splitting(
-                source,
-                validated_args,
-                context.merge_job_id,
-                output_parent=_resolve_output_path(validated_args).parent,
-            )
-        return source
 
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
         results = _run_transcoding(assembly, validated_args, context)
+        context.check_cancelled()
 
         # 템플릿은 병합과 변환 작업 관리에만 포함한다. 이력·백업·보관은 본편 기준이다.
         start = 1 if assembly.template_intro_file is not None else 0
@@ -807,6 +818,7 @@ def run_pipeline(
         final_path = _merge_videos(
             assembly, results, validated_args, context, overwrite=scan is None
         )
+        context.check_cancelled()
         _apply_post_merge_processing(
             final_path,
             assembly.temp_dir,
@@ -814,7 +826,9 @@ def run_pipeline(
             assembly.main_video_files,
             main_results,
             generated_subtitle_paths,
+            context=context,
         )
+        context.check_cancelled()
 
         summary, merge_job_id = save_merge_job_to_db(
             final_path,
@@ -828,7 +842,7 @@ def run_pipeline(
             _link_merge_job_to_project(validated_args.project, merge_job_id)
 
         split_files, timelapse_path = _generate_additional_outputs(
-            final_path, validated_args, merge_job_id, generated_thumbnail_paths
+            final_path, validated_args, merge_job_id, generated_thumbnail_paths, context
         )
         video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
         if validated_args.backup_remote:
@@ -844,13 +858,14 @@ def run_pipeline(
                 validated_args=validated_args,
                 merge_job_id=merge_job_id,
                 scan=scan,
+                context=context,
             )
 
         _record_merged_jobs(results, main_clips, scan)
         if not validated_args.keep_temp:
             _cleanup_temp(assembly.temp_dir, results, final_path)
         context.check_cancelled()
-        _archive_originals(video_paths_for_archive, validated_args)
+        _archive_originals(video_paths_for_archive, validated_args, context=context)
     _print_summary(summary)
     return final_path
 
