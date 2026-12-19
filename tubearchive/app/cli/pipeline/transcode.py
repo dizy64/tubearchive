@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 from threading import Lock
 
@@ -113,17 +113,18 @@ class TranscodeResult:
 
     Attributes:
         output_path: 트랜스코딩된 임시 파일 경로
-        job_id: 병합에 사용할 변환 작업 ID
         video_id: DB ``videos`` 테이블 ID
         clip_info: 클립 메타데이터 (파일명, 길이, 기기명, 촬영시각)
         silence_segments: 무음 구간 리스트 (trim_silence 활성화 시)
+        job_id: 병합에 사용할 변환 작업 ID (기존 호출에서 생략 가능)
     """
 
     output_path: Path
     video_id: int
-    job_id: int
     clip_info: ClipInfo
     silence_segments: list[SilenceSegment] | None = None
+    _: KW_ONLY
+    job_id: int | None = None
 
 
 def _build_transcode_options(

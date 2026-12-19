@@ -383,9 +383,27 @@ class TestResumeManager:
         before, used, other_run, pending = [job_repo.create(sample_video_id) for _ in range(4)]
         for job_id in (before, used, other_run):
             job_repo.mark_completed(job_id, tmp_path / "same.mp4")
-        assert job_repo.mark_merged_by_job_ids([used, pending]) == 1
+        assert (
+            job_repo.mark_merged_results(
+                [(used, tmp_path / "same.mp4"), (pending, tmp_path / "same.mp4")]
+            )
+            == 1
+        )
         assert job_repo.get_by_id(used).status == JobStatus.MERGED
         assert job_repo.get_by_id(before).status == JobStatus.COMPLETED
         assert job_repo.get_by_id(other_run).status == JobStatus.COMPLETED
         assert job_repo.get_by_id(pending).status == JobStatus.PENDING
-        assert job_repo.mark_merged_by_job_ids([]) == 0
+        assert job_repo.mark_merged_results([]) == 0
+
+    def test_merge_does_not_claim_output_replaced_by_another_run(
+        self, job_repo: TranscodingJobRepository, tmp_path: Path, sample_video_id: int
+    ) -> None:
+        job_id = job_repo.create(sample_video_id)
+        used, latest = tmp_path / "A.mp4", tmp_path / "B.mp4"
+        job_repo.mark_completed(job_id, used)
+        job_repo.mark_completed(job_id, latest)
+
+        assert job_repo.mark_merged_results([(job_id, used)]) == 0
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == latest

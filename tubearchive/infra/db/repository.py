@@ -409,16 +409,18 @@ class TranscodingJobRepository:
         )
         return cursor.fetchall()
 
-    def mark_merged_by_job_ids(self, job_ids: list[int]) -> int:
-        """병합에 실제 사용한 완료 작업만 갱신한다."""
-        if not job_ids:
+    def mark_merged_results(self, results: list[tuple[int, Path]]) -> int:
+        """같은 작업 ID의 경로가 다른 실행에서 바뀌었으면 해당 완료본을 건드리지 않는다."""
+        if not results:
             return 0
-        placeholders = ",".join("?" * len(job_ids))
         with self.conn:
-            cursor = self.conn.execute(
+            cursor = self.conn.executemany(
                 "UPDATE transcoding_jobs SET status = ? "
-                f"WHERE id IN ({placeholders}) AND status = ?",
-                [JobStatus.MERGED.value, *job_ids, JobStatus.COMPLETED.value],
+                "WHERE id = ? AND temp_file_path = ? AND status = ?",
+                (
+                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value)
+                    for job_id, path in results
+                ),
             )
         return cursor.rowcount
 

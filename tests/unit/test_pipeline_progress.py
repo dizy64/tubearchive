@@ -174,7 +174,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.normalize_audio = False
 
         run_pipeline(args, context=ctx)
-        mark_merged.assert_called_once_with([93])
+        mark_merged.assert_called_once_with([(93, fake_result.output_path)])
 
     mock_notifier.notify.assert_called()
 
@@ -330,3 +330,16 @@ def test_transcode_parallel_emits_done_for_all_files_on_partial_failure(
     assert len(done_events) == 2
     success_flags = {e.file_index: e.success for e in done_events}
     assert False in success_flags.values(), "실패한 파일의 FileDoneEvent.success가 False여야 함"
+
+
+def test_transcode_result_preserves_public_constructor(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline import TranscodeResult
+    from tubearchive.domain.models.clip import ClipInfo
+
+    clip = ClipInfo(name="clip", duration=5.0, device=None, shot_time=None)
+    output = tmp_path / "out.mp4"
+    by_position = TranscodeResult(output, 1, clip, [])
+    assert by_position.clip_info == clip
+    assert by_position.silence_segments == []
+    by_name = TranscodeResult(output_path=output, video_id=1, clip_info=clip)
+    assert by_position.job_id is by_name.job_id is None

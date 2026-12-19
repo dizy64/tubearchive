@@ -805,7 +805,9 @@ def run_pipeline(
         )
 
     # 5. 임시 파일 정리 및 DB 상태 업데이트 (--keep-temp와 무관하게 항상 실행)
-    _mark_transcoding_jobs_merged([r.job_id for r in results])
+    _mark_transcoding_jobs_merged(
+        [(r.job_id, r.output_path) for r in results if r.job_id is not None]
+    )
     if not validated_args.keep_temp:
         _cleanup_temp(temp_dir, results, final_path)
 

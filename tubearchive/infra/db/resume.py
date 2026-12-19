@@ -46,7 +46,7 @@ class ResumeManager:
             return job.temp_file_path, job.id
 
         logger.info("Completed but temp file gone, marking as merged: %s", path)
-        self.job_repo.mark_merged_by_job_ids([job.id])
+        self.job_repo.mark_merged_results([(job.id, job.temp_file_path)])
         return None
 
     def prepare_transcode(self, video_id: int, output_path: Path) -> int:
