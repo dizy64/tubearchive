@@ -56,8 +56,8 @@ logger = logging.getLogger(__name__)
 
 
 def database_session() -> AbstractContextManager[sqlite3.Connection]:
-    """CLI의 기존 init_database 교체 지점은 유지하고 연결 관리는 DB 계층에 맡긴다."""
-    return _database_session(connect=init_database)
+    """기존 CLI처럼 with 진입 시점에 초기화 함수를 조회한다."""
+    return _database_session(connect=lambda: init_database())
 
 
 def safe_input(prompt: str) -> str:
