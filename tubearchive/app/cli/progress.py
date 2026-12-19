@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from tubearchive.app.cli.context import (
     FileDoneEvent,
@@ -60,13 +61,22 @@ def cli_progress(mode: str) -> Iterator[Callable[[ProgressEvent], None] | None]:
     from rich.console import Console
     from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn
 
-    with Progress(
-        TextColumn("{task.description}", markup=False),
-        BarColumn(),
-        TextColumn("{task.fields[status]}", markup=False),
-        TimeElapsedColumn(),
-        console=Console(stderr=True),
-    ) as progress:
+    stderr = sys.stderr
+    with (
+        Progress(
+            TextColumn("{task.description}", markup=False),
+            BarColumn(),
+            TextColumn("{task.fields[status]}", markup=False),
+            TimeElapsedColumn(),
+            console=Console(stderr=True),
+        ) as progress,
+        ExitStack() as restore,
+    ):
+        # 로깅은 Rich가 표준 오류를 교체하기 전에 설정되므로 진행 막대 위에 출력하도록 연결한다.
+        for handler in logging.getLogger().handlers:
+            if isinstance(handler, logging.StreamHandler) and handler.stream is stderr:
+                handler.setStream(sys.stderr)
+                restore.callback(handler.setStream, stderr)
         files: dict[int, TaskID] = {}
         stage = progress.add_task("준비", status="대기", total=None)
         completed = 0
@@ -86,6 +96,9 @@ def cli_progress(mode: str) -> Iterator[Callable[[ProgressEvent], None] | None]:
                         completed=100 if event.status == "done" else (event.percent or 0),
                         status=status,
                     )
+                # 짧은 단계는 주기적인 화면 갱신 전에 끝날 수 있다.
+                if event.percent is None:
+                    progress.refresh()
             elif isinstance(event, FileStartEvent):
                 total = event.total_files
                 progress.update(stage, total=total, status=f"{completed}/{total}")

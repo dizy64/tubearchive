@@ -18,6 +18,9 @@ CLI로 반복 작업을 자동화하고, TUI 대시보드로 파일 선택·옵�
 # 인터랙티브 대시보드
 tubearchive tui ~/Videos/Trip2026/
 
+# 터미널에서 파일별 진행률을 보며 병합
+tubearchive --progress rich ~/Videos/Trip2026/
+
 # CLI 자동 병합
 tubearchive ~/Videos/Trip2026/ --normalize-audio --thumbnail
 ```

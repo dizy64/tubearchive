@@ -109,8 +109,9 @@ def test_plain_output_for_override_or_redirect(
 
 @pytest.mark.parametrize("options", [[], ["--progress", "rich"]])
 def test_rich_displays_concurrent_files_and_failure(
-    tmp_path: Path, options: list[str], capsys
+    tmp_path: Path, options: list[str], capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
     config = tmp_path / "config.toml"
     configured = "simple" if options else "rich"
     config.write_text(f'[general]\nprogress = "{configured}"\n')
@@ -119,6 +120,8 @@ def test_rich_displays_concurrent_files_and_failure(
 
     def render(*args, context, **kwargs):
         emit = context.on_progress
+        emit(StageEvent("scan", "running"))
+        emit(StageEvent("scan", "done"))
         emit(StageEvent("transcode", "running"))
         emit(FileStartEvent("[a].mp4", 0, 2))
         emit(FileStartEvent("b.mp4", 1, 2))
@@ -139,5 +142,6 @@ def test_rich_displays_concurrent_files_and_failure(
     assert error.value.code == 1
     captured = capsys.readouterr()
     assert "완료!" not in captured.out
+    assert "스캔" in captured.err
     assert "변환" in captured.err and "실패" in captured.err
     assert "[a].mp4" in captured.err and "1/2" in captured.err
