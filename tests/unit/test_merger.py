@@ -569,6 +569,60 @@ class TestMerger:
         assert source.samefile(alias)
         assert source.read_bytes() == b"original"
 
+    def test_output_lookup_failure_keeps_existing_file(
+        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import errno
+        import os
+
+        source = tmp_path / "clip.mp4"
+        source.write_bytes(b"new")
+        out = tmp_path / "output.mp4"
+        out.write_bytes(b"previous")
+        original_stat = os.stat
+
+        def unavailable(path: Path, **kwargs: bool) -> object:
+            if path == out:
+                raise OSError(errno.EIO, "mount unavailable")
+            return original_stat(path, **kwargs)
+
+        monkeypatch.setattr(os, "stat", unavailable)
+        with pytest.raises(OSError, match="mount unavailable"):
+            merger.merge([source], out)
+        assert out.read_bytes() == b"previous"
+
+    @pytest.mark.parametrize("link", [False, True])
+    def test_readonly_and_link_outputs_are_not_replaced(
+        self, merger: Merger, tmp_path: Path, link: bool
+    ) -> None:
+        source = tmp_path / "clip.mp4"
+        source.write_bytes(b"new")
+        previous = tmp_path / "previous.mp4"
+        previous.write_bytes(b"prior")
+        out = previous
+        if link:
+            out = tmp_path / "link.mp4"
+            out.symlink_to(previous)
+        else:
+            out.chmod(0o444)
+        with pytest.raises((PermissionError, ValueError)):
+            merger.merge([source], out)
+        assert out.is_symlink() == link
+        assert previous.read_bytes() == b"prior"
+
+    def test_replacement_does_not_grant_additional_permissions(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source.mp4"
+        source.write_bytes(b"new")
+        source.chmod(0o644)
+        out = tmp_path / "output.mp4"
+        out.write_bytes(b"old")
+        out.chmod(0o600)
+        merger.merge([source], out)
+        assert out.read_bytes() == b"new"
+        assert out.stat().st_mode & 0o777 == 0o600
+
     def test_failed_copy_does_not_replace_previous_output(
         self, merger: Merger, tmp_path: Path
     ) -> None:

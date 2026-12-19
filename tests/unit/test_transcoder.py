@@ -40,6 +40,15 @@ def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
         yield transcoder
 
 
+@pytest.fixture
+def video_file(tmp_path: Path) -> MagicMock:
+    vf = MagicMock(spec=VideoFile)
+    vf.path = tmp_path / "test_video.mp4"
+    vf.path.touch()
+    vf.size_bytes = vf.path.stat().st_size
+    return vf
+
+
 class TestTranscoderMetadataReuse:
     """Transcoder의 메타데이터 재사용 동작 테스트."""
 
@@ -53,12 +62,6 @@ class TestTranscoderMetadataReuse:
         meta.device_model = "TestCam"
         meta.color_transfer = "bt709"
         return meta
-
-    @pytest.fixture
-    def video_file(self, tmp_path: Path) -> MagicMock:
-        vf = MagicMock(spec=VideoFile)
-        vf.path = tmp_path / "test_video.mp4"
-        return vf
 
     def test_transcode_with_metadata_does_not_redetect(
         self,
@@ -233,13 +236,6 @@ class TestTranscoderVidstab:
         meta.device_model = "TestCam"
         meta.color_transfer = "bt709"
         return meta
-
-    @pytest.fixture
-    def video_file(self, tmp_path: Path) -> MagicMock:
-        """VideoFile mock."""
-        vf = MagicMock(spec=VideoFile)
-        vf.path = tmp_path / "test_video.mp4"
-        return vf
 
     def test_stabilize_false_skips_vidstab(
         self,
@@ -586,12 +582,6 @@ class TestTranscoderSilenceAnalysis:
         meta.has_audio = True
         return meta
 
-    @pytest.fixture
-    def video_file(self) -> MagicMock:
-        vf = MagicMock()
-        vf.path = Path("/fake/video.mp4")
-        return vf
-
     def test_trim_silence_runs_analysis(
         self,
         mock_transcoder: MagicMock,
@@ -697,12 +687,6 @@ class TestTranscoderNoAudioPaths:
         meta.has_audio = False
         return meta
 
-    @pytest.fixture
-    def video_file(self) -> MagicMock:
-        vf = MagicMock()
-        vf.path = Path("/fake/video.mp4")
-        return vf
-
     def test_no_audio_passes_through(
         self,
         mock_transcoder: MagicMock,
@@ -791,12 +775,6 @@ class TestTranscoderFallback:
         meta.color_transfer = None
         meta.has_audio = True
         return meta
-
-    @pytest.fixture
-    def video_file(self) -> MagicMock:
-        vf = MagicMock()
-        vf.path = Path("/fake/video.mp4")
-        return vf
 
     def test_previous_stream_copy_is_not_a_transcoded_result(
         self,
@@ -1191,6 +1169,31 @@ def test_job_state_after_transcode_error(
             assert job.completed_at is not None
             assert check.resume_mgr.get_or_create_job(video_id) != job.id
     assert video.path.read_bytes() == b"original"
+
+
+def test_short_input_is_not_saved_as_a_resumable_result(
+    tmp_path: Path, source_clip: tuple[VideoFile, VideoMetadata]
+) -> None:
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    video, metadata = source_clip
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor") as executor,
+        Transcoder(tmp_path / "jobs.db", tmp_path) as transcoder,
+    ):
+        video_id = transcoder.register_video(video, metadata)
+
+        def truncate(*args: object, **kwargs: object) -> None:
+            video.path.write_bytes(b"short")
+            (tmp_path / f"transcoded_{video_id}.mp4").write_bytes(b"partial")
+
+        executor.return_value.run.side_effect = truncate
+        with pytest.raises(OSError, match="크기"):
+            transcoder.transcode_video(video, metadata=metadata)
+        job = transcoder.job_repo.get_latest_by_video_id(video_id)
+        assert job is not None and job.status == JobStatus.FAILED
+        assert transcoder.resume_mgr.find_existing_result(video_id, video.path) is None
 
 
 @pytest.mark.parametrize("newer_failed", [True, False])

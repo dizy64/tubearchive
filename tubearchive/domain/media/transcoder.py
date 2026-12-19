@@ -656,6 +656,10 @@ class Transcoder:
                         raise
                     break
 
+            # 조각 단위 MP4는 중간에서 끊겨도 정상 EOF처럼 디코딩될 수 있다.
+            if video_file.path.stat().st_size != video_file.size_bytes:
+                raise OSError(f"변환 중 원본 영상 크기가 변경됐습니다: {video_file.path}")
+
         self._completed_job_id = job_id
         logger.info("Transcoding completed with %s: %s", profile.name, output_path)
         return output_path, video_id, silence_segments

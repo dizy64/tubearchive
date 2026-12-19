@@ -6,7 +6,9 @@
 
 import contextlib
 import logging
+import os
 import shutil
+import stat
 import subprocess
 import uuid
 from pathlib import Path
@@ -118,6 +120,23 @@ def probe_stream_durations(path: Path, ffprobe_path: str = "ffprobe") -> dict[st
             with contextlib.suppress(ValueError):
                 durations[codec_type] = float(duration_str)
     return durations
+
+
+def _check_replacement(output: Path, candidate: Path, inputs: set[Path]) -> None:
+    """replace가 원본, 링크, 쓰기 제한을 우회하지 않도록 기존 파일을 확인한다."""
+    try:
+        info = output.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return
+
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
+    # 변환본과 원본 경로가 다르고 대소문자가 달라도 같은 파일일 수 있다.
+    if any(os.path.samestat(info, path.stat()) for path in inputs):
+        raise ValueError("출력 경로가 입력 파일과 같습니다.")
+    if not info.st_mode & 0o222 or not os.access(output, os.W_OK):
+        raise PermissionError(f"출력 파일에 쓰기 권한이 없습니다: {output}")
+    candidate.chmod(info.st_mode & candidate.stat().st_mode & 0o777)
 
 
 class Merger:
@@ -268,7 +287,7 @@ class Merger:
         if not video_paths:
             raise ValueError("No video files provided")
 
-        if output_path.exists() and not overwrite:
+        if not overwrite and output_path.exists(follow_symlinks=False):
             raise FileExistsError(output_path)
         source_sizes = source_sizes or {}
 
@@ -285,12 +304,12 @@ class Merger:
                     raise OSError(f"복사한 영상의 크기가 스캔 시점과 다릅니다: {source}")
             else:
                 self._concat(video_paths, candidate)
+                # 조각 경계에서 입력이 끊기면 concat도 정상 EOF로 처리할 수 있다.
+                for path in video_paths:
+                    if path in source_sizes and path.stat().st_size != source_sizes[path]:
+                        raise OSError(f"병합 중 원본 영상 크기가 변경됐습니다: {path}")
             if overwrite:
-                # 변환본의 경로는 원본과 다르며 macOS에서는 대소문자가 달라도 같은 파일일 수 있다.
-                if output_path.exists() and any(
-                    output_path.samefile(path) for path in set(video_paths).union(source_sizes)
-                ):
-                    raise ValueError("출력 경로가 입력 파일과 같습니다.")
+                _check_replacement(output_path, candidate, set(video_paths).union(source_sizes))
                 candidate.replace(output_path)
             else:
                 # 검사 이후 다른 작업이 같은 경로를 만든 경우에도 덮어쓰지 않는다.

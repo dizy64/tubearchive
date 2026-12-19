@@ -316,21 +316,57 @@ def test_copy_merge_losing_second_input_keeps_previous_output(
         assert MergeJobRepository(conn).get_by_output_path(output) is None
 
 
-def test_single_copy_rejects_short_read(
-    copy_source: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("multiple", [False, True])
+def test_copy_rejects_short_read(
+    multiple: bool,
+    copy_source: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
 
     output = e2e_output_dir / "merged.mp4"
     output.write_bytes(b"previous")
+    targets = [copy_source]
+    if multiple:
+        # 조각 경계에서 끊긴 MP4는 정상 EOF처럼 읽혀 FFmpeg가 오류를 보고하지 않는다.
+        fragment = copy_source.with_name("b.mp4")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(copy_source),
+                "-c",
+                "copy",
+                "-movflags",
+                "+empty_moov+default_base_moof",
+                "-frag_duration",
+                "500000",
+                str(fragment),
+            ],
+            check=True,
+            timeout=30,
+        )
+        data = fragment.read_bytes()
+        boundary = data.index(b"moof", data.index(b"moof") + 4) - 4
+        targets.append(fragment)
+    else:
+        boundary = copy_source.stat().st_size // 2
     args = make_pipeline_args(
-        [copy_source], output, db_path=e2e_db, monkeypatch=monkeypatch, fade_duration=0.0
+        targets, output, db_path=e2e_db, monkeypatch=monkeypatch, fade_duration=0.0
     )
 
     def truncate(event: ProgressEvent) -> None:
-        if isinstance(event, FileDoneEvent) and event.success:
-            with copy_source.open("r+b") as stream:
-                stream.truncate(copy_source.stat().st_size // 2)
+        if (
+            isinstance(event, FileDoneEvent)
+            and event.success
+            and event.file_index == len(targets) - 1
+        ):
+            with targets[-1].open("r+b") as stream:
+                stream.truncate(boundary)
 
     with pytest.raises(OSError, match="크기"):
         run_pipeline(args, context=PipelineContext(on_progress=truncate))
