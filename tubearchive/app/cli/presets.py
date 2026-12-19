@@ -158,5 +158,12 @@ def handle_presets(
                 if settings.intersection(values):
                     values.setdefault(effect, True)
             combined.update(values)
+    # 프리셋이 배속을 정하고 CLI가 해상도를 지정한 경우에만 둘을 함께 검증한다.
+    if (
+        "timelapse" in combined
+        and "--timelapse" not in provided
+        and "--timelapse-resolution" in provided
+    ):
+        validate_timelapse_resolution(args.timelapse_resolution)
     _apply(args, provided, combined)
     return False

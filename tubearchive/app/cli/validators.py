@@ -161,6 +161,21 @@ class ValidatedArgs:
     has_preset: bool = False
 
 
+class PresetError(ValueError):
+    """프리셋 정의나 조합에 한정된 입력 오류."""
+
+
+def direct_upload_if_single(args: ValidatedArgs) -> bool:
+    """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
+    return (
+        args.upload
+        and args.external_audio_path is None
+        and args.external_audio_dir is None
+        and args.template_intro is None
+        and args.template_outro is None
+    )
+
+
 def _resolve_set_thumbnail_path(
     set_thumbnail_arg: str | Path | None,
 ) -> Path | None:
@@ -311,7 +326,7 @@ def validate_args(
     watch_mode = bool(watch_paths_raw)
     has_preset = bool(getattr(args, "preset", None))
     if watch_mode and has_preset and args.dry_run:
-        raise ValueError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
+        raise PresetError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []
     for watch_path in watch_paths_raw:
         watch_target = Path(watch_path).expanduser()
@@ -534,7 +549,7 @@ def validate_args(
         bgm_path = expand_path(bgm_path_arg, "--bgm")
         if not bgm_path.is_file():
             if getattr(args, "preset_bgm", False):
-                raise FileNotFoundError("프리셋의 bgm_path 파일이 없습니다.")
+                raise PresetError("프리셋의 bgm_path 파일이 없습니다.")
             raise FileNotFoundError(f"BGM file not found: {bgm_path_arg}")
     else:
         # 환경변수/설정파일에서 기본값
@@ -614,8 +629,6 @@ def validate_args(
 
     timelapse_audio: bool = getattr(args, "timelapse_audio", False)
     timelapse_resolution: str | None = getattr(args, "timelapse_resolution", None)
-    if has_preset and timelapse_resolution is not None:
-        validate_timelapse_resolution(timelapse_resolution)
 
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)
@@ -723,7 +736,7 @@ def validate_args(
 
     hooks_config = hooks if hooks is not None else HooksConfig()
 
-    return ValidatedArgs(
+    validated = ValidatedArgs(
         targets=targets,
         output=output,
         output_dir=output_dir,
@@ -814,3 +827,9 @@ def validate_args(
         upload_privacy=getattr(args, "upload_privacy", None) or "unlisted",
         playlist=getattr(args, "playlist", None),
     )
+    # 감시는 이벤트마다 한 파일을 처리하므로 모든 전송이 실패할 조합을 미리 거부한다.
+    if watch_mode and has_preset and direct_upload_if_single(validated):
+        raise PresetError(
+            "감시 중 원본 직접 업로드에는 프리셋이 적용되지 않습니다. --upload를 해제하세요."
+        )
+    return validated

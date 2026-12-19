@@ -358,14 +358,27 @@ def test_preset_rejects_silence_analysis_before_upload(settings: Path) -> None:
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("cause", [ValueError("excluded"), RuntimeError("read")])
-def test_preset_dry_run_error_never_runs_hook(settings: Path, cause: Exception) -> None:
+@pytest.mark.parametrize("preset", [[], ["--preset", "travel"]])
+@pytest.mark.parametrize("cause", [None, ValueError("excluded"), RuntimeError("read")])
+def test_common_failures_keep_exit_code_and_error_hook(
+    settings: Path, preset: list[str], cause: Exception | None
+) -> None:
+    args = ["--dry-run", str(settings.parent)] if cause else [str(settings.parent / "missing")]
     with (
+        patch.dict(os.environ, {"HOME": str(settings.parent)}, clear=True),
+        patch("sys.argv", ["tubearchive", "--config", str(settings), *preset, *args]),
+        patch("tubearchive.app.cli.main.setup_logging"),
         patch("tubearchive.app.cli.main._cmd_dry_run", side_effect=cause),
+        patch("tubearchive.app.cli.main.run_hooks") as hooks,
         pytest.raises(SystemExit) as error,
     ):
-        _invoke(settings, "--preset", "travel", "--dry-run", str(settings.parent))
+        main()
     assert error.value.code == 1
+    hooks.assert_called_once()
+    assert hooks.call_args.args[1] == "on_error"
+    assert hooks.call_args.kwargs["context"].error_message == (
+        str(cause) if cause else f"Target not found: {args[0]}"
+    )
 
 
 def test_invalid_name_does_not_mask_other_presets(
@@ -433,3 +446,38 @@ def test_single_direct_upload_never_sends_source_instead_of_preset(settings: Pat
     ):
         run_pipeline(args)
     assert source.read_bytes() == b"original"
+
+
+def test_preset_watch_rejects_direct_upload_before_starting(
+    settings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch("tubearchive.app.cli.main._run_watch_mode") as watch,
+        pytest.raises(SystemExit) as err,
+    ):
+        _invoke(settings, "--preset", "travel", "--watch", str(settings.parent), "--upload")
+    assert err.value.code == 2
+    assert "--upload" in capsys.readouterr().err
+    watch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "option, filename", [("--external-audio", "a.wav"), ("--template-intro", "i.mp4")]
+)
+def test_preset_watch_allows_processed_upload(settings: Path, option: str, filename: str) -> None:
+    extra = settings.parent / filename
+    extra.touch()
+    with patch("tubearchive.app.cli.main._run_watch_mode") as watch:
+        _invoke(
+            settings,
+            "--preset",
+            "travel",
+            "--watch",
+            str(settings.parent),
+            "--upload",
+            option,
+            str(extra),
+        )
+    watch.assert_called_once()
+    args = watch.call_args.args[1]
+    assert args.upload and args.stabilize
