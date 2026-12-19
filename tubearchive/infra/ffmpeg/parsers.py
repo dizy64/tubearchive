@@ -140,19 +140,18 @@ def is_missing_drawtext_filter(message: str, stderr: str | None = None) -> bool:
     return "drawtext" in text and any(indicator in text for indicator in indicators)
 
 
+# 입력 파일명과 title에도 오류 문구가 들어갈 수 있어 FFmpeg 진단 행의 시작만 본다.
+_INPUT_ERROR = re.compile(
+    r"^(?:\[[^\]\r\n]+\][ \t]*)*"
+    r"(?:error opening input|error during demuxing|corrupt input packet"
+    r"|(?:stream \d+,|root atom) offset \S+: partial file"
+    r"|error while decoding stream|decoding error:"
+    r"|error submitting packet to decoder|error processing packet in decoder"
+    r"|decoding requested, but no decoder found)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def is_input_error(stderr: str | None) -> bool:
     """입력 열기·역다중화·디코딩 실패는 출력 인코더를 바꿔도 해결되지 않는다."""
-    text = (stderr or "").lower()
-    return any(
-        message in text
-        for message in (
-            "error opening input",
-            "error during demuxing",
-            "corrupt input packet",
-            ": partial file",
-            "error while decoding stream",
-            "decoding error:",
-            "error submitting packet to decoder",
-            "error processing packet in decoder",
-        )
-    )
+    return _INPUT_ERROR.search(_ANSI_COLOR.sub("", stderr or "")) is not None

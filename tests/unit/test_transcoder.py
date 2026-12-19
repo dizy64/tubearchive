@@ -902,9 +902,13 @@ class TestTranscoderFallback:
         [
             "Error opening input: No such file or directory",
             "Error during demuxing: Input/output error",
-            "corrupt input packet in stream 0",
+            "[in#0/mov @ 0x123] corrupt input packet in stream 0",
+            "[in#0/mp4 @ 0x123] stream 0, offset 0x57d7: partial file",
+            "[in#0/mp4 @ 0x123] root atom offset 0x4039c: partial file",
+            "[aist#0:1/none @ 0x123] Decoding requested, but no decoder found for: none",
             "Error while decoding stream #0:0: Invalid data found when processing input",
-            "Error submitting packet to decoder: Invalid data found when processing input",
+            "[vist#0:0/h264 @ 0x123] [dec:h264 @ 0x456] "
+            "Error submitting packet to decoder: Invalid data",
         ],
     )
     def test_input_failure_does_not_retry_with_another_encoder(
@@ -996,7 +1000,10 @@ class TestTranscoderFallback:
             ) as mock_build_cmd,
         ):
             mock_transcoder.executor.run.side_effect = [
-                FFmpegError("videotoolbox failed", stderr="VideoToolbox encoder failure"),
+                FFmpegError(
+                    "videotoolbox failed",
+                    stderr="    title           : Partial file 01\nVideoToolbox encoder failure",
+                ),
                 FFmpegError("fallback drawtext", stderr="Filter not found: drawtext"),
                 None,
             ]
