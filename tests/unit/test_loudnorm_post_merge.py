@@ -91,7 +91,10 @@ def test_analysis_failure_falls_back_to_original_path(merged_video: Path, tmp_pa
     mock_run.assert_not_called()
 
 
-def test_runs_analysis_then_applies_loudnorm(merged_video: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("offset", "expected"), [(0.5, 0.0), (0.0, 0.0), (-0.5, -0.5)])
+def test_runs_analysis_then_applies_loudnorm(
+    merged_video: Path, tmp_path: Path, offset: float, expected: float
+) -> None:
     """오디오가 있으면 1st pass 분석 후 2nd pass에서 loudnorm을 적용한다."""
     from tubearchive.app.cli.pipeline import _apply_post_merge_loudnorm
 
@@ -122,7 +125,9 @@ def test_runs_analysis_then_applies_loudnorm(merged_video: Path, tmp_path: Path)
             "null",
             "-",
         ]
-        mock_executor.run_analysis.return_value = LOUDNORM_JSON_STDERR
+        mock_executor.run_analysis.return_value = LOUDNORM_JSON_STDERR.replace(
+            '"0.50"', f'"{offset}"'
+        )
 
         result = _apply_post_merge_loudnorm(merged_video, output)
 
@@ -139,11 +144,17 @@ def test_runs_analysis_then_applies_loudnorm(merged_video: Path, tmp_path: Path)
     assert "-c:a" in cmd and cmd[cmd.index("-c:a") + 1] == "aac"
     # 샘플레이트는 48000 (loudnorm 96kHz 업샘플링 회귀 방지)
     assert "-ar" in cmd and cmd[cmd.index("-ar") + 1] == "48000"
+    analysis_audio_filter = mock_executor.build_loudness_analysis_command.call_args.kwargs[
+        "audio_filter"
+    ]
+    assert "TP=-2.8" in analysis_audio_filter
     # loudnorm 2nd pass 필터에 measured_I 측정값이 박혀 있어야 한다
     audio_filter_idx = cmd.index("-af") + 1
     audio_filter = cmd[audio_filter_idx]
     assert "loudnorm" in audio_filter
+    assert "TP=-2.8" in audio_filter
     assert "measured_I=-24.5" in audio_filter
+    assert f"offset={expected}" in audio_filter
 
 
 def test_ffmpeg_2nd_pass_failure_raises(merged_video: Path, tmp_path: Path) -> None:

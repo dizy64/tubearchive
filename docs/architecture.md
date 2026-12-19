@@ -60,7 +60,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
   - 프레임에도 범위 정보가 없으면 FFmpeg가 YUV 입력을 제한 범위로 해석할 수 있어, 태그 없는 전체 범위 영상의 휘도 변환은 보장되지 않는다. 이때 `in_range=pc`를 강제하면 태그 없는 제한 범위 영상까지 다시 변환하므로 입력 범위를 임의로 지정하지 않는다.
   - 비스킵도 cache 반환 → non-skip 경로에서 ffprobe 재호출 생략
 - `_run_skip_transcoding()`은 원본 경로를 DB에 `COMPLETED`로 기록하고 복사 병합을 진행한다. 병합이 중단된 뒤 재인코딩이 필요해지면 이 원본 경로는 변환 결과로 재사용하지 않는다.
-- `_apply_post_merge_loudnorm()`: 병합된 영상 전체에 EBU R128 loudnorm 2-pass 적용. `-c:v copy`로 비디오 stream copy + 오디오만 AAC 재인코딩. 오디오 없음·분석 실패 시 원본 경로 그대로 반환(graceful)
+- `_apply_post_merge_loudnorm()`: 병합된 영상 전체에 EBU R128 loudnorm 2-pass 적용. AAC 인코딩 전 두 패스의 true peak 목표는 -2.8 dBTP이며 두 번째 패스의 양수 offset만 0으로 제한한다. 이 값은 인코딩 전 목표이며 인코딩 후 피크를 보장하지 않는다. `-c:v copy`로 비디오 stream copy + 오디오만 AAC 재인코딩. 오디오 없음·분석 실패 시 원본 경로 그대로 반환(graceful)
 - `_link_merge_job_to_project()`: 병합 결과를 프로젝트에 연결 (없으면 자동 생성, 날짜 범위 갱신)
 - `_get_or_create_project_playlist()`: 프로젝트 플레이리스트 자동 생성/재사용
 - `_upload_split_files()`: 분할 파일 순차 YouTube 업로드 (챕터 리매핑 + Part N/M 제목)
