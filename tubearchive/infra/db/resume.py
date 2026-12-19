@@ -1,15 +1,18 @@
 """트랜스코딩 Resume 상태 관리.
 
 중단된 트랜스코딩 작업을 이어서 처리할 수 있도록
-진행률·임시 파일 경로를 DB에 저장하고, 재시작 시
-이전 진행 위치를 계산하여 반환한다.
+완료된 변환본과 중단된 작업 기록을 구분한다.
 """
 
+import logging
 import sqlite3
 from pathlib import Path
+from warnings import deprecated
 
 from tubearchive.domain.models.job import JobStatus, TranscodingJob
 from tubearchive.infra.db.repository import TranscodingJobRepository
+
+logger = logging.getLogger(__name__)
 
 
 class ResumeManager:
@@ -17,23 +20,55 @@ class ResumeManager:
 
     ``Transcoder`` 내부에서 사용되며, DB의 ``transcoding_jobs`` 테이블을
     통해 작업 진행률을 추적한다. 중단 후 재실행 시 ``PROCESSING`` 상태의
-    작업을 감지하여 이전 위치부터 이어서 처리한다.
+    작업은 같은 ID로 해당 클립 전체를 다시 인코딩한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, enabled: bool = True) -> None:
         """초기화."""
+        self.enabled = enabled
         self.conn = conn
         self.job_repo = TranscodingJobRepository(conn)
 
-    def save_progress(self, job_id: int, progress: int) -> None:
+    def find_existing_result(self, video_id: int, path: Path) -> tuple[Path, int] | None:
+        """최신 작업이 완료된 경우에만 변환본과 해당 작업 ID를 반환한다."""
+        if not self.enabled:
+            return None
+        job = self.job_repo.get_latest_by_video_id(video_id)
+        if job is None or job.status != JobStatus.COMPLETED or job.id is None:
+            return None
+
+        # stream-copy는 병합 전에 원본 경로를 완료 기록으로 남긴다.
+        # 이번 실행에서 변환이 필요하다면 그 원본을 재사용할 수 없다.
+        if job.temp_file_path is None or job.temp_file_path == path:
+            return None
+
+        if job.temp_file_path.is_file():
+            logger.info("Video already processed: %s", path)
+            return job.temp_file_path, job.id
+
+        logger.info("Completed but temp file gone, marking as merged: %s", path)
+        self.job_repo.mark_merged_results([(job.id, job.temp_file_path)])
+        return None
+
+    def prepare_transcode(self, video_id: int, output_path: Path) -> int:
+        """완료되지 않은 클립은 첫 프레임부터 다시 인코딩한다."""
+        job_id = self.get_or_create_job(video_id)
+        # FFmpeg는 매번 새 파일을 쓴다. 진행률로 seek하면 앞부분이 영구히 누락된다.
+        self.job_repo.mark_processing(job_id, output_path)
+        return job_id
+
+    def save_progress(
+        self, job_id: int, progress: int, *, expected_path: Path | None = None
+    ) -> None:
         """
         진행률 저장.
 
         Args:
             job_id: 작업 ID
             progress: 진행률 (0-100)
+            expected_path: 이번 실행에서 사용하는 변환 경로
         """
-        self.job_repo.update_progress(job_id, progress)
+        self.job_repo.update_progress(job_id, progress, expected_path=expected_path)
 
     def set_temp_file(self, job_id: int, temp_path: Path) -> None:
         """
@@ -58,16 +93,17 @@ class ResumeManager:
         """
         return self.job_repo.get_resumable()
 
+    @deprecated("재개 시 prepare_transcode()로 클립 전체를 다시 변환하세요.", category=None)
     def calculate_resume_position(self, job: TranscodingJob, total_duration: float) -> float:
         """
-        Resume 시작 위치 계산.
+        진행률에 해당하는 시각을 계산한다. 새 파일의 시작 위치로 사용하지 않는다.
 
         Args:
             job: 작업 객체
             total_duration: 영상 전체 길이 (초)
 
         Returns:
-            시작 위치 (초)
+            진행률에 해당하는 시각 (초)
         """
         return (job.progress_percent / 100.0) * total_duration
 
@@ -89,49 +125,20 @@ class ResumeManager:
         )
         self.conn.commit()
 
+    @deprecated("변환본을 재사용할 수 있는지는 find_existing_result()로 확인하세요.", category=None)
     def is_video_processed(self, video_id: int) -> bool:
-        """
-        영상 처리 완료 여부 확인.
-
-        Args:
-            video_id: 영상 ID
-
-        Returns:
-            completed 상태 작업이 있으면 True (merged는 제외)
-        """
-        cursor = self.conn.execute(
-            "SELECT COUNT(*) FROM transcoding_jobs WHERE video_id = ? AND status = ?",
-            (video_id, JobStatus.COMPLETED.value),
-        )
-        count: int = cursor.fetchone()[0]
-        return count > 0
+        """이전 호출 호환용. 최신 작업의 상태만 확인하며 변환본의 존재를 보장하지 않는다."""
+        job = self.job_repo.get_latest_by_video_id(video_id)
+        return job is not None and job.status == JobStatus.COMPLETED
 
     def get_or_create_job(self, video_id: int) -> int:
-        """
-        기존 작업 반환 또는 새 작업 생성.
-
-        PENDING/PROCESSING 상태 작업이 있으면 반환,
-        없으면 새로 생성.
-
-        Args:
-            video_id: 영상 ID
-
-        Returns:
-            작업 ID
-        """
-        cursor = self.conn.execute(
-            """
-            SELECT id FROM transcoding_jobs
-            WHERE video_id = ? AND status IN (?, ?)
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (video_id, JobStatus.PENDING.value, JobStatus.PROCESSING.value),
-        )
-        row = cursor.fetchone()
-
-        if row is not None:
-            job_id: int = row[0]
-            return job_id
-
+        """최신 작업이 대기 또는 진행 중일 때만 같은 ID로 재시작한다."""
+        if self.enabled:
+            job = self.job_repo.get_latest_by_video_id(video_id)
+            if (
+                job is not None
+                and job.id is not None
+                and job.status in (JobStatus.PENDING, JobStatus.PROCESSING)
+            ):
+                return job.id
         return self.job_repo.create(video_id)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 from threading import Lock
 
@@ -25,7 +25,7 @@ from tubearchive.domain.media.detector import (
 from tubearchive.domain.media.transcoder import Transcoder
 from tubearchive.domain.models.clip import ClipInfo
 from tubearchive.domain.models.video import FadeConfig, VideoFile, VideoMetadata
-from tubearchive.infra.ffmpeg.effects import SilenceSegment
+from tubearchive.infra.ffmpeg.parsers import SilenceSegment
 from tubearchive.shared.progress import MultiProgressBar, ProgressInfo
 
 logger = logging.getLogger(__name__)
@@ -104,6 +104,7 @@ class TranscodeOptions:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
+    no_resume: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,12 +116,15 @@ class TranscodeResult:
         video_id: DB ``videos`` 테이블 ID
         clip_info: 클립 메타데이터 (파일명, 길이, 기기명, 촬영시각)
         silence_segments: 무음 구간 리스트 (trim_silence 활성화 시)
+        job_id: 병합에 사용할 변환 작업 ID (기존 호출에서 생략 가능)
     """
 
     output_path: Path
     video_id: int
     clip_info: ClipInfo
     silence_segments: list[SilenceSegment] | None = None
+    _: KW_ONLY
+    job_id: int | None = None
 
 
 def _build_transcode_options(
@@ -134,6 +138,7 @@ def _build_transcode_options(
     클립별 ``external_audio_segments`` 로 대체되므로 ``None`` 으로 전달한다.
     """
     return TranscodeOptions(
+        no_resume=validated_args.no_resume,
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
         external_audio_path=(
@@ -272,7 +277,7 @@ def _transcode_single(
     external_audio_duration = external_segment.duration_seconds if external_segment else None
     sync_audio_clap = opts.sync_audio_clap and external_segment is None
 
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         metadata = (
             cached_metadata if cached_metadata is not None else detect_metadata(video_file.path)
         )
@@ -326,6 +331,7 @@ def _transcode_single(
         return TranscodeResult(
             output_path=output_path,
             video_id=video_id,
+            job_id=transcoder.completed_job_id,
             clip_info=clip_info,
             silence_segments=silence_segments,
         )
@@ -441,7 +447,7 @@ def _transcode_sequential(
     progress = MultiProgressBar(total_files=len(video_files))
     cache = metadata_cache or {}
 
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
             progress.start_file(video_file.path.name)
 
@@ -537,6 +543,7 @@ def _transcode_sequential(
                     TranscodeResult(
                         output_path=output_path,
                         video_id=video_id,
+                        job_id=transcoder.completed_job_id,
                         clip_info=clip_info,
                         silence_segments=silence_segments,
                     )
@@ -747,6 +754,8 @@ def _run_skip_transcoding(
     temp_dir: Path,
     metadata_cache: dict[Path, VideoMetadata],
     context: PipelineContext | None = None,
+    *,
+    no_resume: bool = False,
 ) -> list[TranscodeResult]:
     """트랜스코딩을 건너뛰고 원본 파일을 그대로 사용하는 결과를 생성한다.
 
@@ -759,15 +768,14 @@ def _run_skip_transcoding(
         metadata_cache: ``_can_skip_transcoding`` 이 채워둔 메타데이터 캐시.
             여기 누락된 경로는 fallback으로 ``detect_metadata``를 재호출한다.
         context: 파이프라인 진행률 컨텍스트.
+        no_resume: 이전 작업 ID를 재사용하지 않고 새 기록을 만든다.
 
     Returns:
         각 파일의 원본 경로를 ``output_path``로 갖는 :class:`TranscodeResult` 리스트.
     """
-    from tubearchive.domain.models.job import JobStatus
-
     results: list[TranscodeResult] = []
     total = len(video_files)
-    with Transcoder(temp_dir=temp_dir) as transcoder:
+    with Transcoder(temp_dir=temp_dir, no_resume=no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
             _emit_progress(
                 context,
@@ -780,13 +788,13 @@ def _run_skip_transcoding(
             metadata = metadata_cache.get(video_file.path) or detect_metadata(video_file.path)
             video_id = transcoder.register_video(video_file, metadata)
             job_id = transcoder.resume_mgr.get_or_create_job(video_id)
-            transcoder.job_repo.update_status(job_id, JobStatus.COMPLETED)
             transcoder.job_repo.mark_completed(job_id, video_file.path)
             clip_info = _collect_clip_info(video_file, metadata)
             results.append(
                 TranscodeResult(
                     output_path=video_file.path,
                     video_id=video_id,
+                    job_id=job_id,
                     clip_info=clip_info,
                     silence_segments=None,
                 )

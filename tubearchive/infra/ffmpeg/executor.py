@@ -147,7 +147,7 @@ class FFmpegExecutor:
             audio_filter: 오디오 필터 (-af)
             filter_complex: 복합 필터 (-filter_complex)
             overwrite: 덮어쓰기 여부
-            seek_start: 시작 위치 (초)
+            seek_start: 명시적으로 앞부분을 제외할 길이(초). 중단된 작업의 재개에는 사용하지 않는다.
             has_audio: 입력 파일에 오디오 스트림 존재 여부.
                 False이면 anullsrc로 무음 오디오를 생성하여
                 concat 병합 호환성을 유지한다.
@@ -171,7 +171,7 @@ class FFmpegExecutor:
         # PTS 재생성 (A/V 싱크 문제 방지)
         cmd.extend(["-fflags", "+genpts"])
 
-        # 시작 위치 (Resume용)
+        # 클립 일부만 추출하도록 요청한 경우에만 시작 지점을 이동한다.
         if seek_start is not None and seek_start > 0:
             cmd.extend(["-ss", str(seek_start)])
 
@@ -179,9 +179,7 @@ class FFmpegExecutor:
         cmd.extend(["-i", str(input_path)])
 
         if external_audio_path is not None:
-            # resume 시 카메라가 seek_start만큼 건너뛰므로 WAV 입력도 동일하게 보정한다.
-            # external_audio_start(긴 녹음 구간)와 seek_start(resume)를 합산해 시작점을,
-            # duration은 seek_start만큼 줄여 싱크를 유지한다. 1:1 매칭(start=None)도 동일.
+            # 영상의 앞부분을 제외하면 외부 녹음도 같은 만큼 이동하고 남은 구간만 읽는다.
             seek = seek_start or 0.0
             if external_audio_start is not None or seek_start:
                 start = (external_audio_start or 0.0) + seek

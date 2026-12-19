@@ -996,6 +996,7 @@ tubearchive/
 │   │   ├── scanner.py    # 파일 스캔 (3가지 케이스)
 │   │   ├── grouper.py    # 연속 파일 시퀀스 그룹핑 (GoPro/DJI)
 │   │   ├── ordering.py   # 파일 정렬/필터링/수동 재배열
+│   │   ├── analyzers/    # FFmpeg 음량·무음·손떨림 분석
 │   │   ├── transcoder.py # 트랜스코딩 엔진 (Resume 지원)
 │   │   ├── merger.py     # concat 병합 (codec copy, 샘플레이트·길이 검증)
 │   │   ├── splitter.py   # 영상 분할 (segment muxer, 재인코딩 없음)
@@ -1007,6 +1008,7 @@ tubearchive/
 ├── infra/                # 외부 시스템 연동
 │   ├── ffmpeg/
 │   │   ├── executor.py   # FFmpeg 실행 및 진행률
+│   │   ├── parsers.py    # FFmpeg 분석 로그와 필터 지원 여부 판별
 │   │   ├── effects.py    # 필터 (Portrait, Fade, Loudnorm, Denoise, Vidstab, BGM, LUT, Timelapse, Silence)
 │   │   ├── profiles.py   # 기기별 인코딩 프로파일 (-ar 48000 고정)
 │   │   └── thumbnail.py  # 썸네일 추출
@@ -1137,12 +1139,16 @@ WARNING - VideoToolbox failed, trying libx265 fallback
 
 ### Resume 재시작
 
-작업이 중단된 경우 동일 명령으로 재실행하면 자동으로 이어서 처리합니다.
+0.7.1부터 같은 명령을 다시 실행하면 클립별로 가장 최근 작업을 확인합니다. 그 작업이 완료됐고 변환 파일도 남아 있으면 재사용합니다. 작업 도중 중단된 클립은 같은 작업 기록으로 첫 프레임부터 다시 변환합니다. 새 출력 파일에 앞부분이 빠지는 것을 막기 위해 저장된 진행률만큼 건너뛰지 않습니다.
+
+0.7.0 이하에서 중단 후 재실행한 결과가 원본보다 짧거나, 이전 설정으로 만든 변환본이 남아 있다면 원본을 보존하고 0.7.1 이상에서 `--no-resume`과 새 출력 경로를 사용하세요. 이전 결과가 자동 복구되지는 않습니다.
 
 ```bash
 # 중단 후 재실행
 uv run tubearchive ~/Videos/Trip2024/
-# → Resuming from 45.2s (38%)
+
+# 기존 완료본과 작업 ID를 재사용하지 않고 새 출력 파일 생성
+uv run tubearchive ~/Videos/Trip2024/ --no-resume --output rebuilt.mp4
 ```
 
 ### 디버깅

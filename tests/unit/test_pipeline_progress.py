@@ -92,7 +92,10 @@ def test_run_pipeline_context_none_is_backward_compat(tmp_path: Path) -> None:
         )
 
 
-def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_job", [False, True])
+def test_run_pipeline_notifier_called_on_merge(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, missing_job: bool
+) -> None:
     """context.notifier가 있으면 병합 완료 시 notify()가 호출된다."""
     from tubearchive.app.cli.pipeline import run_pipeline
 
@@ -113,7 +116,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
             return_value=tmp_path / "out.mp4",
         ),
         patch("tubearchive.app.cli.pipeline.run_hooks"),
-        patch("tubearchive.app.cli.pipeline._mark_transcoding_jobs_merged"),
+        patch("tubearchive.app.cli.pipeline._mark_transcoding_jobs_merged") as mark_merged,
         patch("tubearchive.app.cli.pipeline._archive_originals"),
     ):
         from tubearchive.app.cli.pipeline import TranscodeResult
@@ -126,10 +129,18 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         fake_result = TranscodeResult(
             output_path=tmp_path / "clip_tc.mp4",
             video_id=1,
+            job_id=93,
             clip_info=ClipInfo(name="clip", duration=10.0, device="unknown", shot_time=None),
             silence_segments=[],
         )
         mock_tc.return_value = [fake_result]
+        if missing_job:
+            other = MagicMock()
+            other.path = tmp_path / "other.mov"
+            mock_scan.return_value.append(other)
+            mock_tc.return_value.append(
+                TranscodeResult(tmp_path / "other_tc.mp4", 42, fake_result.clip_info)
+            )
 
         merged = tmp_path / "out.mp4"
         merged.touch()
@@ -143,6 +154,8 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.keep_temp = False
         args.dry_run = False
         args.audio_master = None
+        args.external_audio_path = None
+        args.external_audio_dir = None
         args.detect_silence = False
         args.upload = False
         args.template_intro = None
@@ -173,6 +186,12 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.normalize_audio = False
 
         run_pipeline(args, context=ctx)
+        mark_merged.assert_called_once_with([(93, fake_result.output_path)])
+        messages = [msg for msg in caplog.messages if "missing job_id" in msg]
+        if missing_job:
+            assert len(messages) == 1 and "video_id=42" in messages[0]
+        else:
+            assert not messages
 
     mock_notifier.notify.assert_called()
 
@@ -210,7 +229,9 @@ def test_transcode_sequential_emits_start_and_done_events(tmp_path: Path) -> Non
         mock_tc_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_tc.transcode_video.return_value = (fake_result.output_path, 1, [])
 
-        _transcode_sequential([fake_video], tmp_path, opts, context=ctx)
+        mock_tc.completed_job_id = 135
+        results = _transcode_sequential([fake_video], tmp_path, opts, context=ctx)
+        assert [r.job_id for r in results] == [135]
 
     start_events = [e for e in events if isinstance(e, FileStartEvent)]
     done_events = [e for e in events if isinstance(e, FileDoneEvent)]
@@ -258,7 +279,9 @@ def test_transcode_parallel_emits_start_and_done_events(tmp_path: Path) -> None:
         mock_tc_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_tc.transcode_video.return_value = (tmp_path / "out.mp4", 1, [])
 
-        _transcode_parallel([fake_video], tmp_path, 1, opts, context=ctx)
+        mock_tc.completed_job_id = 135
+        results = _transcode_parallel([fake_video], tmp_path, 1, opts, context=ctx)
+        assert [r.job_id for r in results] == [135]
 
     start_events = [e for e in events if isinstance(e, FileStartEvent)]
     done_events = [e for e in events if isinstance(e, FileDoneEvent)]
@@ -324,3 +347,16 @@ def test_transcode_parallel_emits_done_for_all_files_on_partial_failure(
     assert len(done_events) == 2
     success_flags = {e.file_index: e.success for e in done_events}
     assert False in success_flags.values(), "실패한 파일의 FileDoneEvent.success가 False여야 함"
+
+
+def test_transcode_result_preserves_public_constructor(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline import TranscodeResult
+    from tubearchive.domain.models.clip import ClipInfo
+
+    clip = ClipInfo(name="clip", duration=5.0, device=None, shot_time=None)
+    output = tmp_path / "out.mp4"
+    by_position = TranscodeResult(output, 1, clip, [])
+    assert by_position.clip_info == clip
+    assert by_position.silence_segments == []
+    by_name = TranscodeResult(output_path=output, video_id=1, clip_info=clip)
+    assert by_position.job_id is by_name.job_id is None

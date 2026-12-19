@@ -15,6 +15,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from warnings import deprecated
 
 from tubearchive.domain.models.job import (
     BackupHistory,
@@ -246,6 +247,15 @@ class TranscodingJobRepository:
         )
         return [self._row_to_job(row) for row in cursor.fetchall()]
 
+    def get_latest_by_video_id(self, video_id: int) -> TranscodingJob | None:
+        """상태를 거르기 전에 최신 작업을 정해 이전 실행으로 되돌아가지 않는다."""
+        row = self.conn.execute(
+            "SELECT * FROM transcoding_jobs WHERE video_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (video_id,),
+        ).fetchone()
+        return self._row_to_job(row) if row is not None else None
+
     def get_incomplete_jobs(self) -> list[TranscodingJob]:
         """미완료(processing) 작업 조회."""
         cursor = self.conn.execute(
@@ -265,6 +275,27 @@ class TranscodingJobRepository:
             (JobStatus.PROCESSING.value,),
         )
         return [self._row_to_job(row) for row in cursor.fetchall()]
+
+    def mark_processing(self, job_id: int, output_path: Path) -> None:
+        """재개 시 이전 경로를 참조하지 않도록 작업 시작과 임시 경로를 함께 저장한다."""
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                UPDATE transcoding_jobs
+                SET status = ?, started_at = ?, temp_file_path = ?, progress_percent = 0
+                WHERE id = ? AND status IN (?, ?)
+                """,
+                (
+                    JobStatus.PROCESSING.value,
+                    datetime.now().isoformat(),
+                    str(output_path),
+                    job_id,
+                    JobStatus.PENDING.value,
+                    JobStatus.PROCESSING.value,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(f"Cannot start missing or finished transcoding job {job_id}")
 
     def update_status(self, job_id: int, status: JobStatus) -> None:
         """상태 업데이트."""
@@ -287,43 +318,68 @@ class TranscodingJobRepository:
             )
         self.conn.commit()
 
-    def update_progress(self, job_id: int, progress: int) -> None:
-        """트랜스코딩 작업 진행률을 업데이트한다.
-
-        Args:
-            job_id: 트랜스코딩 작업 ID
-            progress: 진행률 퍼센트 (0-100, DB ``progress_percent`` 컬럼)
-        """
-        self.conn.execute(
-            "UPDATE transcoding_jobs SET progress_percent = ? WHERE id = ?",
-            (progress, job_id),
-        )
-        self.conn.commit()
-
-    def mark_completed(self, job_id: int, output_path: Path) -> None:
-        """완료 처리."""
-        now = datetime.now().isoformat()
+    def update_progress(
+        self, job_id: int, progress: int, *, expected_path: Path | None = None
+    ) -> None:
+        """현재 실행의 경로가 바뀌었다면 늦게 도착한 진행률을 무시한다."""
+        path = str(expected_path) if expected_path is not None else None
         self.conn.execute(
             """
-            UPDATE transcoding_jobs
-            SET status = ?, progress_percent = 100,
-                temp_file_path = ?, completed_at = ?
-            WHERE id = ?
+            UPDATE transcoding_jobs SET progress_percent = ?
+            WHERE id = ? AND (? IS NULL OR (status = ? AND temp_file_path = ?))
             """,
-            (JobStatus.COMPLETED.value, str(output_path), now, job_id),
+            (progress, job_id, path, JobStatus.PROCESSING.value, path),
         )
         self.conn.commit()
 
-    def mark_failed(self, job_id: int, error_message: str) -> None:
-        """실패 처리."""
-        now = datetime.now().isoformat()
+    def mark_completed(
+        self, job_id: int, output_path: Path, *, require_current: bool = False
+    ) -> None:
+        """인코딩 결과는 해당 경로에서 처리 중일 때만 확정한다. 원본 복사는 바로 완료한다."""
+        path = str(output_path)
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                UPDATE transcoding_jobs
+                SET status = ?, progress_percent = 100,
+                    temp_file_path = ?, completed_at = ?
+                WHERE id = ? AND (? = 0 OR (status = ? AND temp_file_path = ?))
+                """,
+                (
+                    JobStatus.COMPLETED.value,
+                    path,
+                    datetime.now().isoformat(),
+                    job_id,
+                    require_current,
+                    JobStatus.PROCESSING.value,
+                    path,
+                ),
+            )
+            if require_current and cursor.rowcount != 1:
+                raise RuntimeError(f"Transcoding job {job_id} was superseded or removed")
+
+    def mark_failed(
+        self, job_id: int, error_message: str, *, expected_path: Path | None = None
+    ) -> None:
+        """출력 경로를 지정하면 해당 경로에서 처리 중인 작업만 실패로 기록한다."""
+        path = str(expected_path) if expected_path is not None else None
+        # 파일 시스템에서 복원한 비 UTF-8 바이트도 SQLite TEXT로 기록할 수 있게 한다.
+        error_message = error_message.encode("utf-8", errors="backslashreplace").decode("utf-8")
         self.conn.execute(
             """
             UPDATE transcoding_jobs
             SET status = ?, error_message = ?, completed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND (? IS NULL OR (status = ? AND temp_file_path = ?))
             """,
-            (JobStatus.FAILED.value, error_message, now, job_id),
+            (
+                JobStatus.FAILED.value,
+                error_message,
+                datetime.now().isoformat(),
+                job_id,
+                path,
+                JobStatus.PROCESSING.value,
+                path,
+            ),
         )
         self.conn.commit()
 
@@ -379,9 +435,25 @@ class TranscodingJobRepository:
         )
         return cursor.fetchall()
 
+    def mark_merged_results(self, results: list[tuple[int, Path]]) -> int:
+        """같은 작업 ID의 경로가 다른 실행에서 바뀌었으면 해당 완료본을 건드리지 않는다."""
+        if not results:
+            return 0
+        with self.conn:
+            cursor = self.conn.executemany(
+                "UPDATE transcoding_jobs SET status = ? "
+                "WHERE id = ? AND temp_file_path = ? AND status = ?",
+                (
+                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value)
+                    for job_id, path in results
+                ),
+            )
+        return cursor.rowcount
+
+    @deprecated("병합한 작업 ID와 경로를 mark_merged_results()에 전달하세요.", category=None)
     def mark_merged_by_video_ids(self, video_ids: list[int]) -> int:
         """
-        여러 영상의 completed 트랜스코딩 작업을 merged로 일괄 업데이트.
+        이전 호출 호환용. 같은 영상의 모든 완료 기록을 바꾸므로 병합에 사용하지 않는다.
 
         Args:
             video_ids: 영상 ID 목록

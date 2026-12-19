@@ -7,47 +7,41 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Generator
+import logging
+from collections.abc import Callable, Generator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tubearchive.domain.models.video import VideoFile, VideoMetadata
+
+
+@pytest.fixture
+def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
+    """작업 재개 정책을 실행하고 DB 조회와 FFmpeg 실행만 대체한다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    with (
+        patch("tubearchive.domain.media.transcoder.init_database"),
+        patch("tubearchive.domain.media.transcoder.VideoRepository"),
+        patch("tubearchive.infra.db.resume.TranscodingJobRepository"),
+        Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path) as transcoder,
+        patch.object(transcoder.resume_mgr, "get_or_create_job", return_value=1),
+    ):
+        transcoder.executor = MagicMock()
+        transcoder.job_repo.get_latest_by_video_id.return_value = None
+        transcoder.job_repo.get_by_id.return_value = MagicMock(
+            status=JobStatus.PENDING, progress_percent=0
+        )
+        transcoder.video_repo.get_by_path.return_value = None
+        transcoder.video_repo.insert.return_value = 1
+        yield transcoder
+
 
 class TestTranscoderMetadataReuse:
     """Transcoder의 메타데이터 재사용 동작 테스트."""
-
-    @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
 
     @pytest.fixture
     def mock_metadata(self) -> MagicMock:
@@ -62,8 +56,6 @@ class TestTranscoderMetadataReuse:
 
     @pytest.fixture
     def video_file(self, tmp_path: Path) -> MagicMock:
-        from tubearchive.domain.models.video import VideoFile
-
         vf = MagicMock(spec=VideoFile)
         vf.path = tmp_path / "test_video.mp4"
         return vf
@@ -231,41 +223,6 @@ class TestTranscoderVidstab:
     """Transcoder의 vidstab 2-pass 통합 테스트."""
 
     @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            # resume_mgr mocks
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            # job_repo mocks
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            # video_repo mock
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
-
-    @pytest.fixture
     def mock_metadata(self) -> MagicMock:
         """메타데이터 mock."""
         meta = MagicMock()
@@ -280,8 +237,6 @@ class TestTranscoderVidstab:
     @pytest.fixture
     def video_file(self, tmp_path: Path) -> MagicMock:
         """VideoFile mock."""
-        from tubearchive.domain.models.video import VideoFile
-
         vf = MagicMock(spec=VideoFile)
         vf.path = tmp_path / "test_video.mp4"
         return vf
@@ -297,8 +252,7 @@ class TestTranscoderVidstab:
             "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
         ):
             mock_transcoder.executor.run.return_value = None
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, stabilize=False)
+            mock_transcoder.transcode_video(video_file, stabilize=False)
 
         mock_transcoder.executor.build_vidstab_detect_command.assert_not_called()
 
@@ -314,10 +268,10 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
         ):
             mock_detect.return_value = "vidstabdetect=shakiness=5"
@@ -325,13 +279,12 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
         mock_detect.assert_called_once()
         mock_transcoder.executor.build_vidstab_detect_command.assert_called_once()
@@ -350,10 +303,10 @@ class TestTranscoderVidstab:
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
             patch("tubearchive.domain.media.transcoder.create_combined_filter") as mock_combined,
         ):
@@ -363,36 +316,37 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
-        if mock_combined.call_args:
-            stabilize_arg = mock_combined.call_args.kwargs.get("stabilize_filter", "")
-            assert "vidstabtransform" in stabilize_arg
+        mock_combined.assert_called_once()
+        stabilize_arg = mock_combined.call_args.kwargs["stabilize_filter"]
+        assert "vidstabtransform" in stabilize_arg
 
     def test_vidstab_retries_without_fileformat_on_unsupported_option(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """fileformat 옵션 미지원 시 1회 재시도 후 안정화를 계속 진행한다."""
         from tubearchive.infra.ffmpeg.executor import FFmpegError
 
         with (
+            caplog.at_level(logging.INFO, logger="tubearchive.domain.media.transcoder"),
             patch(
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter"
             ) as mock_transform,
         ):
             mock_detect.side_effect = [
@@ -413,13 +367,12 @@ class TestTranscoderVidstab:
                 ["ffmpeg", "-vf", "with_fileformat"],
                 ["ffmpeg", "-vf", "without_fileformat"],
             ]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="heavy",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="heavy",
+                stabilize_crop="crop",
+            )
 
         assert mock_detect.call_count == 2
         first_call_kwargs = mock_detect.call_args_list[0].kwargs
@@ -428,22 +381,25 @@ class TestTranscoderVidstab:
         assert second_call_kwargs["include_fileformat"] is False
         assert mock_transcoder.executor.run_analysis.call_count == 2
         mock_transform.assert_called_once()
+        assert caplog.messages.count("Vidstab: strength=heavy, crop=crop") == 1
 
     def test_vidstab_analysis_failure_skips_stabilization(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """vidstab detect 실패 시 graceful degradation (스킵 + warning)."""
         from tubearchive.infra.ffmpeg.executor import FFmpegError
 
         with (
+            caplog.at_level(logging.INFO, logger="tubearchive.domain.media.transcoder"),
             patch(
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
             ) as mock_detect,
             patch("tubearchive.domain.media.transcoder.create_combined_filter") as mock_combined,
         ):
@@ -452,59 +408,126 @@ class TestTranscoderVidstab:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.side_effect = FFmpegError("vidstab failed")
             mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+            mock_transcoder.transcode_video(
+                video_file,
+                stabilize=True,
+                stabilize_strength="medium",
+                stabilize_crop="crop",
+            )
 
         # combined_filter에 stabilize_filter=""로 전달 (스킵)
-        if mock_combined.call_args:
-            stabilize_arg = mock_combined.call_args.kwargs.get("stabilize_filter", "")
-            assert stabilize_arg == ""
+        mock_combined.assert_called_once()
+        stabilize_arg = mock_combined.call_args.kwargs["stabilize_filter"]
+        assert stabilize_arg == ""
+        assert "Vidstab: strength=" not in caplog.text
 
+    @pytest.mark.parametrize("failure", [None, "filter", "analysis_interrupt", "encode"])
     def test_trf_temp_file_cleanup(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
         tmp_path: Path,
+        failure: str | None,
     ) -> None:
-        """vidstab trf 임시 파일이 정리된다."""
+        """분석이 시작된 뒤 어느 단계에서 중단해도 이번 작업의 trf만 정리한다."""
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        paths: list[Path] = []
+        executor = mock_transcoder.executor
+
+        def detect(command: list[str]) -> str:
+            path = Path(command[-1].split("result=")[1].split(":fileformat")[0])
+            paths.append(path)
+            path.write_text("motion data")
+            if failure == "analysis_interrupt":
+                raise KeyboardInterrupt
+            return ""
+
+        def encode(*args: object, **kwargs: object) -> None:
+            assert paths[0].read_text() == "motion data"
+            if failure == "encode":
+                raise FFmpegError("encoder failure")
+
+        executor.build_vidstab_detect_command.side_effect = lambda **kw: ["-vf", kw["video_filter"]]
+        executor.run_analysis.side_effect = detect
+        executor.run.side_effect = encode
+        errors = {
+            "filter": FileNotFoundError,
+            "analysis_interrupt": KeyboardInterrupt,
+            "encode": FFmpegError,
+        }
+        with pytest.raises(errors[failure]) if failure else contextlib.nullcontext():
+            mock_transcoder.transcode_video(
+                video_file,
+                metadata=mock_metadata,
+                stabilize=True,
+                lut_path=str(tmp_path / "missing.cube") if failure == "filter" else None,
+            )
+        assert len(paths) == 1 and not paths[0].exists()
+
+    def test_failure_recording_error_preserves_original_exception(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """실패 기록을 저장할 수 없으면 작업 ID를 남기고 원래 오류를 전파한다."""
+        import sqlite3
+
+        mock_transcoder.job_repo.mark_failed.side_effect = sqlite3.OperationalError("busy")
+        error = ValueError("invalid filter")
         with (
-            patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ),
-            patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
-            ) as mock_detect,
-            patch(
-                "tubearchive.domain.media.transcoder.create_vidstab_transform_filter"
-            ) as mock_transform,
+            patch("tubearchive.domain.media.transcoder.create_combined_filter", side_effect=error),
+            pytest.raises(ValueError) as caught,
         ):
-            mock_detect.return_value = "vidstabdetect=shakiness=5"
-            mock_transform.return_value = "vidstabtransform=smoothing=10"
-            mock_transcoder.executor.run.return_value = None
-            mock_transcoder.executor.run_analysis.return_value = ""
-            mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
+            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        assert caught.value is error
+        assert "Could not record failure for transcoding job 1" in caplog.text
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
 
-            # trf 파일 미리 생성 (실제 vidstab이 생성하는 파일 시뮬레이션)
-            trf_file = tmp_path / "vidstab_1.trf"
-            trf_file.write_text("dummy trf data")
+    def test_stabilization_preserves_existing_motion_data(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        previous = tmp_path / "vidstab_1.trf"
+        previous.write_text("previous")
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, stabilize=True)
+        assert previous.read_text() == "previous"
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(
-                    video_file,
-                    stabilize=True,
-                    stabilize_strength="medium",
-                    stabilize_crop="crop",
-                )
+    def test_stabilization_is_measured_once_across_both_retries(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
 
-        # trf 파일이 정리됐는지 확인 (temp_dir 기반)
-        # Note: 실제 trf_path는 mock_transcoder.temp_dir 기반이므로 직접 확인
-        # 여기서는 finally 블록의 존재와 동작을 간접적으로 검증
+        executor = mock_transcoder.executor
+        executor.run.side_effect = [
+            FFmpegError("No such filter: drawtext"),
+            FFmpegError("hardware unavailable"),
+            None,
+        ]
+        with patch.object(
+            mock_transcoder, "_build_transcode_cmd", return_value=["ffmpeg"]
+        ) as build:
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, stabilize=True, watermark_text="hello"
+            )
+
+        executor.run_analysis.assert_called_once()
+        assert [call.args[3].video_codec for call in build.call_args_list] == [
+            "hevc_videotoolbox",
+            "hevc_videotoolbox",
+            "libx265",
+        ]
+        videos = [call.args[4] for call in build.call_args_list]
+        assert "drawtext=" in videos[0] and "drawtext=" not in videos[1]
+        assert "vidstabtransform=" in videos[1] and videos[1] == videos[2]
+        mock_transcoder.job_repo.mark_completed.assert_called_once()
+        mock_transcoder.job_repo.mark_failed.assert_not_called()
 
     def test_stabilize_strength_parameter_passed(
         self,
@@ -520,10 +543,10 @@ class TestTranscoderVidstab:
                     return_value=mock_metadata,
                 ),
                 patch(
-                    "tubearchive.domain.media.transcoder.create_vidstab_detect_filter"
+                    "tubearchive.domain.media.analyzers.vidstab.create_vidstab_detect_filter"
                 ) as mock_detect,
                 patch(
-                    "tubearchive.domain.media.transcoder.create_vidstab_transform_filter",
+                    "tubearchive.domain.media.analyzers.vidstab.create_vidstab_transform_filter",
                 ) as mock_transform,
             ):
                 mock_detect.return_value = "vidstabdetect"
@@ -531,13 +554,12 @@ class TestTranscoderVidstab:
                 mock_transcoder.executor.run.return_value = None
                 mock_transcoder.executor.run_analysis.return_value = ""
                 mock_transcoder.executor.build_vidstab_detect_command.return_value = ["ffmpeg"]
-                with contextlib.suppress(Exception):
-                    mock_transcoder.transcode_video(
-                        video_file,
-                        stabilize=True,
-                        stabilize_strength=strength,
-                        stabilize_crop="crop",
-                    )
+                mock_transcoder.transcode_video(
+                    video_file,
+                    stabilize=True,
+                    stabilize_strength=strength,
+                    stabilize_crop="crop",
+                )
 
                 # StabilizeStrength enum으로 변환되어 전달되는지 확인
                 from tubearchive.infra.ffmpeg.effects import StabilizeStrength
@@ -549,38 +571,6 @@ class TestTranscoderVidstab:
 
 class TestTranscoderSilenceAnalysis:
     """무음 구간 분석 경로 테스트."""
-
-    @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
 
     @pytest.fixture
     def mock_metadata(self) -> MagicMock:
@@ -618,17 +608,18 @@ class TestTranscoderSilenceAnalysis:
                 return_value=("vf", "af"),
             ),
             patch(
-                "tubearchive.infra.ffmpeg.effects.create_silence_detect_filter",
+                "tubearchive.domain.media.analyzers.silence.create_silence_detect_filter",
                 return_value="silencedetect",
             ),
-            patch("tubearchive.infra.ffmpeg.effects.parse_silence_segments", return_value=[]),
+            patch(
+                "tubearchive.domain.media.analyzers.silence.parse_silence_segments", return_value=[]
+            ),
         ):
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.run_analysis.return_value = ""
             mock_transcoder.executor.build_silence_detection_command.return_value = ["ffmpeg"]
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             mock_transcoder.executor.build_silence_detection_command.assert_called_once()
 
@@ -652,8 +643,7 @@ class TestTranscoderSilenceAnalysis:
         ):
             mock_transcoder.executor.run.return_value = None
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             # 무음 분석 명령이 호출되지 않아야 함
             mock_transcoder.executor.build_silence_detection_command.assert_not_called()
@@ -676,7 +666,7 @@ class TestTranscoderSilenceAnalysis:
                 return_value=("vf", "af"),
             ),
             patch(
-                "tubearchive.infra.ffmpeg.effects.create_silence_detect_filter",
+                "tubearchive.domain.media.analyzers.silence.create_silence_detect_filter",
                 return_value="silencedetect",
             ),
         ):
@@ -684,8 +674,7 @@ class TestTranscoderSilenceAnalysis:
             mock_transcoder.executor.run_analysis.side_effect = FFmpegError("silence fail")
             mock_transcoder.executor.build_silence_detection_command.return_value = ["ffmpeg"]
 
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file, trim_silence=True)
+            mock_transcoder.transcode_video(video_file, trim_silence=True)
 
             # 실패해도 build_transcode_command는 호출됨 (트랜스코딩 진행)
             mock_transcoder.executor.build_transcode_command.assert_called()
@@ -693,37 +682,6 @@ class TestTranscoderSilenceAnalysis:
 
 class TestTranscoderNoAudioPaths:
     """오디오 없는 영상 경로 테스트."""
-
-    @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
 
     @pytest.fixture
     def mock_metadata(self) -> MagicMock:
@@ -821,37 +779,6 @@ class TestTranscoderFallback:
     """VideoToolbox 폴백 테스트."""
 
     @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
-
-    @pytest.fixture
     def mock_metadata(self) -> MagicMock:
         meta = MagicMock()
         meta.width = 3840
@@ -884,68 +811,45 @@ class TestTranscoderFallback:
         video_file.path = tmp_path / "full.mp4"
         video_file.path.touch()
         mock_metadata.color_range = "pc"
-        mock_transcoder.resume_mgr.is_video_processed.return_value = True
-        mock_transcoder.job_repo.get_by_video_id.return_value = [
-            MagicMock(status=JobStatus.COMPLETED, temp_file_path=video_file.path)
-        ]
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=video_file.path
+        )
 
         output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
 
         assert output != video_file.path
+        assert mock_transcoder.completed_job_id == 1
         mock_transcoder.executor.run.assert_called_once()
 
     def test_already_processed_returns_early(
         self,
         tmp_path: Path,
+        mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        """이미 처리된 영상은 즉시 반환."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch("tubearchive.domain.media.transcoder.TranscodingJobRepository"),
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
+        """실제 변환본이 존재하는 완료 기록은 재인코딩하지 않는다."""
+        from tubearchive.domain.models.job import JobStatus
 
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
+        existing_path = tmp_path / "existing.mp4"
+        existing_path.touch()
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=existing_path
+        )
+        mock_transcoder.video_repo.get_by_path.return_value = {"id": 1}
+        result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        assert result == (existing_path, 1, None)
+        assert mock_transcoder.completed_job_id == 83
+        mock_transcoder.executor.run.assert_not_called()
+        mock_transcoder.job_repo.mark_processing.assert_not_called()
 
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = True
-
-            # completed job이 있고 파일이 존재하는 경우
-            existing_path = tmp_path / "existing.mp4"
-            existing_path.touch()
-
-            from tubearchive.domain.models.job import JobStatus
-
-            mock_job = MagicMock()
-            mock_job.status = JobStatus.COMPLETED
-            mock_job.temp_file_path = existing_path
-            t.job_repo.get_by_video_id.return_value = [mock_job]
-
-            t.video_repo.get_by_path.return_value = {"id": 1}
-
-            with patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ):
-                result_path, video_id, silence = t.transcode_video(video_file)
-
-            assert result_path == existing_path
-            assert video_id == 1
-            assert silence is None
-            # 트랜스코딩 실행이 호출되지 않아야 함
-            t.executor.run.assert_not_called()
-
-    def test_resume_calculates_seek(
+    def test_resume_rebuilds_full_clip_without_seeking(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        """PROCESSING + progress>0 → seek_start 계산."""
+        """신규 파일에는 이어 붙일 앞부분이 없으므로 진행률로 입력을 건너뛰지 않는다."""
         from tubearchive.domain.models.job import JobStatus
 
         mock_job = MagicMock()
@@ -953,23 +857,13 @@ class TestTranscoderFallback:
         mock_job.progress_percent = 50
         mock_transcoder.job_repo.get_by_id.return_value = mock_job
 
-        with (
-            patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ),
-            patch(
-                "tubearchive.domain.media.transcoder.create_combined_filter",
-                return_value=("vf", "af"),
-            ),
-        ):
-            mock_transcoder.executor.run.return_value = None
-            mock_transcoder.resume_mgr.calculate_resume_position.return_value = 30.0
-
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file)
-
-            # resume_mgr.calculate_resume_position이 호출됐는지 확인
-            mock_transcoder.resume_mgr.calculate_resume_position.assert_called_once()
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        build = mock_transcoder.executor.build_transcode_command
+        build.assert_called_once()
+        assert build.call_args.kwargs.get("seek_start") is None
+        mock_transcoder.job_repo.mark_processing.assert_called_once_with(
+            1, mock_transcoder.temp_dir / "transcoded_1.mp4"
+        )
 
     @pytest.mark.parametrize(
         "drawtext_error",
@@ -1158,4 +1052,181 @@ class TestTranscoderFallback:
                 )
 
         mock_transcoder.job_repo.mark_completed.assert_not_called()
-        mock_transcoder.job_repo.mark_failed.assert_called_once_with(1, str(retry_error))
+        mock_transcoder.job_repo.mark_failed.assert_called_once_with(
+            1, str(retry_error), expected_path=mock_transcoder.temp_dir / "transcoded_1.mp4"
+        )
+
+    def test_last_attempt_preserves_ffmpeg_error_even_if_drawtext_retry_is_available(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+    ) -> None:
+        """폴백 프로파일도 하드웨어 인코더인 경우 마지막 오류를 다른 예외로 바꾸지 않는다."""
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+        from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR
+
+        last = FFmpegError("No such filter: drawtext")
+        mock_transcoder.executor.run.side_effect = [
+            FFmpegError("first encoder failed"),
+            FFmpegError("second encoder failed"),
+            last,
+        ]
+        with (
+            patch(
+                "tubearchive.domain.media.transcoder.get_fallback_profile", return_value=PROFILE_SDR
+            ),
+            pytest.raises(FFmpegError) as raised,
+        ):
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, watermark_text="2026.03.03"
+            )
+        assert raised.value is last
+        assert mock_transcoder.executor.run.call_count == 3
+        mock_transcoder.job_repo.mark_failed.assert_called_once_with(
+            1, str(last), expected_path=mock_transcoder.temp_dir / "transcoded_1.mp4"
+        )
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
+
+
+@pytest.fixture
+def source_clip(tmp_path: Path) -> tuple[VideoFile, VideoMetadata]:
+    from datetime import datetime
+
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"original")
+    video = VideoFile(source, datetime(2026, 1, 1), source.stat().st_size)
+    metadata = VideoMetadata(
+        width=320,
+        height=180,
+        duration_seconds=5,
+        fps=30,
+        codec="hevc",
+        pixel_format="yuv420p",
+        is_portrait=False,
+        is_vfr=False,
+        device_model="TestCam",
+        color_space=None,
+        color_transfer=None,
+        color_primaries=None,
+    )
+    return video, metadata
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("missing_lut", FileNotFoundError),
+        ("invalid_lut", ValueError),
+        ("file_bytes", FileNotFoundError),
+        ("retry_filter", FileNotFoundError),
+        ("command", ValueError),
+        ("interrupt", KeyboardInterrupt),
+    ],
+)
+def test_job_state_after_transcode_error(
+    tmp_path: Path,
+    source_clip: tuple[VideoFile, VideoMetadata],
+    failure: str,
+    error: type[BaseException],
+) -> None:
+    """필터 구성과 재시도 오류는 실패로 남기고 사용자 중단만 재개한다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    video, metadata = source_clip
+    lut = tmp_path / ("unsupported.txt" if failure == "invalid_lut" else "valid.cube")
+    lut.touch()
+    db = tmp_path / "job.db"
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor") as executor,
+        Transcoder(db, tmp_path) as transcoder,
+    ):
+        video_id = transcoder.register_video(video, metadata)
+        if failure == "missing_lut":
+            lut.unlink()
+        elif failure == "retry_filter":
+
+            def fail_drawtext(*args: object, **kwargs: object) -> None:
+                lut.unlink()
+                raise FFmpegError("No such filter: drawtext")
+
+            executor.return_value.run.side_effect = fail_drawtext
+        elif failure == "file_bytes":
+            executor.return_value.build_transcode_command.side_effect = FileNotFoundError(
+                "bad_\udc80.cube"
+            )
+        elif failure == "command":
+            executor.return_value.build_transcode_command.side_effect = ValueError("bad command")
+        elif failure == "interrupt":
+            executor.return_value.run.side_effect = KeyboardInterrupt
+
+        with pytest.raises(error) as caught:
+            transcoder.transcode_video(
+                video,
+                metadata=metadata,
+                lut_path=str(lut),
+                watermark_text="concert",
+            )
+        with pytest.raises(RuntimeError, match="No completed transcode"):
+            _ = transcoder.completed_job_id
+        assert executor.return_value.run.call_count == int(failure in {"retry_filter", "interrupt"})
+
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+        Transcoder(db, tmp_path) as check,
+    ):
+        (job,) = check.job_repo.get_by_video_id(video_id)
+        if failure == "interrupt":
+            assert job.status == JobStatus.PROCESSING
+            assert job.error_message is None
+            assert check.resume_mgr.get_or_create_job(video_id) == job.id
+        else:
+            assert job.status == JobStatus.FAILED
+            if failure == "file_bytes":
+                assert job.error_message == r"bad_\udc80.cube"
+            else:
+                assert job.error_message == str(caught.value)
+            assert job.completed_at is not None
+            assert check.resume_mgr.get_or_create_job(video_id) != job.id
+    assert video.path.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("newer_failed", [True, False])
+def test_stale_transcode_cannot_update_resumed_job(
+    tmp_path: Path,
+    source_clip: tuple[VideoFile, VideoMetadata],
+    newer_failed: bool,
+) -> None:
+    """첫 변환의 진행이나 완료가 다른 디렉터리에서 재개한 작업을 덮지 않는다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    video, metadata = source_clip
+    db = tmp_path / "shared.db"
+    new_output = tmp_path / "new" / "transcoded_1.mp4"
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+        Transcoder(db, tmp_path / "first") as first,
+        Transcoder(db, new_output.parent) as newer,
+    ):
+        video_id = first.register_video(video, metadata)
+
+        def supersede(cmd: list[str], duration: float, progress: Callable[[int], None]) -> None:
+            job_id = newer.resume_mgr.prepare_transcode(video_id, new_output)
+            newer.resume_mgr.save_progress(job_id, 20)
+            if newer_failed:
+                newer.job_repo.mark_failed(job_id, "invalid LUT", expected_path=new_output)
+            progress(85)
+
+        first.executor.run.side_effect = supersede
+        with pytest.raises(RuntimeError, match="superseded"):
+            first.transcode_video(video, metadata=metadata)
+        with pytest.raises(RuntimeError, match="No completed transcode"):
+            _ = first.completed_job_id
+        (job,) = newer.job_repo.get_by_video_id(video_id)
+        assert job.status == (JobStatus.FAILED if newer_failed else JobStatus.PROCESSING)
+        assert job.temp_file_path == new_output
+        assert job.progress_percent == 20
+        assert job.error_message == ("invalid LUT" if newer_failed else None)

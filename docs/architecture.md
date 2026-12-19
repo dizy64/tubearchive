@@ -30,7 +30,8 @@ scan_videos() → group_sequences() → reorder_with_groups()
            → [select_external_audio_candidate()]  ← --external-audio-dir 지정 시 후보 자동 선택
            → [external_audio.analyze_long_external_audio*()]  ← --external-audio-scope long 사전 분석 (domain/services)
            → [calculate_clap_sync_offset()/calculate_clap_sync_drift()]  ← 외부 오디오 clap sync/drift
-           → [_run_vidstab_analysis()]  ← 영상 안정화 1st pass (--stabilize 시)
+           → [SilenceAnalyzer.analyze()]  ← 무음 구간 분석 (--trim-silence 시)
+           → [VidstabAnalyzer.transform_filter()]  ← 영상 안정화 1st pass (--stabilize 시)
   → Merger.merge()
   → [_apply_post_merge_loudnorm()]  ← EBU R128 loudnorm 2-pass, -c:v copy (--normalize-audio 시)
   → [_apply_bgm_mixing()]  ← BGM 믹싱 (--bgm 옵션 시)
@@ -96,9 +97,10 @@ scan_videos() → group_sequences() → reorder_with_groups()
 
 **domain/media/transcoder.py**: 트랜스코딩 엔진
 - `detect_metadata()` → 프로파일 선택 → FFmpeg 실행
-- VideoToolbox 실패 시 `_transcode_with_fallback()` (libx265)
-- Resume: `ResumeManager`가 진행률 추적, 재시작 시 이어서 처리
-- Loudnorm: 클립별 per-file loudnorm **제거됨** — 라우드니스 정규화는 병합 후 `_apply_post_merge_loudnorm()`(pipeline.py)에서 1회 처리 (클립 간 상대 음량 보존 목적)
+- VideoToolbox 실패 시 libx265로 한 번 전환한다. drawtext 필터가 없을 때만 워터마크를 한 번 제외하며, 두 조건이 겹쳐도 인코딩은 최대 세 번 시도한다.
+- `ResumeManager.find_existing_result()`가 최신 작업에서 원본 복사 기록과 실제 변환 결과를 구분한다. 생성 시각이 같으면 큰 작업 ID를 우선한다. `prepare_transcode()`가 미완료 작업의 진행률을 0으로 되돌리고 시작 상태와 출력 경로를 함께 갱신한다. 매번 새 파일에 쓰기 때문에 진행률을 시작 시각으로 넘기지 않는다. `--no-resume`은 순차·병렬·복사 경로 모두 이전 작업을 재사용하지 않는다.
+- 병합한 변환본의 작업 ID와 파일 경로가 모두 일치할 때만 완료 상태를 병합 완료로 바꾼다. 같은 클립을 여러 프로세스에서 동시에 재개하면 진행률과 상태를 공유할 수 있으므로 한 번에 한 실행만 사용한다.
+- 클립 간 상대 음량을 보존하기 위해 병합 후 `_apply_post_merge_loudnorm()`에서 전체 음량을 한 번 조정한다.
 - External Audio: `--external-audio` 또는 `--external-audio-dir` 지정 시 영상 내장 오디오 대신 외부 오디오 입력을 사용
   - `--external-audio-dir`: 디렉토리의 지원 오디오 파일 중 영상 길이/파일 시각 기반 최고 점수 후보 선택
   - `--external-audio-scope=single`: 외부 오디오 파일 1개를 영상 1개에 적용
@@ -112,7 +114,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
   - `--sync-audio-clap`: `calculate_clap_sync_offset()` 결과와 `--external-audio-offset`을 합산해 FFmpeg `-itsoffset` 적용
   - `--external-audio-drift-correction`: 두 개 이상 transient로 `calculate_clap_sync_drift()`를 실행하고 외부 오디오 `atempo` 적용
   - `scope=long`: pipeline 사전 분석에서 `ExternalAudioSegment` 맵을 만들고, `Transcoder`에는 클립별 `external_audio_start`/`external_audio_duration`만 전달
-- Vidstab: `_run_vidstab_analysis()` → 1st pass detect → 2nd pass transform (stabilize=True일 때, 실패 시 graceful skip)
+- 손떨림 보정을 켜면 `VidstabAnalyzer`가 만든 변환 필터를 사용한다. 분석이 실패하면 보정을 생략한다.
 - Auto-LUT: `_resolve_auto_lut()` — 기기 모델 부분 문자열 매칭 → 가장 긴 키워드 우선 → LUT 파일 경로 반환
 - `register_video()` (public): 스킵 경로(`_run_skip_transcoding`)에서 DB 등록 시 호출
 
@@ -167,6 +169,18 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - E2E 테스트: pulse 오디오가 포함된 여러 영상 클립과 긴 외부 WAV를 생성해 `--external-audio-scope long`이 최종 병합 영상까지 성공하는지 검증한다.
 - 새 보정 알고리즘을 추가할 때는 무음/반복 패턴/짧은 클립/오디오 없는 클립을 최소 단위 테스트로 먼저 고정한다.
 
+**domain/media/analyzers/**
+
+세 분석기는 생성할 때 `FFmpegExecutor`를 받아 트랜스코더와 DB 없이 실행할 수 있다.
+
+- `LoudnormAnalyzer.analyze()`가 병합본의 EBU R128 측정값을 반환한다. AAC 인코딩 전 피크 목표와 분석 오류 시 원본 경로를 반환하는 정책은 호출부에서 정한다.
+- `SilenceAnalyzer.analyze()`가 무음 구간을 반환한다. `--detect-silence`는 목록을 출력하고 `--trim-silence`는 트랜스코딩에 사용할 오디오를 분석해 제거 필터를 적용한다.
+- `VidstabAnalyzer.analyze()`는 fileformat 옵션 미지원일 때만 옵션을 제외하고 한 번 재시도한다. `transform_filter()`가 작업마다 별도의 모션 파일을 만들며 인코더 재시도와 필터 준비 오류, 인터럽트까지 수명을 관리한다.
+
+**infra/ffmpeg/parsers.py**
+
+`parse_loudnorm_stats()`는 유한성과 FFmpeg 2차 필터 인자 범위를 확인한다. `parse_silence_segments()`는 지수 표기를 포함한 시간값을 읽고 음수·비유한 값·역순 구간을 거부한다. 기존 `effects` 모듈에서도 두 함수와 결과 타입을 가져올 수 있다. vidstab과 drawtext 지원 여부는 FFmpeg 오류 메시지와 stderr를 함께 보고 판별한다.
+
 **infra/ffmpeg/effects.py**: 필터 생성기
 - `create_combined_filter()`: 세로/가로 영상 → 3840x2160 표준화 (`stabilize_filter` 파라미터로 안정화 적용)
 - 세로: split → blur background (`PORTRAIT_BLUR_RADIUS=20`) → overlay foreground
@@ -187,7 +201,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
   - 상수: `TIMELAPSE_MIN_SPEED=2`, `TIMELAPSE_MAX_SPEED=60`, `ATEMPO_MAX=2.0`
 - LUT 컬러 그레이딩: `create_lut_filter()` — .cube/.3dl 파일 → `lut3d=file=<경로>` 필터
   - `LUT_SUPPORTED_EXTENSIONS = {".cube", ".3dl"}`
-  - 필터 체인 위치: 기본(after) HDR→scale→**LUT**→fade / before: stab→**LUT**→HDR→scale→fade
+  - `_VideoFilterChain` 순서는 손떨림 보정 → 노이즈 제거 → HDR 변환 → 화이트밸런스 → 가로 또는 세로 레이아웃 → LUT → 워터마크 → 페이드다. `--lut-before-hdr`가 켜지면 LUT만 HDR 변환 직전으로 옮긴다.
   - LUT 우선순위: `--lut`(직접 지정) > `--auto-lut`(기기 매칭) > 없음
   - `--lut` + `--auto-lut` 동시 지정 시 `--lut`이 항상 우선
 

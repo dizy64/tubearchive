@@ -87,6 +87,7 @@ def test_cleanup_temp_preserves_directory_when_file_is_in_use(tmp_path: Path) ->
     result = TranscodeResult(
         output_path=in_use,
         video_id=1,
+        job_id=93,
         clip_info=ClipInfo(name="chunk.mp4", duration=1.0, device=None, shot_time=None),
         silence_segments=None,
     )

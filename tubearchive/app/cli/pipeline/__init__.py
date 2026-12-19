@@ -535,7 +535,13 @@ def _run_transcoding(
     if can_skip:
         logger.info(f"트랜스코딩 스킵 (stream-copy 모드): {skip_reason}")
         # 스킵이 가능한 경우 템플릿이 없음이 보장되므로 video_files == main_video_files.
-        return _run_skip_transcoding(main_video_files, temp_dir, metadata_cache, context=context)
+        return _run_skip_transcoding(
+            main_video_files,
+            temp_dir,
+            metadata_cache,
+            context=context,
+            no_resume=transcode_opts.no_resume,
+        )
     if parallel > 1:
         logger.debug(f"Skip not eligible: {skip_reason}")
         logger.info(f"Starting parallel transcoding (workers: {parallel})...")
@@ -666,7 +672,6 @@ def run_pipeline(
         context,
     )
 
-    video_ids = [r.video_id for r in results]
     main_start = template_intro_count
     main_end = len(results) - template_outro_count if template_outro_count else len(results)
     if main_start >= main_end:
@@ -744,7 +749,6 @@ def run_pipeline(
     )
 
     # 4. DB 저장 및 Summary 생성
-    video_ids = [r.video_id for r in results]
     summary, merge_job_id = save_merge_job_to_db(
         final_path,
         main_video_clips,
@@ -801,7 +805,15 @@ def run_pipeline(
         )
 
     # 5. 임시 파일 정리 및 DB 상태 업데이트 (--keep-temp와 무관하게 항상 실행)
-    _mark_transcoding_jobs_merged(video_ids)
+    merged_outputs = []
+    for result in results:
+        if result.job_id is None:
+            logger.warning(
+                "Skipping merged status for video_id=%s: missing job_id", result.video_id
+            )
+            continue
+        merged_outputs.append((result.job_id, result.output_path))
+    _mark_transcoding_jobs_merged(merged_outputs)
     if not validated_args.keep_temp:
         _cleanup_temp(temp_dir, results, final_path)
 

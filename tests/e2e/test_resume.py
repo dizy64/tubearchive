@@ -1,0 +1,57 @@
+"""중단된 변환을 새 실행 디렉터리에서 재시작해도 영상 앞부분이 유지된다."""
+
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from tubearchive.domain.media.detector import detect_metadata
+from tubearchive.domain.media.transcoder import Transcoder
+from tubearchive.domain.models.job import JobStatus
+from tubearchive.domain.models.video import VideoFile
+
+from .conftest import create_test_video, probe_video
+
+pytestmark = [
+    pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
+    pytest.mark.e2e_shard1,
+]
+
+
+@pytest.mark.parametrize("percent", [50, 100])
+def test_interrupted_clip_rebuilds_entire_output(tmp_path: Path, percent: int) -> None:
+    source = create_test_video(tmp_path / "input.mp4", duration=4, width=320, height=180)
+    original = source.read_bytes()
+    video = VideoFile(source, datetime(2026, 1, 2), source.stat().st_size)
+    metadata = detect_metadata(source)
+    db = tmp_path / "jobs.db"
+    first = tmp_path / "first"
+    previous = first / "partial.mp4"
+    with Transcoder(db, first) as initial:
+        video_id = initial.register_video(video, metadata)
+        old_file = first / "old.mp4"
+        old_file.write_bytes(b"older completed output")
+        old_id = initial.job_repo.create(video_id)
+        initial.job_repo.mark_completed(old_id, old_file)
+    with Transcoder(db, first, no_resume=True) as fresh:
+        job_id = fresh.resume_mgr.prepare_transcode(video_id, previous)
+        assert job_id != old_id
+        previous.write_bytes(b"unfinished")
+        fresh.resume_mgr.save_progress(job_id, percent)
+
+    with Transcoder(db, tmp_path / "next") as resumed:
+        output, _, _ = resumed.transcode_video(
+            video, metadata=metadata, target_width=320, target_height=180, fade_duration=0
+        )
+        assert resumed.completed_job_id == job_id
+        job = resumed.job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == output
+    streams = {s["codec_type"]: s for s in probe_video(output)["streams"]}
+    assert int(streams["video"]["nb_frames"]) == 120
+    assert float(streams["video"]["duration"]) == pytest.approx(4.0, abs=0.05)
+    assert float(streams["audio"]["duration"]) == pytest.approx(4.0, abs=0.08)
+    assert old_file.read_bytes() == b"older completed output"
+    assert previous.read_bytes() == b"unfinished"
+    assert source.read_bytes() == original

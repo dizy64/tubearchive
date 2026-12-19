@@ -259,3 +259,172 @@ class TestResumeManager:
 
         assert new_job_id != job_id
         assert new_job_id > 0
+
+    @pytest.mark.parametrize("result", ["transcoded", "stream_copy", "missing"])
+    def test_reuse_only_available_transcoded_result(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        result: str,
+    ) -> None:
+        source = tmp_path / "sample.mp4"
+        candidate = source if result == "stream_copy" else tmp_path / "built.mp4"
+        if result == "transcoded":
+            candidate.write_bytes(b"transcoded")
+        job_id = job_repo.create(sample_video_id)
+        job_repo.mark_completed(job_id, candidate)
+        reusable = resume_mgr.find_existing_result(sample_video_id, source)
+        assert reusable == ((candidate, job_id) if result == "transcoded" else None)
+        job = job_repo.get_by_id(job_id)
+        assert job is not None
+        assert job.status == (JobStatus.MERGED if result == "missing" else JobStatus.COMPLETED)
+        assert source.exists()
+
+    @pytest.mark.parametrize("percent", [0, 25, 100])
+    def test_prepare_transcode_restarts_incomplete_clip_with_same_job(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        percent: int,
+    ) -> None:
+        existing = job_repo.create(sample_video_id)
+        if percent:
+            job_repo.update_status(existing, JobStatus.PROCESSING)
+            resume_mgr.save_progress(existing, percent)
+        output = tmp_path / "result.mp4"
+        job_id = resume_mgr.prepare_transcode(sample_video_id, output)
+        assert job_id == existing
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.PROCESSING
+        assert job.temp_file_path == output
+        assert job.progress_percent == 0
+        assert job.started_at is not None
+
+    def test_no_resume_preserves_both_completed_and_interrupted_records(
+        self,
+        db_conn: sqlite3.Connection,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+    ) -> None:
+        complete = job_repo.create(sample_video_id)
+        output = tmp_path / "completed.mp4"
+        output.write_bytes(b"ready")
+        job_repo.mark_completed(complete, output)
+        pending = job_repo.create(sample_video_id)
+        job_repo.update_status(pending, JobStatus.PROCESSING)
+        job_repo.update_progress(pending, 70)
+        manager = ResumeManager(db_conn, enabled=False)
+        assert manager.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+        new = manager.prepare_transcode(sample_video_id, tmp_path / "new.mp4")
+        assert new not in {pending, complete}
+        assert job_repo.get_by_id(pending).progress_percent == 70
+        assert job_repo.get_by_id(complete).status == JobStatus.COMPLETED
+        assert output.read_bytes() == b"ready"
+
+    def test_processing_does_not_restart_a_concurrently_completed_job(
+        self, job_repo: TranscodingJobRepository, sample_video_id: int, tmp_path: Path
+    ) -> None:
+        job_id = job_repo.create(sample_video_id)
+        completed = tmp_path / "done.mp4"
+        job_repo.mark_completed(job_id, completed)
+        with pytest.raises(RuntimeError, match="start"):
+            job_repo.mark_processing(job_id, tmp_path / "replacement.mp4")
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == completed
+
+    @pytest.mark.parametrize("later", [JobStatus.PROCESSING, JobStatus.MERGED, JobStatus.FAILED])
+    def test_latest_job_supersedes_earlier_completed_clip(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        tmp_path: Path,
+        sample_video_id: int,
+        later: JobStatus,
+    ) -> None:
+        old = job_repo.create(sample_video_id)
+        old_output = tmp_path / "stale.mp4"
+        old_output.write_bytes(b"old")
+        job_repo.mark_completed(old, old_output)
+        new = job_repo.create(sample_video_id)
+        job_repo.update_status(new, later)
+        assert not resume_mgr.is_video_processed(sample_video_id)
+        assert resume_mgr.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+        next_id = resume_mgr.get_or_create_job(sample_video_id)
+        if later == JobStatus.PROCESSING:
+            assert next_id == new
+        else:
+            assert next_id > new
+        assert old_output.read_bytes() == b"old"
+
+    def test_latest_pending_job_wins_even_with_same_timestamp(
+        self,
+        db_conn: sqlite3.Connection,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+    ) -> None:
+        first = job_repo.create(sample_video_id)
+        second = job_repo.create(sample_video_id)
+        with db_conn:
+            db_conn.execute(
+                "UPDATE transcoding_jobs SET created_at = ? WHERE id IN (?, ?)",
+                ("2026-01-02 00:00:00", first, second),
+            )
+        assert resume_mgr.get_or_create_job(sample_video_id) == second
+
+    def test_only_selected_transcode_jobs_change_after_merge(
+        self, job_repo: TranscodingJobRepository, tmp_path: Path, sample_video_id: int
+    ) -> None:
+        before, used, other_run, pending = [job_repo.create(sample_video_id) for _ in range(4)]
+        for job_id in (before, used, other_run):
+            job_repo.mark_completed(job_id, tmp_path / "same.mp4")
+        assert (
+            job_repo.mark_merged_results(
+                [(used, tmp_path / "same.mp4"), (pending, tmp_path / "same.mp4")]
+            )
+            == 1
+        )
+        assert job_repo.get_by_id(used).status == JobStatus.MERGED
+        assert job_repo.get_by_id(before).status == JobStatus.COMPLETED
+        assert job_repo.get_by_id(other_run).status == JobStatus.COMPLETED
+        assert job_repo.get_by_id(pending).status == JobStatus.PENDING
+        assert job_repo.mark_merged_results([]) == 0
+
+    def test_merge_does_not_claim_output_replaced_by_another_run(
+        self, job_repo: TranscodingJobRepository, tmp_path: Path, sample_video_id: int
+    ) -> None:
+        job_id = job_repo.create(sample_video_id)
+        used, latest = tmp_path / "A.mp4", tmp_path / "B.mp4"
+        job_repo.mark_completed(job_id, used)
+        job_repo.mark_completed(job_id, latest)
+
+        assert job_repo.mark_merged_results([(job_id, used)]) == 0
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == latest
+
+    @pytest.mark.parametrize("finished", [False, True])
+    def test_late_failure_cannot_overwrite_another_run(
+        self,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        finished: bool,
+    ) -> None:
+        """다른 경로로 재개했거나 이미 완료한 작업은 이전 호출의 오류로 덮지 않는다."""
+        old = tmp_path / "first.mp4"
+        key = job_repo.create(sample_video_id)
+        job_repo.mark_processing(key, old)
+        if finished:
+            job_repo.mark_completed(key, old)
+        else:
+            job_repo.mark_processing(key, tmp_path / "second.mp4")
+        before = job_repo.get_by_id(key)
+        job_repo.mark_failed(key, "earlier attempt failed", expected_path=old)
+        assert job_repo.get_by_id(key) == before
