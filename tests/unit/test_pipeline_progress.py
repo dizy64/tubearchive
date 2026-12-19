@@ -113,7 +113,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
             return_value=tmp_path / "out.mp4",
         ),
         patch("tubearchive.app.cli.pipeline.run_hooks"),
-        patch("tubearchive.app.cli.pipeline._mark_transcoding_jobs_merged"),
+        patch("tubearchive.app.cli.pipeline._mark_transcoding_jobs_merged") as mark_merged,
         patch("tubearchive.app.cli.pipeline._archive_originals"),
     ):
         from tubearchive.app.cli.pipeline import TranscodeResult
@@ -126,6 +126,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         fake_result = TranscodeResult(
             output_path=tmp_path / "clip_tc.mp4",
             video_id=1,
+            job_id=93,
             clip_info=ClipInfo(name="clip", duration=10.0, device="unknown", shot_time=None),
             silence_segments=[],
         )
@@ -173,6 +174,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.normalize_audio = False
 
         run_pipeline(args, context=ctx)
+        mark_merged.assert_called_once_with([93])
 
     mock_notifier.notify.assert_called()
 
@@ -210,7 +212,9 @@ def test_transcode_sequential_emits_start_and_done_events(tmp_path: Path) -> Non
         mock_tc_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_tc.transcode_video.return_value = (fake_result.output_path, 1, [])
 
-        _transcode_sequential([fake_video], tmp_path, opts, context=ctx)
+        mock_tc.completed_job_id = 135
+        results = _transcode_sequential([fake_video], tmp_path, opts, context=ctx)
+        assert [r.job_id for r in results] == [135]
 
     start_events = [e for e in events if isinstance(e, FileStartEvent)]
     done_events = [e for e in events if isinstance(e, FileDoneEvent)]
@@ -258,7 +262,9 @@ def test_transcode_parallel_emits_start_and_done_events(tmp_path: Path) -> None:
         mock_tc_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_tc.transcode_video.return_value = (tmp_path / "out.mp4", 1, [])
 
-        _transcode_parallel([fake_video], tmp_path, 1, opts, context=ctx)
+        mock_tc.completed_job_id = 135
+        results = _transcode_parallel([fake_video], tmp_path, 1, opts, context=ctx)
+        assert [r.job_id for r in results] == [135]
 
     start_events = [e for e in events if isinstance(e, FileStartEvent)]
     done_events = [e for e in events if isinstance(e, FileDoneEvent)]

@@ -25,10 +25,10 @@ def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
         patch("tubearchive.domain.media.transcoder.VideoRepository"),
         patch("tubearchive.infra.db.resume.TranscodingJobRepository"),
         Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path) as transcoder,
-        patch.object(transcoder.resume_mgr, "is_video_processed", return_value=False),
         patch.object(transcoder.resume_mgr, "get_or_create_job", return_value=1),
     ):
         transcoder.executor = MagicMock()
+        transcoder.job_repo.get_latest_by_video_id.return_value = None
         transcoder.job_repo.get_by_id.return_value = MagicMock(
             status=JobStatus.PENDING, progress_percent=0
         )
@@ -785,14 +785,14 @@ class TestTranscoderFallback:
         video_file.path = tmp_path / "full.mp4"
         video_file.path.touch()
         mock_metadata.color_range = "pc"
-        mock_transcoder.resume_mgr.is_video_processed.return_value = True
-        mock_transcoder.job_repo.get_by_video_id.return_value = [
-            MagicMock(status=JobStatus.COMPLETED, temp_file_path=video_file.path)
-        ]
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=video_file.path
+        )
 
         output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
 
         assert output != video_file.path
+        assert mock_transcoder.completed_job_id == 1
         mock_transcoder.executor.run.assert_called_once()
 
     def test_already_processed_returns_early(
@@ -807,13 +807,13 @@ class TestTranscoderFallback:
 
         existing_path = tmp_path / "existing.mp4"
         existing_path.touch()
-        mock_transcoder.resume_mgr.is_video_processed.return_value = True
-        mock_transcoder.job_repo.get_by_video_id.return_value = [
-            MagicMock(status=JobStatus.COMPLETED, temp_file_path=existing_path)
-        ]
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=existing_path
+        )
         mock_transcoder.video_repo.get_by_path.return_value = {"id": 1}
         result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
         assert result == (existing_path, 1, None)
+        assert mock_transcoder.completed_job_id == 83
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
 

@@ -30,16 +30,21 @@ def test_interrupted_clip_rebuilds_entire_output(tmp_path: Path, percent: int) -
     previous = first / "partial.mp4"
     with Transcoder(db, first) as initial:
         video_id = initial.register_video(video, metadata)
-        job_id = initial.job_repo.create(video_id)
+        old_file = first / "old.mp4"
+        old_file.write_bytes(b"older completed output")
+        old_id = initial.job_repo.create(video_id)
+        initial.job_repo.mark_completed(old_id, old_file)
+    with Transcoder(db, first, no_resume=True) as fresh:
+        job_id = fresh.resume_mgr.prepare_transcode(video_id, previous)
+        assert job_id != old_id
         previous.write_bytes(b"unfinished")
-        initial.job_repo.update_status(job_id, JobStatus.PROCESSING)
-        initial.resume_mgr.set_temp_file(job_id, previous)
-        initial.resume_mgr.save_progress(job_id, percent)
+        fresh.resume_mgr.save_progress(job_id, percent)
 
     with Transcoder(db, tmp_path / "next") as resumed:
         output, _, _ = resumed.transcode_video(
             video, metadata=metadata, target_width=320, target_height=180, fade_duration=0
         )
+        assert resumed.completed_job_id == job_id
         job = resumed.job_repo.get_by_id(job_id)
         assert job is not None and job.status == JobStatus.COMPLETED
         assert job.temp_file_path == output
@@ -47,5 +52,6 @@ def test_interrupted_clip_rebuilds_entire_output(tmp_path: Path, percent: int) -
     assert int(streams["video"]["nb_frames"]) == 120
     assert float(streams["video"]["duration"]) == pytest.approx(4.0, abs=0.05)
     assert float(streams["audio"]["duration"]) == pytest.approx(4.0, abs=0.08)
+    assert old_file.read_bytes() == b"older completed output"
     assert previous.read_bytes() == b"unfinished"
     assert source.read_bytes() == original

@@ -28,32 +28,25 @@ class ResumeManager:
         self.conn = conn
         self.job_repo = TranscodingJobRepository(conn)
 
-    def find_existing_result(self, video_id: int, path: Path) -> Path | None:
-        """이미 처리 완료된 결과 파일을 찾는다. 없으면 None."""
-        if not self.enabled or not self.is_video_processed(video_id):
+    def find_existing_result(self, video_id: int, path: Path) -> tuple[Path, int] | None:
+        """최신 작업이 완료된 경우에만 변환본과 해당 작업 ID를 반환한다."""
+        if not self.enabled:
             return None
-
-        jobs = self.job_repo.get_by_video_id(video_id)
-        completed_job = next(
-            (j for j in jobs if j.status == JobStatus.COMPLETED and j.temp_file_path),
-            None,
-        )
+        job = self.job_repo.get_latest_by_video_id(video_id)
+        if job is None or job.status != JobStatus.COMPLETED or job.id is None:
+            return None
 
         # stream-copy는 병합 전에 원본 경로를 완료 기록으로 남긴다.
         # 이번 실행에서 변환이 필요하다면 그 원본을 재사용할 수 없다.
-        if completed_job and completed_job.temp_file_path == path:
+        if job.temp_file_path is None or job.temp_file_path == path:
             return None
 
-        # 파일이 실제 존재하면 스킵
-        if completed_job and completed_job.temp_file_path and completed_job.temp_file_path.exists():
-            logger.info(f"Video already processed: {path}")
-            return completed_job.temp_file_path
+        if job.temp_file_path.is_file():
+            logger.info("Video already processed: %s", path)
+            return job.temp_file_path, job.id
 
-        # DB에만 완료 기록이 남아있고 파일이 없으면 → merged로 전이
-        if completed_job and completed_job.id is not None:
-            logger.info(f"Completed but temp file gone, marking as merged: {path}")
-            self.job_repo.update_status(completed_job.id, JobStatus.MERGED)
-
+        logger.info("Completed but temp file gone, marking as merged: %s", path)
+        self.job_repo.mark_merged_by_job_ids([job.id])
         return None
 
     def prepare_transcode(self, video_id: int, output_path: Path) -> int:
@@ -128,51 +121,18 @@ class ResumeManager:
         self.conn.commit()
 
     def is_video_processed(self, video_id: int) -> bool:
-        """
-        영상 처리 완료 여부 확인.
-
-        Args:
-            video_id: 영상 ID
-
-        Returns:
-            completed 상태 작업이 있으면 True (merged는 제외)
-        """
-        cursor = self.conn.execute(
-            "SELECT COUNT(*) FROM transcoding_jobs WHERE video_id = ? AND status = ?",
-            (video_id, JobStatus.COMPLETED.value),
-        )
-        count: int = cursor.fetchone()[0]
-        return count > 0
+        """최신 작업이 병합 전 변환 완료 상태인지 확인한다."""
+        job = self.job_repo.get_latest_by_video_id(video_id)
+        return job is not None and job.status == JobStatus.COMPLETED
 
     def get_or_create_job(self, video_id: int) -> int:
-        """
-        기존 작업 반환 또는 새 작업 생성.
-
-        PENDING/PROCESSING 상태 작업이 있으면 반환,
-        없으면 새로 생성.
-
-        Args:
-            video_id: 영상 ID
-
-        Returns:
-            작업 ID
-        """
-        if not self.enabled:
-            return self.job_repo.create(video_id)
-
-        cursor = self.conn.execute(
-            """
-            SELECT id FROM transcoding_jobs
-            WHERE video_id = ? AND status IN (?, ?)
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (video_id, JobStatus.PENDING.value, JobStatus.PROCESSING.value),
-        )
-        row = cursor.fetchone()
-
-        if row is not None:
-            job_id: int = row[0]
-            return job_id
-
+        """최신 작업이 대기 또는 진행 중일 때만 같은 ID로 재시작한다."""
+        if self.enabled:
+            job = self.job_repo.get_latest_by_video_id(video_id)
+            if (
+                job is not None
+                and job.id is not None
+                and job.status in (JobStatus.PENDING, JobStatus.PROCESSING)
+            ):
+                return job.id
         return self.job_repo.create(video_id)

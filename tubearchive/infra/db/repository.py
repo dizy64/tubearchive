@@ -246,6 +246,15 @@ class TranscodingJobRepository:
         )
         return [self._row_to_job(row) for row in cursor.fetchall()]
 
+    def get_latest_by_video_id(self, video_id: int) -> TranscodingJob | None:
+        """상태를 거르기 전에 최신 작업을 정해 이전 실행으로 되돌아가지 않는다."""
+        row = self.conn.execute(
+            "SELECT * FROM transcoding_jobs WHERE video_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (video_id,),
+        ).fetchone()
+        return self._row_to_job(row) if row is not None else None
+
     def get_incomplete_jobs(self) -> list[TranscodingJob]:
         """미완료(processing) 작업 조회."""
         cursor = self.conn.execute(
@@ -399,6 +408,19 @@ class TranscodingJobRepository:
             (limit,),
         )
         return cursor.fetchall()
+
+    def mark_merged_by_job_ids(self, job_ids: list[int]) -> int:
+        """병합에 실제 사용한 완료 작업만 갱신한다."""
+        if not job_ids:
+            return 0
+        placeholders = ",".join("?" * len(job_ids))
+        with self.conn:
+            cursor = self.conn.execute(
+                "UPDATE transcoding_jobs SET status = ? "
+                f"WHERE id IN ({placeholders}) AND status = ?",
+                [JobStatus.MERGED.value, *job_ids, JobStatus.COMPLETED.value],
+            )
+        return cursor.rowcount
 
     def mark_merged_by_video_ids(self, video_ids: list[int]) -> int:
         """

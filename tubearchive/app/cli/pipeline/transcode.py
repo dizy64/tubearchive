@@ -113,6 +113,7 @@ class TranscodeResult:
 
     Attributes:
         output_path: 트랜스코딩된 임시 파일 경로
+        job_id: 병합에 사용할 변환 작업 ID
         video_id: DB ``videos`` 테이블 ID
         clip_info: 클립 메타데이터 (파일명, 길이, 기기명, 촬영시각)
         silence_segments: 무음 구간 리스트 (trim_silence 활성화 시)
@@ -120,6 +121,7 @@ class TranscodeResult:
 
     output_path: Path
     video_id: int
+    job_id: int
     clip_info: ClipInfo
     silence_segments: list[SilenceSegment] | None = None
 
@@ -328,6 +330,7 @@ def _transcode_single(
         return TranscodeResult(
             output_path=output_path,
             video_id=video_id,
+            job_id=transcoder.completed_job_id,
             clip_info=clip_info,
             silence_segments=silence_segments,
         )
@@ -539,6 +542,7 @@ def _transcode_sequential(
                     TranscodeResult(
                         output_path=output_path,
                         video_id=video_id,
+                        job_id=transcoder.completed_job_id,
                         clip_info=clip_info,
                         silence_segments=silence_segments,
                     )
@@ -768,8 +772,6 @@ def _run_skip_transcoding(
     Returns:
         각 파일의 원본 경로를 ``output_path``로 갖는 :class:`TranscodeResult` 리스트.
     """
-    from tubearchive.domain.models.job import JobStatus
-
     results: list[TranscodeResult] = []
     total = len(video_files)
     with Transcoder(temp_dir=temp_dir, no_resume=no_resume) as transcoder:
@@ -785,13 +787,13 @@ def _run_skip_transcoding(
             metadata = metadata_cache.get(video_file.path) or detect_metadata(video_file.path)
             video_id = transcoder.register_video(video_file, metadata)
             job_id = transcoder.resume_mgr.get_or_create_job(video_id)
-            transcoder.job_repo.update_status(job_id, JobStatus.COMPLETED)
             transcoder.job_repo.mark_completed(job_id, video_file.path)
             clip_info = _collect_clip_info(video_file, metadata)
             results.append(
                 TranscodeResult(
                     output_path=video_file.path,
                     video_id=video_id,
+                    job_id=job_id,
                     clip_info=clip_info,
                     silence_segments=None,
                 )

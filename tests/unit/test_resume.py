@@ -276,7 +276,7 @@ class TestResumeManager:
         job_id = job_repo.create(sample_video_id)
         job_repo.mark_completed(job_id, candidate)
         reusable = resume_mgr.find_existing_result(sample_video_id, source)
-        assert reusable == (candidate if result == "transcoded" else None)
+        assert reusable == ((candidate, job_id) if result == "transcoded" else None)
         job = job_repo.get_by_id(job_id)
         assert job is not None
         assert job.status == (JobStatus.MERGED if result == "missing" else JobStatus.COMPLETED)
@@ -337,3 +337,55 @@ class TestResumeManager:
         job = job_repo.get_by_id(job_id)
         assert job is not None and job.status == JobStatus.COMPLETED
         assert job.temp_file_path == completed
+
+    @pytest.mark.parametrize("later", [JobStatus.PROCESSING, JobStatus.MERGED, JobStatus.FAILED])
+    def test_latest_job_supersedes_earlier_completed_clip(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        tmp_path: Path,
+        sample_video_id: int,
+        later: JobStatus,
+    ) -> None:
+        old = job_repo.create(sample_video_id)
+        old_output = tmp_path / "stale.mp4"
+        old_output.write_bytes(b"old")
+        job_repo.mark_completed(old, old_output)
+        new = job_repo.create(sample_video_id)
+        job_repo.update_status(new, later)
+        assert resume_mgr.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+        next_id = resume_mgr.get_or_create_job(sample_video_id)
+        if later == JobStatus.PROCESSING:
+            assert next_id == new
+        else:
+            assert next_id > new
+        assert old_output.read_bytes() == b"old"
+
+    def test_latest_pending_job_wins_even_with_same_timestamp(
+        self,
+        db_conn: sqlite3.Connection,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+    ) -> None:
+        first = job_repo.create(sample_video_id)
+        second = job_repo.create(sample_video_id)
+        with db_conn:
+            db_conn.execute(
+                "UPDATE transcoding_jobs SET created_at = ? WHERE id IN (?, ?)",
+                ("2026-01-02 00:00:00", first, second),
+            )
+        assert resume_mgr.get_or_create_job(sample_video_id) == second
+
+    def test_only_selected_transcode_jobs_change_after_merge(
+        self, job_repo: TranscodingJobRepository, tmp_path: Path, sample_video_id: int
+    ) -> None:
+        before, used, other_run, pending = [job_repo.create(sample_video_id) for _ in range(4)]
+        for job_id in (before, used, other_run):
+            job_repo.mark_completed(job_id, tmp_path / "same.mp4")
+        assert job_repo.mark_merged_by_job_ids([used, pending]) == 1
+        assert job_repo.get_by_id(used).status == JobStatus.MERGED
+        assert job_repo.get_by_id(before).status == JobStatus.COMPLETED
+        assert job_repo.get_by_id(other_run).status == JobStatus.COMPLETED
+        assert job_repo.get_by_id(pending).status == JobStatus.PENDING
+        assert job_repo.mark_merged_by_job_ids([]) == 0

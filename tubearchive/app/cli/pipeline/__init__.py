@@ -672,7 +672,6 @@ def run_pipeline(
         context,
     )
 
-    video_ids = [r.video_id for r in results]
     main_start = template_intro_count
     main_end = len(results) - template_outro_count if template_outro_count else len(results)
     if main_start >= main_end:
@@ -750,7 +749,6 @@ def run_pipeline(
     )
 
     # 4. DB 저장 및 Summary 생성
-    video_ids = [r.video_id for r in results]
     summary, merge_job_id = save_merge_job_to_db(
         final_path,
         main_video_clips,
@@ -807,7 +805,7 @@ def run_pipeline(
         )
 
     # 5. 임시 파일 정리 및 DB 상태 업데이트 (--keep-temp와 무관하게 항상 실행)
-    _mark_transcoding_jobs_merged(video_ids)
+    _mark_transcoding_jobs_merged([r.job_id for r in results])
     if not validated_args.keep_temp:
         _cleanup_temp(temp_dir, results, final_path)
 

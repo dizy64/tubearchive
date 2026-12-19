@@ -18,16 +18,16 @@ from tubearchive.infra.db.repository import (
 logger = logging.getLogger(__name__)
 
 
-def _mark_transcoding_jobs_merged(video_ids: list[int]) -> None:
-    """트랜스코딩 작업 상태를 merged로 업데이트 (임시 파일 정리 후)."""
-    if not video_ids:
+def _mark_transcoding_jobs_merged(job_ids: list[int]) -> None:
+    """임시 파일 정리 전에 이번 병합에 사용한 작업만 merged로 갱신한다."""
+    if not job_ids:
         return
     try:
         from tubearchive.app.cli.main import database_session  # lazy: avoids circular import
 
         with database_session() as conn:
             job_repo = TranscodingJobRepository(conn)
-            count = job_repo.mark_merged_by_video_ids(video_ids)
+            count = job_repo.mark_merged_by_job_ids(job_ids)
         logger.debug(f"Marked {count} transcoding jobs as merged")
     except Exception:
         logger.warning("Failed to mark transcoding jobs as merged", exc_info=True)

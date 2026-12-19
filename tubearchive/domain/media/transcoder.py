@@ -136,7 +136,7 @@ class Transcoder:
     Usage::
 
         with Transcoder(temp_dir=Path("/tmp/ta")) as t:
-            output, vid = t.transcode_video(video_file)
+            output, vid, silence = t.transcode_video(video_file)
     """
 
     def __init__(
@@ -165,8 +165,16 @@ class Transcoder:
         self.resume_mgr = ResumeManager(self.conn, enabled=not no_resume)
         self.job_repo = self.resume_mgr.job_repo
         self.executor = FFmpegExecutor()
+        self._completed_job_id: int | None = None
         self.temp_dir = temp_dir
         self.temp_dir.mkdir(exist_ok=True)
+
+    @property
+    def completed_job_id(self) -> int:
+        """이 인스턴스의 직전 변환 또는 재사용 결과에 대응하는 작업 ID."""
+        if self._completed_job_id is None:
+            raise RuntimeError("No completed transcode for this call")
+        return self._completed_job_id
 
     # ---------- 내부 헬퍼 ----------
 
@@ -377,6 +385,7 @@ class Transcoder:
         Raises:
             FFmpegError: 트랜스코딩 실패
         """
+        self._completed_job_id = None
         # 1. 메타데이터 감지 및 DB 등록
         metadata = detect_metadata(video_file.path) if metadata is None else metadata
         logger.info(f"Detected: {metadata.device_model}, {metadata.width}x{metadata.height}")
@@ -385,7 +394,8 @@ class Transcoder:
         # 2. 이미 처리된 결과가 있으면 스킵
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
         if existing:
-            return existing, video_id, None
+            existing_path, self._completed_job_id = existing
+            return existing_path, video_id, None
 
         output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
         job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
@@ -621,6 +631,7 @@ class Transcoder:
                 else:
                     self.job_repo.mark_completed(job_id, output_path)
                     logger.info("Transcoding completed with %s: %s", profile.name, output_path)
+                    self._completed_job_id = job_id
                     return output_path, video_id, silence_segments
         raise AssertionError("Transcoding retry limit exhausted")
 

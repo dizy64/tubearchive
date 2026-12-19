@@ -463,6 +463,7 @@ class TestRunSkipTranscoding:
 
         assert [r.output_path for r in results] == [files[0].path, files[1].path]
         assert [r.video_id for r in results] == [11, 12]
+        assert [r.job_id for r in results] == [101, 102]
         # 두 파일 모두 mark_completed가 원본 경로로 호출되어야 한다
         mark_calls = mock_transcoder.job_repo.mark_completed.call_args_list
         assert mark_calls[0].args == (101, files[0].path)
@@ -518,6 +519,7 @@ class TestCleanupTempPreservesSourceClips:
         result = TranscodeResult(
             output_path=source_file,
             video_id=1,
+            job_id=93,
             clip_info=ClipInfo(name="clip.mp4", duration=10.0, device=None, shot_time=None),
             silence_segments=None,
         )
