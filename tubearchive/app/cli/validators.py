@@ -177,7 +177,7 @@ def _check_watch_destination(watch_paths: list[Path], directory: Path) -> None:
     directory = directory.resolve()
     for parent in (directory, *directory.parents):
         if parent.is_dir() and any(parent.samefile(root) for root in watch_paths):
-            raise ValueError("영상을 다시 처리하지 않도록 감시 폴더 밖에 저장하세요.")
+            raise ValueError(f"영상을 다시 처리하지 않도록 감시 폴더 밖에 저장하세요: {directory}")
 
 
 def direct_upload_if_single(args: ValidatedArgs) -> bool:
@@ -205,6 +205,10 @@ def _validate_watch_outputs(args: ValidatedArgs) -> None:
     if direct:
         return
 
+    # 변환 실패나 --keep-temp로 남은 중간 영상도 감시 이벤트를 일으킨다.
+    from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
+
+    _check_watch_destination(args.watch_paths, TEMP_ROOT)
     if args.timelapse_speed and args.output and args.output_dir:
         _check_watch_destination(args.watch_paths, args.output_dir)
     archive = args.archive_originals

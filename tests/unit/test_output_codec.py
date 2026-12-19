@@ -9,7 +9,7 @@ import pytest
 
 from tubearchive.app.cli.parser import create_parser
 from tubearchive.app.cli.pipeline.transcode import _build_transcode_options
-from tubearchive.app.cli.validators import direct_upload_if_single, validate_args
+from tubearchive.app.cli.validators import ValidatedArgs, direct_upload_if_single, validate_args
 from tubearchive.config import apply_config_to_env, load_config
 
 
@@ -161,6 +161,7 @@ def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> N
         (None, ["--upload", "--external-audio", "rec.wav"]),
         (None, ["--upload", "--template-intro", "intro.mp4"]),
         (None, []),
+        (None, ["--dry-run"]),
     ],
 )
 def test_watch_does_not_enqueue_converted_output(
@@ -180,6 +181,30 @@ def test_watch_does_not_enqueue_converted_output(
     validated = validate_args(parse([*options, "--output-dir", str(tmp_path)]))
     assert validated.codec == codec
     assert not direct_upload_if_single(validated)
+
+
+def test_watch_rejects_input_containing_conversion_temp_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    temp = incoming / "work"
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.io_utils.TEMP_ROOT", temp)
+    args = create_parser().parse_args(
+        [
+            "--watch",
+            str(incoming),
+            "--keep-temp",
+            "--codec",
+            "vp9",
+            "--upload",
+            "--output-dir",
+            str(tmp_path),
+        ]
+    )
+    with pytest.raises(ValueError, match="감시 폴더 밖"):
+        validate_args(args)
+    assert not temp.exists()
 
 
 def test_watch_direct_upload_needs_no_separate_output(tmp_path: Path) -> None:
@@ -281,10 +306,29 @@ def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path, optio
     parsed = create_parser().parse_args(
         ["--watch", str(watch), "--upload", option, value, "--output-dir", str(tmp_path)]
     )
-    with patch("tubearchive.app.cli.watch.run_pipeline", return_value=Path()) as run:
-        for name in ("a.mp4", "가" * 83 + ".mp4"):
-            _run_watch_pipeline(watch / name, parsed, validate_args(parsed))
-    first, second = [call.args[0].output for call in run.call_args_list]
+    validated = validate_args(parsed)
+    source = watch / ("가" * 83 + ".mp4")
+    source.write_bytes(b"first")
+
+    def convert(args: ValidatedArgs, **kwargs: object) -> Path:
+        assert args.output is not None
+        args.output.write_bytes(source.read_bytes())
+        return args.output
+
+    with (
+        patch("tubearchive.app.cli.watch.run_pipeline", side_effect=convert),
+        patch(
+            "tubearchive.app.cli.watch._upload_after_pipeline",
+            side_effect=[ConnectionError, None],
+        ) as send,
+    ):
+        with pytest.raises(ConnectionError):
+            _run_watch_pipeline(source, parsed, validated)
+        source.write_bytes(b"second")
+        _run_watch_pipeline(source, parsed, validated)
+    first, second = [call.kwargs["output_path"] for call in send.call_args_list]
+    assert first.read_bytes() == b"first"
+    assert second.read_bytes() == b"second"
     assert first != second
     assert first.parent == second.parent == tmp_path
     assert len(second.name.encode("utf-8")) <= 255
