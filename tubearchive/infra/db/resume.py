@@ -90,6 +90,7 @@ class ResumeManager:
         """
         return self.job_repo.get_resumable()
 
+    @deprecated("재개 시 prepare_transcode()로 클립 전체를 다시 변환하세요.", category=None)
     def calculate_resume_position(self, job: TranscodingJob, total_duration: float) -> float:
         """
         진행률에 해당하는 시각을 계산한다. 새 파일의 시작 위치로 사용하지 않는다.

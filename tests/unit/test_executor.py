@@ -215,7 +215,7 @@ class TestFFmpegExecutor:
     def test_build_command_external_audio_seek_start_adjusts_ss_and_t(
         self, executor: FFmpegExecutor
     ) -> None:
-        """resume(seek_start) 시 external_audio_start와 duration을 seek_start만큼 보정한다."""
+        """시작 지점을 지정하면 external_audio_start와 duration을 seek_start만큼 보정한다."""
         cmd = executor.build_transcode_command(
             input_path=Path("/input/video.mp4"),
             output_path=Path("/output/video.mp4"),
@@ -264,7 +264,7 @@ class TestFFmpegExecutor:
     def test_build_command_external_audio_duration_only_seek_correction(
         self, executor: FFmpegExecutor
     ) -> None:
-        """external_audio_start 없는 1:1 매칭에서도 resume 시 WAV에 seek_start 보정 적용."""
+        """external_audio_start 없는 1:1 매칭에서도 WAV에 seek_start 보정 적용."""
         cmd = executor.build_transcode_command(
             input_path=Path("/input/video.mp4"),
             output_path=Path("/output/video.mp4"),
@@ -277,7 +277,7 @@ class TestFFmpegExecutor:
         )
         external_input_index = cmd.index("/input/recorder.wav")
         video_input_index = cmd.index("/input/video.mp4")
-        # resume 시 WAV도 -ss seek_start, -t duration-seek_start로 보정
+        # WAV도 -ss seek_start, -t duration-seek_start로 보정
         wav_prefix = cmd[video_input_index + 1 : external_input_index - 1]
         assert wav_prefix == ["-ss", "24", "-t", "76"]
 
