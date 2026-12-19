@@ -1,0 +1,93 @@
+# TubeArchive 설정 파일
+# 위치: ~/.tubearchive/config.toml
+#
+# 우선순위: CLI 옵션 > 환경변수 > 이 파일 > 기본값
+# 주석 해제 후 값을 수정하세요.
+
+[general]
+# output_dir = "~/Videos/output"            # TUBEARCHIVE_OUTPUT_DIR
+# parallel = 1                              # TUBEARCHIVE_PARALLEL
+# db_path = "~/.tubearchive/tubearchive.db" # TUBEARCHIVE_DB_PATH
+# denoise = false                           # TUBEARCHIVE_DENOISE
+# denoise_level = "medium"                  # light/medium/heavy (TUBEARCHIVE_DENOISE_LEVEL)
+# normalize_audio = true                    # EBU R128 loudnorm (TUBEARCHIVE_NORMALIZE_AUDIO)
+# audio_master = "/path/master.wav"          # CLI 전용 PCM master (TUBEARCHIVE_AUDIO_MASTER)
+# audio_master_manifest = "/path/master.recordersync.json" # TUBEARCHIVE_AUDIO_MASTER_MANIFEST
+# group_sequences = true                    # 연속 파일 시퀀스 그룹핑 (TUBEARCHIVE_GROUP_SEQUENCES)
+# fade_duration = 0.5                       # 기본 페이드 시간 (초, TUBEARCHIVE_FADE_DURATION)
+# trim_silence = false                      # 무음 구간 제거 (TUBEARCHIVE_TRIM_SILENCE)
+# silence_threshold = "-30dB"               # 무음 기준 데시벨 (TUBEARCHIVE_SILENCE_THRESHOLD)
+# silence_min_duration = 2.0                # 최소 무음 길이(초, TUBEARCHIVE_SILENCE_MIN_DURATION)
+# stabilize = false                         # 영상 안정화 (TUBEARCHIVE_STABILIZE)
+# stabilize_strength = "medium"             # light/medium/heavy (TUBEARCHIVE_STABILIZE_STRENGTH)
+# stabilize_crop = "crop"                   # crop/expand (TUBEARCHIVE_STABILIZE_CROP)
+# subtitle_lang = "en"                      # 자막 언어 코드 (TUBEARCHIVE_SUBTITLE_LANG)
+# subtitle_model = "base"                   # tiny/base/small/medium/large
+# subtitle_format = "srt"                  # srt/vtt (TUBEARCHIVE_SUBTITLE_FORMAT)
+# subtitle_burn = false                     # 자막 하드코딩(burn) 기본값 (TUBEARCHIVE_SUBTITLE_BURN)
+
+[bgm]
+# bgm_path = "~/Music/bgm.mp3"              # 배경음악 파일 경로 (TUBEARCHIVE_BGM_PATH)
+# bgm_volume = 0.2                          # 배경음악 볼륨 0.0~1.0 (TUBEARCHIVE_BGM_VOLUME)
+# bgm_loop = false                          # BGM 루프 재생 (TUBEARCHIVE_BGM_LOOP)
+
+[youtube]
+# client_secrets = "~/.tubearchive/client_secrets.json"
+# token = "~/.tubearchive/youtube_token.json"
+# playlist = ["PLxxxxxxxx"]
+# upload_chunk_mb = 32                      # 1-256 (TUBEARCHIVE_UPLOAD_CHUNK_MB)
+# upload_privacy = "unlisted"               # public/unlisted/private
+
+[archive]
+# policy = "keep"                           # keep/move/delete (TUBEARCHIVE_ARCHIVE_POLICY)
+# destination = "~/Videos/archive"          # move 시 이동 경로 (TUBEARCHIVE_ARCHIVE_DESTINATION)
+
+[backup]
+# remote = "s3:bucket/path"                # rclone remote 또는 경로 (TUBEARCHIVE_BACKUP_REMOTE)
+# include_originals = false                # true: 결과물 + 원본 백업 (기본 false)
+
+[color_grading]
+# auto_lut = false                          # 기기별 자동 LUT 적용 (TUBEARCHIVE_AUTO_LUT)
+# [color_grading.device_luts]
+# nikon = "~/LUTs/nikon_nlog_to_rec709.cube"
+# gopro = "~/LUTs/gopro_flat_to_rec709.cube"
+
+[template]
+# intro = "~/templates/intro.mov"         # 병합 맨 앞에 붙일 템플릿
+# outro = "~/templates/outro.mov"         # 병합 맨 뒤에 붙일 템플릿
+[notification]
+# enabled = false                         # 전역 알림 활성화 (TUBEARCHIVE_NOTIFY)
+# on_transcode_complete = true            # 트랜스코딩 완료 알림
+# on_merge_complete = true                # 병합 완료 알림
+# on_upload_complete = true               # 업로드 완료 알림
+# on_error = true                         # 에러 알림
+
+[notification.macos]
+# enabled = true                          # macOS 알림센터 (TUBEARCHIVE_NOTIFY_MACOS)
+# sound = true                            # 알림음 재생 (TUBEARCHIVE_NOTIFY_MACOS_SOUND)
+
+[notification.telegram]
+# enabled = false                         # Telegram Bot (TUBEARCHIVE_NOTIFY_TELEGRAM)
+# bot_token = ""                          # Bot 토큰 (TUBEARCHIVE_TELEGRAM_BOT_TOKEN)
+# chat_id = ""                            # 채팅 ID (TUBEARCHIVE_TELEGRAM_CHAT_ID)
+
+[notification.discord]
+# enabled = false                         # Discord Webhook (TUBEARCHIVE_NOTIFY_DISCORD)
+# webhook_url = ""                        # Webhook URL (TUBEARCHIVE_DISCORD_WEBHOOK_URL)
+
+[notification.slack]
+# enabled = false                         # Slack Webhook (TUBEARCHIVE_NOTIFY_SLACK)
+# webhook_url = ""                        # Webhook URL (TUBEARCHIVE_SLACK_WEBHOOK_URL)
+
+[hooks]
+# timeout_sec = 60                         # 훅 기본 타임아웃(초)
+# on_transcode = ["/path/to/transcode_hook.sh"] # 트랜스코딩 완료 후 실행
+# on_merge = ["/path/to/merge_hook.sh"]      # 병합 완료 후 실행
+# on_upload = "/path/to/upload_hook.sh"      # 업로드 완료 후 실행
+# on_error = "/path/to/error_hook.sh"        # 에러 발생 시 실행
+
+[watch]
+# paths = ["/Users/you/Videos/Incoming"]     # 감시 대상 디렉토리 목록
+# poll_interval = 1.0                      # 파일 안정성 대기(초)
+# stability_checks = 2                      # 동일 크기 반복 횟수
+# log_path = "/Users/you/.tubearchive/watch.log" # watch 모드 로그 파일

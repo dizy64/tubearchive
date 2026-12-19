@@ -1,73 +1,82 @@
 """BGM 믹싱 기능 단위 테스트."""
 
-import pytest
+from pathlib import Path
 
-from tubearchive.config import _parse_bgm
+import pytest
+from tomlkit import dumps
+
+from tubearchive.config import BGMConfig, load_config
 from tubearchive.infra.ffmpeg.effects import create_bgm_filter
+
+
+def _load_bgm(tmp_path: Path, data: dict[str, object]) -> BGMConfig:
+    path = tmp_path / "config.toml"
+    path.write_text(dumps({"bgm": data}), encoding="utf-8")
+    return load_config(path).bgm
 
 
 class TestBGMConfig:
     """BGMConfig 설정 파싱 테스트."""
 
-    def test_parse_bgm_all_fields(self) -> None:
+    def test_parse_bgm_all_fields(self, tmp_path: Path) -> None:
         """모든 필드가 올바르게 파싱되는지 확인."""
         data = {
             "bgm_path": "~/Music/bgm.mp3",
             "bgm_volume": 0.3,
             "bgm_loop": True,
         }
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_path == "~/Music/bgm.mp3"
         assert config.bgm_volume == 0.3
         assert config.bgm_loop is True
 
-    def test_parse_bgm_empty(self) -> None:
+    def test_parse_bgm_empty(self, tmp_path: Path) -> None:
         """빈 데이터에서 기본값 반환."""
-        config = _parse_bgm({})
+        config = _load_bgm(tmp_path, {})
         assert config.bgm_path is None
         assert config.bgm_volume is None
         assert config.bgm_loop is None
 
-    def test_parse_bgm_volume_out_of_range(self) -> None:
+    def test_parse_bgm_volume_out_of_range(self, tmp_path: Path) -> None:
         """볼륨 범위 초과 시 무시."""
         data = {"bgm_volume": 1.5}
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_volume is None
 
-    def test_parse_bgm_volume_negative(self) -> None:
+    def test_parse_bgm_volume_negative(self, tmp_path: Path) -> None:
         """음수 볼륨 무시."""
         data = {"bgm_volume": -0.1}
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_volume is None
 
-    def test_parse_bgm_invalid_types(self) -> None:
+    def test_parse_bgm_invalid_types(self, tmp_path: Path) -> None:
         """잘못된 타입 무시."""
         data = {
             "bgm_path": 123,  # 숫자
             "bgm_volume": "high",  # 문자열
             "bgm_loop": "yes",  # 문자열
         }
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_path is None
         assert config.bgm_volume is None
         assert config.bgm_loop is None
 
-    def test_parse_bgm_volume_boundary_zero(self) -> None:
+    def test_parse_bgm_volume_boundary_zero(self, tmp_path: Path) -> None:
         """볼륨 0.0은 유효한 값."""
         data = {"bgm_volume": 0.0}
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_volume == 0.0
 
-    def test_parse_bgm_volume_boundary_one(self) -> None:
+    def test_parse_bgm_volume_boundary_one(self, tmp_path: Path) -> None:
         """볼륨 1.0은 유효한 값."""
         data = {"bgm_volume": 1.0}
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_volume == 1.0
 
-    def test_parse_bgm_partial_fields(self) -> None:
+    def test_parse_bgm_partial_fields(self, tmp_path: Path) -> None:
         """일부 필드만 지정된 경우."""
         data = {"bgm_path": "/music/bgm.mp3"}
-        config = _parse_bgm(data)
+        config = _load_bgm(tmp_path, data)
         assert config.bgm_path == "/music/bgm.mp3"
         assert config.bgm_volume is None
         assert config.bgm_loop is None
