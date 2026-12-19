@@ -222,3 +222,26 @@ def test_pcm_checks_original_values_under_another_prefix(
 ) -> None:
     with pytest.raises(ValueError, match=r"--audio-master: invalid config value at custom\."):
         config._parse_section(model, raw, "custom", master=True)
+
+
+def test_file_and_environment_share_the_declared_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Limits(config.AppConfig):
+        volume: float | None = config._setting(None, "TEST_VOLUME", minimum=0, maximum=2)
+        interval: float | None = config._setting(None, "TEST_INTERVAL", positive=True, fallback=1.0)
+        quality: str | None = config._setting(None, "TEST_QUALITY", choices=("custom",))
+
+    volume = config.ConfigDefaults[float | None].bind(Limits, "volume")
+    interval = config.ConfigDefaults[float].bind(Limits, "interval")
+    quality = config.ConfigDefaults[str | None].bind(Limits, "quality")
+    parsed = config._parse_section(Limits, {"volume": 1.5, "interval": 0.5, "quality": "custom"})
+    with patch.dict(os.environ, {}, clear=True):
+        config.apply_config_to_env(parsed)
+        assert (volume(), interval(), quality()) == (1.5, 0.5, "custom")
+
+    monkeypatch.setenv("TEST_VOLUME", "2.1")
+    monkeypatch.setenv("TEST_INTERVAL", "0")
+    monkeypatch.setenv("TEST_QUALITY", "standard")
+    assert (volume(), interval(), quality()) == (None, 1.0, None)

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import math
 import os
 import stat
 import sys
@@ -27,7 +26,7 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import Any, cast, get_args, get_origin, get_type_hints
 
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 
@@ -96,6 +95,32 @@ _FORMATS = ("srt", "vtt")
 _POLICIES = ("keep", "move", "delete")
 
 
+def _valid_workers(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _path(raw: str) -> Path:
+    return Path(raw).expanduser()
+
+
+def _file(raw: str) -> Path:
+    path = _path(raw)
+    if not path.is_file():
+        raise ValueError
+    return path
+
+
+def _directory(raw: str) -> Path:
+    # 출력 디렉터리만 확장 실패 시 기본값을 사용한다. watch 경로 오류는 PCM 검증에 전달한다.
+    try:
+        path = _path(raw)
+    except RuntimeError as exc:
+        raise ValueError from exc
+    if not path.is_dir():
+        raise ValueError
+    return path
+
+
 def _language(raw: str) -> str | None:
     return raw.strip().lower() or None
 
@@ -123,8 +148,11 @@ def _setting[T](
     normalize: Callable[[str], str | None] | None = None,
     allow_scalar: bool = True,
     strip_items: bool = False,
+    fallback: object = None,
+    env_parse: Callable[[str], object] | None = None,
+    env_check: Callable[[object], bool] | None = None,
 ) -> T:
-    """타입과 기본값은 dataclass에 두고 TOML의 제약과 환경변수 이름을 함께 선언한다."""
+    """default는 파일에서 생략한 값, fallback은 환경변수 조회에서 쓸 기본값이다."""
     return field(
         default=default,
         metadata={
@@ -137,30 +165,36 @@ def _setting[T](
             "normalize": normalize,
             "allow_scalar": allow_scalar,
             "strip_items": strip_items,
+            "fallback": fallback,
+            "env_parse": env_parse,
+            "env_check": env_check,
         },
     )
 
 
 @dataclass(frozen=True)
 class GeneralConfig:
-    output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, pcm=True)
+    output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, env_parse=_directory, pcm=True)
+    # 일반 TOML은 기존대로 정수를 보존하고 작업자 수를 결정할 때와 PCM 검증에서만 양수를 요구한다.
     parallel: int | None = _setting(
-        None, ENV_PARALLEL, pcm=lambda value: isinstance(value, int) and value >= 1
+        None, ENV_PARALLEL, fallback=1, env_check=_valid_workers, pcm=_valid_workers
     )
     db_path: str | None = _setting(None, ENV_DB_PATH)
-    denoise: bool | None = _setting(None, ENV_DENOISE, pcm=True)
+    denoise: bool | None = _setting(None, ENV_DENOISE, fallback=False, pcm=True)
     denoise_level: str | None = _setting(None, ENV_DENOISE_LEVEL, choices=_LEVELS, pcm=True)
-    normalize_audio: bool | None = _setting(None, ENV_NORMALIZE_AUDIO, pcm=True)
+    normalize_audio: bool | None = _setting(None, ENV_NORMALIZE_AUDIO, fallback=True, pcm=True)
     audio_master: str | None = _setting(None, ENV_AUDIO_MASTER, pcm=True)
     audio_master_manifest: str | None = _setting(None, ENV_AUDIO_MASTER_MANIFEST, pcm=True)
-    group_sequences: bool | None = _setting(None, ENV_GROUP_SEQUENCES, pcm=True)
-    fade_duration: float | None = _setting(None, ENV_FADE_DURATION, minimum=0, pcm=True)
+    group_sequences: bool | None = _setting(None, ENV_GROUP_SEQUENCES, fallback=True, pcm=True)
+    fade_duration: float | None = _setting(
+        None, ENV_FADE_DURATION, fallback=0.5, minimum=0, pcm=True
+    )
     trim_silence: bool | None = _setting(None, ENV_TRIM_SILENCE, pcm=True)
     silence_threshold: str | None = _setting(None, ENV_SILENCE_THRESHOLD, pcm=True)
     silence_min_duration: float | None = _setting(
         None, ENV_SILENCE_MIN_DURATION, positive=True, pcm=True
     )
-    stabilize: bool | None = _setting(None, ENV_STABILIZE, pcm=True)
+    stabilize: bool | None = _setting(None, ENV_STABILIZE, fallback=False, pcm=True)
     stabilize_strength: str | None = _setting(
         None, ENV_STABILIZE_STRENGTH, choices=_LEVELS, pcm=True
     )
@@ -168,14 +202,14 @@ class GeneralConfig:
     subtitle_lang: str | None = _setting(None, ENV_SUBTITLE_LANG, normalize=_language, pcm=True)
     subtitle_model: str | None = _setting(None, ENV_SUBTITLE_MODEL, choices=_MODELS, pcm=True)
     subtitle_format: str | None = _setting(None, ENV_SUBTITLE_FORMAT, choices=_FORMATS, pcm=True)
-    subtitle_burn: bool | None = _setting(None, ENV_SUBTITLE_BURN, pcm=True)
+    subtitle_burn: bool | None = _setting(None, ENV_SUBTITLE_BURN, fallback=False, pcm=True)
 
 
 @dataclass(frozen=True)
 class BGMConfig:
-    bgm_path: str | None = _setting(None, ENV_BGM_PATH, pcm=True)
+    bgm_path: str | None = _setting(None, ENV_BGM_PATH, env_parse=_file, pcm=True)
     bgm_volume: float | None = _setting(None, ENV_BGM_VOLUME, minimum=0, maximum=1, pcm=True)
-    bgm_loop: bool | None = _setting(None, ENV_BGM_LOOP, pcm=True)
+    bgm_loop: bool | None = _setting(None, ENV_BGM_LOOP, fallback=False, pcm=True)
 
 
 @dataclass(frozen=True)
@@ -189,27 +223,33 @@ class YouTubeConfig:
 
 @dataclass(frozen=True)
 class TemplateConfig:
-    intro: str | None = _setting(None, ENV_TEMPLATE_INTRO, pcm=True)
-    outro: str | None = _setting(None, ENV_TEMPLATE_OUTRO, pcm=True)
+    intro: str | None = _setting(None, ENV_TEMPLATE_INTRO, env_parse=_file, pcm=True)
+    outro: str | None = _setting(None, ENV_TEMPLATE_OUTRO, env_parse=_file, pcm=True)
 
 
 @dataclass(frozen=True)
 class ArchiveConfig:
-    policy: str | None = _setting(None, ENV_ARCHIVE_POLICY, choices=_POLICIES, pcm=True)
-    destination: str | None = _setting(None, ENV_ARCHIVE_DESTINATION, pcm=True)
+    policy: str | None = _setting(
+        None, ENV_ARCHIVE_POLICY, fallback="keep", choices=_POLICIES, pcm=True
+    )
+    destination: str | None = _setting(None, ENV_ARCHIVE_DESTINATION, env_parse=_path, pcm=True)
 
 
 @dataclass(frozen=True)
 class BackupConfig:
-    remote: str | None = _setting(None, ENV_BACKUP_REMOTE, pcm=True)
-    include_originals: bool = _setting(False, ENV_BACKUP_INCLUDE_ORIGINALS, pcm=True)
+    remote: str | None = _setting(None, ENV_BACKUP_REMOTE, env_parse=str.strip, pcm=True)
+    include_originals: bool = _setting(
+        False, ENV_BACKUP_INCLUDE_ORIGINALS, fallback=False, pcm=True
+    )
 
 
 @dataclass(frozen=True)
 class ColorGradingConfig:
-    auto_lut: bool | None = _setting(None, ENV_AUTO_LUT, pcm=True)
+    auto_lut: bool | None = _setting(None, ENV_AUTO_LUT, fallback=False, pcm=True)
     device_luts: dict[str, str] = field(default_factory=dict)
-    auto_white_balance: bool | None = _setting(None, ENV_AUTO_WHITE_BALANCE, pcm=True)
+    auto_white_balance: bool | None = _setting(
+        None, ENV_AUTO_WHITE_BALANCE, fallback=False, pcm=True
+    )
     device_wb: dict[str, str] = field(
         default_factory=dict, metadata={"value_choices": tuple(WB_PRESETS)}
     )
@@ -218,11 +258,15 @@ class ColorGradingConfig:
 @dataclass(frozen=True)
 class WatchConfig:
     paths: tuple[str, ...] = _setting(
-        (), ENV_WATCH_PATHS, allow_scalar=False, strip_items=True, pcm=_valid_paths
+        (), ENV_WATCH_PATHS, fallback=(), allow_scalar=False, strip_items=True, pcm=_valid_paths
     )
-    poll_interval: float | None = _setting(None, ENV_WATCH_POLL_INTERVAL, positive=True, pcm=True)
-    stability_checks: int | None = _setting(None, ENV_WATCH_STABILITY_CHECKS, positive=True)
-    log_path: str | None = _setting(None, ENV_WATCH_LOG, pcm=True)
+    poll_interval: float | None = _setting(
+        None, ENV_WATCH_POLL_INTERVAL, fallback=1.0, positive=True, pcm=True
+    )
+    stability_checks: int | None = _setting(
+        None, ENV_WATCH_STABILITY_CHECKS, fallback=2, positive=True
+    )
+    log_path: str | None = _setting(None, ENV_WATCH_LOG, env_parse=_path, pcm=True)
 
 
 @dataclass(frozen=True)
@@ -261,7 +305,7 @@ class HooksConfig:
 
 @dataclass(frozen=True)
 class NotificationConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY, pcm=True)
+    enabled: bool | None = _setting(None, ENV_NOTIFY, fallback=False, pcm=True)
     on_transcode_complete: bool | None = None
     on_merge_complete: bool | None = None
     on_upload_complete: bool | None = None
@@ -530,131 +574,92 @@ def parse_env_bool(value: str) -> bool:
 
 @dataclass(frozen=True)
 class ConfigDefaults[T]:
-    """환경변수는 호출 시점에 읽는다. 기존 호출부에서는 apply_config_to_env가 설정을 주입한다."""
+    """필드 선언에서 조회 함수를 한 번 만들고 실행 시점의 환경변수를 읽는다."""
 
     env_key: str
-    parse: Callable[[str], T]
-    fallback: T
+    kind: type[object]
+    spec: Mapping[str, Any]
+
+    @classmethod
+    def bind(cls, model: type[object], name: str) -> Callable[[], T]:
+        if not is_dataclass(model):
+            raise TypeError(f"Invalid configuration model: {model}")
+        spec = next((item.metadata for item in fields(model) if item.name == name), None)
+        if not spec or not spec.get("env"):
+            raise ValueError(f"No environment variable for {model.__name__}.{name}")
+        return cls(spec["env"], _types(model)[name], spec).get
 
     def get(self) -> T:
         raw = os.environ.get(self.env_key)
-        if raw is None or (raw == "" and self.parse is not parse_env_bool):
-            return self.fallback
+        fallback = cast(T, self.spec.get("fallback"))
+        if raw is None or (raw == "" and self.kind is not bool):
+            return fallback
+
+        # 환경변수 문자열을 TOML과 같은 타입으로 바꾼 후 동일한 제약을 적용한다.
         try:
-            return self.parse(raw)
+            value: object = raw
+            if self.kind is bool:
+                value = parse_env_bool(raw)
+            elif self.kind is int:
+                value = int(raw)
+            elif self.kind is float:
+                value = float(raw)
+            elif self.kind is tuple:
+                value = raw.split(",")
+            elif self.spec.get("choices"):
+                value = raw.strip().lower()
+            parsed = _parse_value(self.env_key, value, self.kind, self.spec)
+            if parsed is None:
+                return fallback
+            if (check := self.spec.get("env_check")) and not check(parsed):
+                raise ValueError
+            if isinstance(parsed, str) and (convert := self.spec.get("env_parse")):
+                return cast(T, convert(parsed))
+            return cast(T, parsed)
         except ValueError, OverflowError:
             logger.warning("%s 값 오류, 기본값 사용", self.env_key)
-            return self.fallback
+            return fallback
 
 
-def _choice(options: tuple[str, ...]) -> Callable[[str], str]:
-    def parse(raw: str) -> str:
-        value = raw.strip().lower()
-        if value not in options:
-            raise ValueError
-        return value
+# 기존 이름과 반환 타입은 정적으로 내보내고 옵션의 규칙과 기본값은 필드에서만 읽는다.
+get_default_output_dir = ConfigDefaults[Path | None].bind(GeneralConfig, "output_dir")
+get_default_parallel = ConfigDefaults[int].bind(GeneralConfig, "parallel")
+get_default_denoise = ConfigDefaults[bool].bind(GeneralConfig, "denoise")
+get_default_denoise_level = ConfigDefaults[str | None].bind(GeneralConfig, "denoise_level")
+get_default_normalize_audio = ConfigDefaults[bool].bind(GeneralConfig, "normalize_audio")
+get_default_group_sequences = ConfigDefaults[bool].bind(GeneralConfig, "group_sequences")
+get_default_fade_duration = ConfigDefaults[float].bind(GeneralConfig, "fade_duration")
+get_default_backup_remote = ConfigDefaults[str | None].bind(BackupConfig, "remote")
+get_default_backup_include_originals = ConfigDefaults[bool].bind(BackupConfig, "include_originals")
+get_default_archive_policy = ConfigDefaults[str].bind(ArchiveConfig, "policy")
+get_default_archive_destination = ConfigDefaults[Path | None].bind(ArchiveConfig, "destination")
+get_default_template_intro = ConfigDefaults[Path | None].bind(TemplateConfig, "intro")
+get_default_template_outro = ConfigDefaults[Path | None].bind(TemplateConfig, "outro")
+get_default_bgm_path = ConfigDefaults[Path | None].bind(BGMConfig, "bgm_path")
+get_default_bgm_volume = ConfigDefaults[float | None].bind(BGMConfig, "bgm_volume")
+get_default_bgm_loop = ConfigDefaults[bool].bind(BGMConfig, "bgm_loop")
+get_default_stabilize = ConfigDefaults[bool].bind(GeneralConfig, "stabilize")
+get_default_stabilize_strength = ConfigDefaults[str | None].bind(
+    GeneralConfig, "stabilize_strength"
+)
+get_default_stabilize_crop = ConfigDefaults[str | None].bind(GeneralConfig, "stabilize_crop")
+get_default_watch_paths = ConfigDefaults[tuple[str, ...]].bind(WatchConfig, "paths")
+get_default_watch_poll_interval = ConfigDefaults[float].bind(WatchConfig, "poll_interval")
+get_default_watch_stability_checks = ConfigDefaults[int].bind(WatchConfig, "stability_checks")
+get_default_watch_log_path = ConfigDefaults[Path | None].bind(WatchConfig, "log_path")
+get_default_auto_lut = ConfigDefaults[bool].bind(ColorGradingConfig, "auto_lut")
+get_default_auto_white_balance = ConfigDefaults[bool].bind(ColorGradingConfig, "auto_white_balance")
+get_default_notify = ConfigDefaults[bool].bind(NotificationConfig, "enabled")
+get_default_subtitle_lang = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_lang")
+get_default_subtitle_model = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_model")
+get_default_subtitle_format = ConfigDefaults[str | None].bind(GeneralConfig, "subtitle_format")
+get_default_subtitle_burn = ConfigDefaults[bool].bind(GeneralConfig, "subtitle_burn")
 
-    return parse
-
-
-def _positive_int(raw: str) -> int:
-    value = int(raw)
-    if value <= 0:
-        raise ValueError
-    return value
-
-
-def _decimal(*, positive: bool = False, maximum: int | None = None) -> Callable[[str], float]:
-    def parse(raw: str) -> float:
-        value = float(raw)
-        if not math.isfinite(value) or value < 0 or (positive and value == 0):
-            raise ValueError
-        if maximum is not None and value > maximum:
-            raise ValueError
-        return value
-
-    return parse
-
-
-def _path(raw: str) -> Path:
-    return Path(raw).expanduser()
-
-
-def _file(raw: str) -> Path:
-    path = _path(raw)
-    if not path.is_file():
-        raise ValueError
-    return path
-
-
-def _directory(raw: str) -> Path:
-    # 출력 디렉터리만 확장 실패 시 기본값을 사용한다. watch 경로 오류는 PCM 검증에 전달한다.
-    try:
-        path = _path(raw)
-    except RuntimeError as exc:
-        raise ValueError from exc
-    if not path.is_dir():
-        raise ValueError
-    return path
-
-
-def _watch_paths(raw: str) -> tuple[str, ...]:
-    return tuple(p.strip() for p in raw.split(",") if p.strip())
-
-
-# 공개 함수의 인자와 반환 타입은 유지하되 변환·기본값은 이곳에만 선언한다.
-get_default_output_dir = ConfigDefaults[Path | None](ENV_OUTPUT_DIR, _directory, None).get
-get_default_parallel = ConfigDefaults(ENV_PARALLEL, _positive_int, 1).get
-get_default_denoise = ConfigDefaults(ENV_DENOISE, parse_env_bool, False).get
-get_default_denoise_level = ConfigDefaults[str | None](
-    ENV_DENOISE_LEVEL, _choice(_LEVELS), None
-).get
-get_default_normalize_audio = ConfigDefaults(ENV_NORMALIZE_AUDIO, parse_env_bool, True).get
-get_default_group_sequences = ConfigDefaults(ENV_GROUP_SEQUENCES, parse_env_bool, True).get
-get_default_fade_duration = ConfigDefaults(ENV_FADE_DURATION, _decimal(), 0.5).get
-get_default_backup_remote = ConfigDefaults[str | None](ENV_BACKUP_REMOTE, str.strip, None).get
-get_default_backup_include_originals = ConfigDefaults(
-    ENV_BACKUP_INCLUDE_ORIGINALS, parse_env_bool, False
-).get
-get_default_archive_policy = ConfigDefaults(ENV_ARCHIVE_POLICY, _choice(_POLICIES), "keep").get
-get_default_archive_destination = ConfigDefaults[Path | None](
-    ENV_ARCHIVE_DESTINATION, _path, None
-).get
-get_default_template_intro = ConfigDefaults[Path | None](ENV_TEMPLATE_INTRO, _file, None).get
-get_default_template_outro = ConfigDefaults[Path | None](ENV_TEMPLATE_OUTRO, _file, None).get
-get_default_bgm_path = ConfigDefaults[Path | None](ENV_BGM_PATH, _file, None).get
-get_default_bgm_volume = ConfigDefaults[float | None](ENV_BGM_VOLUME, _decimal(maximum=1), None).get
-get_default_bgm_loop = ConfigDefaults(ENV_BGM_LOOP, parse_env_bool, False).get
-get_default_stabilize = ConfigDefaults(ENV_STABILIZE, parse_env_bool, False).get
-get_default_stabilize_strength = ConfigDefaults[str | None](
-    ENV_STABILIZE_STRENGTH, _choice(_LEVELS), None
-).get
-get_default_stabilize_crop = ConfigDefaults[str | None](
-    ENV_STABILIZE_CROP, _choice(_CROPS), None
-).get
-get_default_watch_paths = ConfigDefaults[tuple[str, ...]](ENV_WATCH_PATHS, _watch_paths, ()).get
-get_default_watch_poll_interval = ConfigDefaults(
-    ENV_WATCH_POLL_INTERVAL, _decimal(positive=True), 1.0
-).get
-get_default_watch_stability_checks = ConfigDefaults(
-    ENV_WATCH_STABILITY_CHECKS, _positive_int, 2
-).get
-get_default_watch_log_path = ConfigDefaults[Path | None](ENV_WATCH_LOG, _path, None).get
-get_default_auto_lut = ConfigDefaults(ENV_AUTO_LUT, parse_env_bool, False).get
-get_default_video_denoise = ConfigDefaults(ENV_VIDEO_DENOISE, parse_env_bool, False).get
+# 영상 노이즈 제거는 TOML 필드 없이 CLI와 환경변수에만 있다.
+get_default_video_denoise = ConfigDefaults[bool](ENV_VIDEO_DENOISE, bool, {"fallback": False}).get
 get_default_video_denoise_level = ConfigDefaults[str | None](
-    ENV_VIDEO_DENOISE_LEVEL, _choice(_LEVELS), None
+    ENV_VIDEO_DENOISE_LEVEL, str, {"choices": _LEVELS}
 ).get
-get_default_auto_white_balance = ConfigDefaults(ENV_AUTO_WHITE_BALANCE, parse_env_bool, False).get
-get_default_notify = ConfigDefaults(ENV_NOTIFY, parse_env_bool, False).get
-get_default_subtitle_lang = ConfigDefaults[str | None](ENV_SUBTITLE_LANG, _language, None).get
-get_default_subtitle_model = ConfigDefaults[str | None](
-    ENV_SUBTITLE_MODEL, _choice(_MODELS), None
-).get
-get_default_subtitle_format = ConfigDefaults[str | None](
-    ENV_SUBTITLE_FORMAT, _choice(_FORMATS), None
-).get
-get_default_subtitle_burn = ConfigDefaults(ENV_SUBTITLE_BURN, parse_env_bool, False).get
 
 
 def save_config(config: AppConfig, path: Path | None = None) -> Path:
