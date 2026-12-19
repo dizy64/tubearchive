@@ -56,7 +56,8 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `ClipInfo`: NamedTuple (name, duration, device, shot_time) — 클립 메타데이터
 - `_can_skip_transcoding()`: 모든 입력이 PROFILE_SDR과 정합하면 트랜스코딩 스킵 판정. `tuple[bool, str, dict[Path, VideoMetadata]]` 반환 — skip여부, 이유, metadata_cache
   - 모든 입력이 HEVC 10비트 4:2:0, 29.97fps, 3840×2160, BT.709 SDR, 제한 범위(`color_range=tv`) 등 출력 조건에 맞고 필터와 템플릿이 비활성일 때만 재인코딩을 생략한다. SAR은 모두 `1:1`이거나 모두 미보고 상태여야 하며, 오디오가 있으면 단일 AAC 48kHz 트랙이어야 한다.
-  - 전체 범위(`pc`)나 범위를 확인할 수 없는 입력이 하나라도 있으면 모든 클립을 재인코딩한다. 입력 범위는 FFmpeg가 프레임에서 읽고, `scale`의 `out_range=tv`로 화소값을 변환한다. FFmpeg 6.0에서 해상도와 픽셀 포맷이 그대로인 경우 `-color_range tv`만 지정하면 태그만 바뀔 수 있다.
+  - 전체 범위(`pc`)나 범위를 확인할 수 없는 입력이 하나라도 있으면 모든 클립을 재인코딩한다. FFmpeg는 프레임의 색 범위 정보를 읽고 `scale`의 `out_range=tv`로 화소값을 변환한다. FFmpeg 6.0에서 해상도와 픽셀 포맷이 그대로인 경우 `-color_range tv`만 지정하면 태그만 바뀔 수 있다.
+  - 프레임에도 범위 정보가 없으면 FFmpeg가 YUV 입력을 제한 범위로 해석할 수 있어, 태그 없는 전체 범위 영상의 휘도 변환은 보장되지 않는다. 이때 `in_range=pc`를 강제하면 태그 없는 제한 범위 영상까지 다시 변환하므로 입력 범위를 임의로 지정하지 않는다.
   - 비스킵도 cache 반환 → non-skip 경로에서 ffprobe 재호출 생략
 - `_run_skip_transcoding()`은 원본 경로를 DB에 `COMPLETED`로 기록하고 복사 병합을 진행한다. 병합이 중단된 뒤 재인코딩이 필요해지면 이 원본 경로는 변환 결과로 재사용하지 않는다.
 - `_apply_post_merge_loudnorm()`: 병합된 영상 전체에 EBU R128 loudnorm 2-pass 적용. `-c:v copy`로 비디오 stream copy + 오디오만 AAC 재인코딩. 오디오 없음·분석 실패 시 원본 경로 그대로 반환(graceful)
