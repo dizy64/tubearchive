@@ -43,11 +43,15 @@ class DuplicateScan:
     fingerprints: dict[Path, str] = field(default_factory=dict)
     stamps: dict[Path, tuple[int, int, int, int]] = field(default_factory=dict)
 
+    def check_source(self, path: Path) -> None:
+        """현재 파일이 스캔 당시의 원본인지 확인한다."""
+        if _stamp(path) != self.stamps.get(path):
+            raise ValueError(f"중복 확인 중 원본이 변경됐습니다. {path}")
+
     def check_sources(self) -> None:
         """스캔 중 또는 처리 중 원본이 바뀌면 오래된 지문을 확정하지 않는다."""
-        for path, version in self.stamps.items():
-            if _stamp(path) != version:
-                raise ValueError(f"중복 확인 중 원본이 변경됐습니다. {path}")
+        for path in self.stamps:
+            self.check_source(path)
 
 
 def _history() -> list[_Candidate]:

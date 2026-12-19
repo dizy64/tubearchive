@@ -829,6 +829,7 @@ def run_pipeline(
             original_paths_for_backup=original_for_backup,
             validated_args=validated_args,
             merge_job_id=merge_job_id,
+            scan=scan,
         )
 
     _record_merged_jobs(results, main_clips, scan)

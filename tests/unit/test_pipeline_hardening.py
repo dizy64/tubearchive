@@ -217,3 +217,65 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
 
     mock_unlink.assert_not_called()
     assert final_path.read_bytes() == b"burned"
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_backup_copies_only_the_scanned_original(tmp_path: Path, replace: bool) -> None:
+    from tubearchive.app.cli import pipeline
+    from tubearchive.app.cli.duplicates import DuplicateScan, _stamp
+    from tubearchive.app.cli.validators import ValidatedArgs
+    from tubearchive.domain.media.backup import BackupResult
+    from tubearchive.domain.models.clip import ClipInfo
+
+    source = tmp_path / "input.mov"
+    source.write_bytes(b"source")
+    output = tmp_path / "out.mp4"
+    output.touch()
+    args = ValidatedArgs(
+        targets=[source],
+        output=output,
+        output_dir=None,
+        no_resume=True,
+        keep_temp=False,
+        dry_run=False,
+        skip_duplicates=True,
+        backup_remote="remote:video",
+        backup_all=True,
+    )
+    scan = DuplicateScan(
+        retained=[pipeline._to_video_file(source)], stamps={source: _stamp(source)}
+    )
+    result = pipeline.TranscodeResult(
+        tmp_path / "clip.mp4", 1, ClipInfo(source.name, 1.0, None, None), job_id=17
+    )
+
+    def copy(path: Path) -> BackupResult:
+        if replace and path == output:
+            source.write_bytes(b"unrelated replacement")
+        return BackupResult(source=path, remote="remote:video", success=True)
+
+    with (
+        patch.object(pipeline, "_scan_for_deduplication", return_value=scan),
+        patch.object(pipeline, "get_temp_dir", return_value=tmp_path / "work"),
+        patch.object(pipeline, "_run_transcoding", return_value=[result]),
+        patch.object(pipeline, "Merger") as merger,
+        patch.object(pipeline, "save_merge_job_to_db", return_value=(None, None)),
+        patch("tubearchive.app.cli.pipeline.archive.BackupExecutor") as executor,
+        patch.object(pipeline, "_mark_transcoding_jobs_merged") as mark_merged,
+        patch.object(pipeline, "_archive_originals") as archive,
+    ):
+        merger.return_value.merge.return_value = output
+        executor.return_value.copy.side_effect = copy
+        if replace:
+            with pytest.raises(ValueError, match="원본이 변경"):
+                pipeline.run_pipeline(args)
+            executor.return_value.copy.assert_called_once_with(output)
+            archive.assert_not_called()
+        else:
+            assert pipeline.run_pipeline(args) == output
+            assert [c.args[0] for c in executor.return_value.copy.call_args_list] == [
+                output,
+                source,
+            ]
+            archive.assert_called_once_with([(1, source)], args)
+    mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={})

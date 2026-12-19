@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Literal
 
+from tubearchive.app.cli.duplicates import DuplicateScan
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.media.backup import BackupExecutor, BackupResult
 
@@ -20,6 +21,7 @@ def _run_backup(
     original_paths_for_backup: list[Path],
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
+    scan: DuplicateScan | None = None,
 ) -> None:
     """병합/분할/타임랩스/원본 영상을 백업한다.
 
@@ -68,6 +70,13 @@ def _run_backup(
     ] = []
 
     for source_path, source_type in backup_targets:
+        # 결과물 전송 중 원본이 교체될 수 있어 각 원본을 넘기기 직전에 확인한다.
+        if source_type == "original" and scan is not None:
+            try:
+                scan.check_source(source_path)
+            except OSError, ValueError:
+                logger.warning("스캔 당시 원본을 확인할 수 없어 백업을 건너뜁니다. %s", source_path)
+                continue
         backup_result = executor.copy(source_path)
         results.append((source_path, source_type, backup_result))
         if backup_result.success:
