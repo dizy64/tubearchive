@@ -83,24 +83,21 @@ async def test_file_progress_panel_finish_updates_status() -> None:
 @pytest.mark.asyncio
 async def test_file_progress_panel_updates_progress_on_event() -> None:
     """FileProgressEvent 수신 시 해당 행의 진행률이 갱신된다."""
-    from unittest.mock import MagicMock
-
     from textual.app import App, ComposeResult
 
     from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel, _FileRow
+    from tubearchive.shared.progress import ProgressInfo
 
     class TestApp(App):
         def compose(self) -> ComposeResult:
             yield FileProgressPanel(id="panel")
 
-    mock_info = MagicMock()
-    mock_info.percent = 50
-    mock_info.calculate_eta = MagicMock(return_value=None)
+    info = ProgressInfo(50, 1, 2, 0.0)
 
     async with TestApp().run_test(headless=True, size=(120, 40)) as pilot:
         panel = pilot.app.query_one(FileProgressPanel)
         panel.handle_event(FileStartEvent(filename="a.mov", file_index=0, total_files=1))
-        panel.handle_event(FileProgressEvent(filename="a.mov", file_index=0, info=mock_info))
+        panel.handle_event(FileProgressEvent(filename="a.mov", file_index=0, info=info))
         await pilot.pause()
 
         row = panel.query(_FileRow).first()

@@ -687,6 +687,16 @@ def _upload_after_pipeline(
 
     if context is not None:
         context.check_cancelled()
+        if context.prompt:
+            target = (
+                f"{output_path} (분할 {len(split_files)}개)" if split_files else str(output_path)
+            )
+            answer = context.prompt(
+                f"YouTube에 업로드할까요? (y/N)\n{target}\n공개 범위 {args.upload_privacy}"
+            )
+            if answer.lower() not in ("y", "yes"):
+                raise PipelineCancelledError("업로드를 취소했습니다.")
+            context.check_cancelled()
     playlist_ids = resolve_playlist_ids(args.playlist)
 
     # 프로젝트 플레이리스트 자동 생성/사용

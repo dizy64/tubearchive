@@ -387,3 +387,26 @@ def test_pipeline_upload_status_requires_all_ids(
                     upload_pipeline_output(video, args, ctx, [], [])
                 assert send.call_count == (0 if scenario == "cancel" else 2)
     assert [(e.stage, e.status) for e in events] == [("upload", "running"), ("upload", expected)]
+
+
+def test_tui_confirmation_precedes_playlist_and_upload(video: Path, send: MagicMock) -> None:
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    prompt = MagicMock(return_value="n")
+    args = build_validated_args(
+        [video],
+        TuiOptionState(upload=True, upload_privacy="private", upload_playlists=[" ", " target "]),
+    )
+    assert args.playlist == ["target"]
+    with (
+        patch("tubearchive.app.cli.upload.resolve_playlist_ids") as playlists,
+        pytest.raises(PipelineCancelledError),
+    ):
+        upload_pipeline_output(video, args, PipelineContext(prompt=prompt), [], [])
+    message = prompt.call_args.args[0]
+    assert video.name in message and "private" in message
+    playlists.assert_not_called()
+    send.assert_not_called()

@@ -165,7 +165,7 @@ def build_validated_args(
         notify=state.notify,
         # YouTube
         upload_privacy=state.upload_privacy,
-        playlist=state.upload_playlists or None,
+        playlist=[item.strip() for item in state.upload_playlists if item.strip()] or None,
         # 나머지 필드: TUI에서 미노출 → 기본값
         parallel=state.parallel,
     )

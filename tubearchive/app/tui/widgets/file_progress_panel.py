@@ -93,11 +93,7 @@ class _FileRow(Static):
         self._percent = info.percent
         self._eta = _format_eta(info)
         fps = info.fps
-        self._fps = (
-            f"  {fps:.1f} fps"
-            if isinstance(fps, (int, float)) and math.isfinite(fps) and fps > 0
-            else ""
-        )
+        self._fps = f"  {fps:.1f} fps" if math.isfinite(fps) and fps > 0 else ""
         now = time.monotonic()
         if now - self._last_refresh >= self._REFRESH_INTERVAL:
             self._last_refresh = now
@@ -130,7 +126,7 @@ class FileProgressPanel(Widget):
     }
     #fp-overall-bar {
         width: 1fr;
-        margin: 1 0;
+        margin-bottom: 1;
     }
     #fp-log {
         height: 1fr;
@@ -156,6 +152,7 @@ class FileProgressPanel(Widget):
             yield Label(id="fp-stages")
             yield Label(id="fp-metrics")
             yield VerticalScroll(id="fp-files")
+            yield Label("변환한 파일", id="fp-file-count")
             yield ProgressBar(total=None, id="fp-overall-bar", show_eta=False)
             yield RichLog(id="fp-log", highlight=True, markup=False, max_lines=500)
 
@@ -233,6 +230,8 @@ class FileProgressPanel(Widget):
         self._files_container.remove_children()
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
+        self._bar.display = False
+        self.query_one("#fp-file-count").display = False
         self._bar.update(total=None, progress=0)
         if self._log_widget is None:
             self._log_widget = self.query_one("#fp-log", RichLog)
@@ -264,6 +263,10 @@ class FileProgressPanel(Widget):
             return
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
+        self._bar.display = True
+        label = self.query_one("#fp-file-count", Label)
+        label.display = True
+        label.update(f"변환한 파일 {self._done_count}/{self._total_files}")
         self._bar.update(total=self._total_files, progress=float(self._done_count))
 
 

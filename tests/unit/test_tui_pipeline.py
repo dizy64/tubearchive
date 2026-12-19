@@ -566,7 +566,8 @@ async def test_pipeline_worker_finishes_only_after_selected_upload(
 
 
 @pytest.mark.asyncio
-async def test_pipeline_cancel_button_stops_before_upload(tmp_path: Path) -> None:
+@pytest.mark.parametrize("quit_key", [True, False])
+async def test_pipeline_cancel_button_stops_before_upload(tmp_path: Path, quit_key: bool) -> None:
     import asyncio
     from threading import Event
     from unittest.mock import patch
@@ -600,7 +601,10 @@ async def test_pipeline_cancel_button_stops_before_upload(tmp_path: Path) -> Non
             worker = pane._run_pipeline_worker(args, None)
             try:
                 assert await asyncio.to_thread(started.wait, 3)
-                await pilot.click("#run-button")
+                if quit_key:
+                    await pilot.press("q")
+                else:
+                    await pilot.click("#run-button")
             finally:
                 resume.set()
             await worker.wait()
@@ -642,7 +646,67 @@ async def test_upload_warning_uses_modal_and_escape_cancels(tmp_path: Path) -> N
                 if isinstance(app.screen, _UploadPrompt) or worker.is_finished:
                     break
             assert isinstance(app.screen, _UploadPrompt)
+            assert "YouTube" in app.screen.message
+            await pilot.press("y", "enter")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, _UploadPrompt) or worker.is_finished:
+                    break
+            assert isinstance(app.screen, _UploadPrompt)
+            assert "업로드 크기 확인" in app.screen.message
             await pilot.press("escape")
             await worker.wait()
             auth.assert_not_called()
         assert "취소" in str(pane.query_one("#pipeline-status", Label).render())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_plan_or_analysis_never_uploads(tmp_path: Path, dry_run: bool) -> None:
+    from unittest.mock import patch
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel
+
+    source = tmp_path / "original.mp4"
+    source.touch()
+    state = TuiOptionState(upload=True, dry_run=dry_run, detect_silence=not dry_run)
+    args = build_validated_args([source], state)
+    app = TubeArchiveApp(initial_path=source)
+    async with app.run_test(size=(110, 34)):
+        pane = app.query_one(PipelinePane)
+        pane._show_progress_view()
+        pane.query_one(FileProgressPanel).start(upload=True)
+        with (
+            patch("tubearchive.app.cli.pipeline._cmd_dry_run") as plan,
+            patch("tubearchive.app.cli.pipeline._scan_inputs", return_value=([source], None)),
+            patch("tubearchive.app.cli.pipeline._detect_silence_only") as analyze,
+            patch("tubearchive.app.cli.pipeline._prepare_video_assembly") as prepare,
+            patch("tubearchive.app.tui.screens.pipeline.upload_pipeline_output") as upload,
+        ):
+            await pane._run_pipeline_worker(args, None).wait()
+        assert plan.called is dry_run
+        assert analyze.called is (not dry_run)
+        prepare.assert_not_called()
+        upload.assert_not_called()
+        assert "업로드 생략" in str(pane.query_one("#fp-stages").render())
+
+
+@pytest.mark.asyncio
+async def test_rerun_returns_to_options_before_submitting_again(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+
+    app = TubeArchiveApp(initial_path=tmp_path)
+    async with app.run_test(size=(110, 34)) as pilot:
+        pane = app.query_one(PipelinePane)
+        pane._show_progress_view()
+        pane._on_pipeline_done(tmp_path / "output.mp4")
+        with patch.object(pane, "_launch_pipeline") as launch:
+            await pilot.click("#run-button")
+            launch.assert_not_called()
+        assert pane.query_one("#pipeline-body").display
+        assert not pane.query_one("#pipeline-progress").display

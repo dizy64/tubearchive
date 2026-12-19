@@ -744,11 +744,17 @@ def run_pipeline(
 
         return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
     with context.stage("scan"):
-        video_files, scan = _scan_inputs(validated_args)
-    # --detect-silence: 분석만 수행 후 종료
-    if validated_args.detect_silence:
-        _detect_silence_only(video_files, validated_args)
-        return Path()  # 빈 경로 반환
+        if validated_args.dry_run:
+            _cmd_dry_run(validated_args)
+        else:
+            video_files, scan = _scan_inputs(validated_args)
+            if validated_args.detect_silence:
+                _detect_silence_only(video_files, validated_args)
+    if validated_args.dry_run or validated_args.detect_silence:
+        context.emit(StageEvent("transcode", "skipped"))
+        context.emit(StageEvent("merge", "skipped"))
+        context.emit(StageEvent("upload", "skipped"))
+        return Path()
 
     # 중복을 빼고 하나만 남아도 처리 결과와 해당 영상의 병합 이력을 남긴다.
     if len(video_files) == 1 and direct_upload_if_single(validated_args):

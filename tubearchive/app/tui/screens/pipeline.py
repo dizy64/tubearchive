@@ -88,7 +88,7 @@ class _TuiLogHandler(logging.Handler):
 # ---------------------------------------------------------------------------
 
 
-class _UploadPrompt(ModalScreen[str]):
+class _UploadPrompt(ModalScreen[str | None]):
     """업로드 확인과 썸네일 번호를 터미널 입력 대신 화면에서 받는다."""
 
     DEFAULT_CSS = """
@@ -113,7 +113,7 @@ class _UploadPrompt(ModalScreen[str]):
         self.dismiss(event.value.strip())
 
     def action_cancel(self) -> None:
-        self.dismiss("")
+        self.dismiss(None)
 
 
 class PipelinePane(Widget):
@@ -124,7 +124,7 @@ class PipelinePane(Widget):
     - 하단: Run 버튼 + 상태 메시지
 
     실행 버튼을 누르면 옵션 뷰가 FileProgressPanel 로 전환되고,
-    완료/오류 시 옵션 뷰로 복귀한다.
+    처리 결과를 확인한 뒤 다시 실행 버튼으로 옵션 뷰에 복귀한다.
     """
 
     DEFAULT_CSS = """
@@ -260,6 +260,11 @@ class PipelinePane(Widget):
         if event.button.id == "run-button":
             if self._pipeline_active:
                 self.request_cancel()
+            elif self.query_one("#pipeline-progress").display:
+                self.query_one("#pipeline-progress").display = False
+                self.query_one("#pipeline-body").display = True
+                event.button.label = "실행"
+                self._refresh_run_button()
             else:
                 self._launch_pipeline()
         elif event.button.id == "analyze-button":
@@ -279,7 +284,7 @@ class PipelinePane(Widget):
         self._refresh_analyze_button(targets)
         status = self.query_one("#pipeline-status", Label)
         if has_target:
-            status.update(f"준비됨 ({len(targets)}개): {targets[0]}")
+            status.update(f"준비됨 ({len(targets)}개): {escape(str(targets[0]))}")
         else:
             status.update("파일을 선택한 후 실행 버튼을 누르세요.")
 
@@ -295,12 +300,15 @@ class PipelinePane(Widget):
         )
         self.query_one("#analyze-button", Button).disabled = not can_analyze
 
-    def request_cancel(self) -> None:
+    def request_cancel(self) -> bool:
+        if not self._pipeline_active:
+            return False
         self._cancel.set()
         self.query_one("#run-button", Button).disabled = True
         self.query_one("#pipeline-status", Label).update(
             "취소 요청됨 · 진행 중인 작업이 끝나면 중단합니다."
         )
+        return True
 
     def _show_progress_view(self) -> None:
         """옵션 뷰 → 진행률 뷰로 전환."""
@@ -464,9 +472,11 @@ class PipelinePane(Widget):
             self.app.call_from_thread(panel.handle_event, event)
 
         def _prompt(message: str) -> str:
-            reply: str = self.app.call_from_thread(
+            reply: str | None = self.app.call_from_thread(
                 self.app.push_screen_wait, _UploadPrompt(message)
             )
+            if reply is None:
+                raise PipelineCancelledError("업로드를 취소했습니다.")
             return reply
 
         writer = _TuiWriter(_safe_append)
@@ -489,7 +499,7 @@ class PipelinePane(Widget):
                     generated_thumbnail_paths=thumbnails,
                     generated_subtitle_paths=subtitles,
                 )
-                if validated_args.upload:
+                if validated_args.upload and output_path != Path():
                     upload_pipeline_output(
                         output_path, validated_args, context, thumbnails, subtitles
                     )
@@ -515,7 +525,7 @@ class PipelinePane(Widget):
 
     def _on_pipeline_done(self, output_path: Path) -> None:
         panel = self.query_one(FileProgressPanel)
-        output_str = str(output_path) if output_path != Path() else "(완료)"
+        output_str = str(output_path) if output_path != Path() else "실행 계획 또는 분석"
         panel.finish(output_str)
         self.query_one("#pipeline-status", Label).update(f"완료: {escape(output_str)}")
         self._reset_after_pipeline()

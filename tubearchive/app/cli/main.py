@@ -594,6 +594,8 @@ def main() -> None:
                 generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
                 generated_subtitle_paths=pipeline_generated_subtitle_paths,
             )
+            if output_path == Path():
+                return
             if validated_args.upload:
                 upload_pipeline_output(
                     output_path,

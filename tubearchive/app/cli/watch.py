@@ -111,6 +111,8 @@ def _run_watch_pipeline(
         context=context,
         generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
     )
+    if output_path == Path():
+        return
     logger.info("완료: %s", output_path)
 
     if pipeline_args.upload:
