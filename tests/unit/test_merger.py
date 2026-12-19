@@ -1,6 +1,5 @@
 """영상 병합기 테스트."""
 
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +11,6 @@ from tubearchive.domain.media.merger import (
     probe_audio_sample_rate,
     probe_stream_durations,
 )
-from tubearchive.domain.models.video import VideoFile
 
 
 class TestCreateConcatFile:
@@ -571,19 +569,29 @@ class TestMerger:
         assert source.samefile(alias)
         assert source.read_bytes() == b"original"
 
+    def test_missing_merge_input_is_not_ignored(self, merger: Merger, tmp_path: Path) -> None:
+        source = tmp_path / "original.mp4"
+        source.write_bytes(b"original")
+        output = tmp_path / "final.mp4"
+
+        def concat(paths: list[Path], candidate: Path) -> None:
+            candidate.write_bytes(b"combined")
+            source.rename(output)
+
+        with patch.object(merger, "_concat", side_effect=concat), pytest.raises(FileNotFoundError):
+            merger.merge([source, tmp_path / "other.mp4"], output)
+        assert output.read_bytes() == b"original"
+
     def test_missing_original_does_not_block_local_replacement(
         self, merger: Merger, tmp_path: Path
     ) -> None:
-        original = tmp_path / "source.mov"
-        original.write_bytes(b"source")
-        video = VideoFile(original, datetime(2026, 1, 1), original.stat().st_size)
+        original = tmp_path / "disconnected" / "source.mov"
         local = tmp_path / "transcoded_1.mp4"
         local.write_bytes(b"complete")
         output = tmp_path / "final.mp4"
         output.write_bytes(b"previous")
 
-        original.unlink()
-        merger.merge([local], output, originals={original: video})
+        merger.merge([local], output, source_sizes={original: 1234}, previous_output=output.stat())
 
         assert output.read_bytes() == b"complete"
         assert local.read_bytes() == b"complete"
@@ -599,9 +607,6 @@ class TestMerger:
         source.write_bytes(b"new")
         out = tmp_path / "output.mp4"
         out.write_bytes(b"previous")
-        original = tmp_path / "original.mov"
-        original.write_bytes(b"source")
-        video = VideoFile(original, datetime(2026, 1, 1), original.stat().st_size)
         original_stat = os.stat
 
         def unavailable(path: Path, **kwargs: bool) -> object:
@@ -611,7 +616,7 @@ class TestMerger:
 
         monkeypatch.setattr(os, "stat", unavailable)
         with pytest.raises(OSError, match="mount unavailable"):
-            merger.merge([source], out, originals={original: video})
+            merger.merge([source], out, source_sizes={tmp_path / "original.mov": 1234})
         assert out.read_bytes() == b"previous"
 
     @pytest.mark.parametrize("link", [False, True])

@@ -15,7 +15,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER
-from tubearchive.domain.models.video import VideoFile
 from tubearchive.infra.storage import restrict_replacement_mode
 
 logger = logging.getLogger(__name__)
@@ -124,25 +123,45 @@ def probe_stream_durations(path: Path, ffprobe_path: str = "ffprobe") -> dict[st
     return durations
 
 
+def output_stat(output: Path) -> os.stat_result | None:
+    """심볼릭 링크를 따라가지 않고 출력 경로 자체를 확인한다."""
+    try:
+        return output.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
 def _check_replacement(
-    output: Path, candidate: Path, inputs: list[Path], originals: dict[Path, VideoFile]
+    output: Path,
+    candidate: Path,
+    inputs: set[Path],
+    originals: dict[Path, int],
+    previous_output: os.stat_result | None,
 ) -> None:
     """replace가 원본, 링크, 쓰기 제한을 우회하지 않도록 기존 파일을 확인한다."""
-    try:
-        info = output.stat(follow_symlinks=False)
-    except FileNotFoundError:
+    info = output_stat(output)
+    if info is None:
         return
 
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
-    # 변환 도중 원본이 출력 경로로 이동하면 현재 경로만으로는 판별할 수 없다.
-    if any(video.file_id == (info.st_dev, info.st_ino) for video in originals.values()):
-        raise ValueError("출력 경로가 입력 파일과 같습니다.")
-    for path in set(inputs).union(originals):
+    for path in inputs.union(originals):
         try:
             source = path.stat()
         except FileNotFoundError:
-            # 로컬 변환을 마친 원본은 이미 마운트가 해제됐을 수 있다.
+            if path in inputs:
+                raise
+            # 분리된 원본과 출력 위치로 옮겨진 원본을 구분할 수 없으면 교체하지 않는다.
+            if (
+                previous_output is None
+                or not os.path.samestat(info, previous_output)
+                or info.st_size != previous_output.st_size
+                or info.st_mtime_ns != previous_output.st_mtime_ns
+                or info.st_ctime_ns != previous_output.st_ctime_ns
+            ):
+                raise ValueError(
+                    "입력 파일이 사라지고 출력이 변경되어 교체할 수 없습니다."
+                ) from None
             continue
         if os.path.samestat(info, source):
             raise ValueError("출력 경로가 입력 파일과 같습니다.")
@@ -275,7 +294,8 @@ class Merger:
         output_path: Path,
         overwrite: bool = True,
         *,
-        originals: dict[Path, VideoFile] | None = None,
+        source_sizes: dict[Path, int] | None = None,
+        previous_output: os.stat_result | None = None,
     ) -> Path:
         """
         영상 병합 실행.
@@ -287,7 +307,8 @@ class Merger:
             video_paths: 병합할 영상 파일 경로 목록
             output_path: 출력 파일 경로
             overwrite: 덮어쓰기 여부
-            originals: 스캔 시점의 경로별 원본 정보
+            source_sizes: 스캔 시 확인한 원본 경로와 바이트 크기
+            previous_output: 변환 시작 전에 확인한 기존 출력 정보
 
         Returns:
             병합된 파일 경로
@@ -301,7 +322,7 @@ class Merger:
 
         if not overwrite and output_path.exists(follow_symlinks=False):
             raise FileExistsError(output_path)
-        originals = originals or {}
+        source_sizes = source_sizes or {}
 
         # FFmpeg와 단일 파일 복사 모두 실패해도 출력 일부가 남을 수 있다.
         # 같은 파일시스템에서 완성된 파일만 공개하고 작업 중인 파일은 스캔에서 제외한다.
@@ -312,16 +333,18 @@ class Merger:
             if len(video_paths) == 1:
                 source = video_paths[0]
                 shutil.copy2(source, candidate)
-                if source in originals and candidate.stat().st_size != originals[source].size_bytes:
+                if source in source_sizes and candidate.stat().st_size != source_sizes[source]:
                     raise OSError(f"복사한 영상의 크기가 스캔 시점과 다릅니다: {source}")
             else:
                 self._concat(video_paths, candidate)
                 # 조각 경계에서 입력이 끊기면 concat도 정상 EOF로 처리할 수 있다.
                 for path in video_paths:
-                    if path in originals and path.stat().st_size != originals[path].size_bytes:
+                    if path in source_sizes and path.stat().st_size != source_sizes[path]:
                         raise OSError(f"병합 중 원본 영상 크기가 변경됐습니다: {path}")
             if overwrite:
-                _check_replacement(output_path, candidate, video_paths, originals)
+                _check_replacement(
+                    output_path, candidate, set(video_paths), source_sizes, previous_output
+                )
                 candidate.replace(output_path)
             else:
                 # 검사 이후 다른 작업이 같은 경로를 만든 경우에도 덮어쓰지 않는다.

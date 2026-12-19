@@ -389,14 +389,17 @@ def test_reencoding_cannot_replace_source(
     assert source.read_bytes() == before
 
 
+@pytest.mark.parametrize("method", ["rename", "copy_over_existing"])
 def test_original_moved_to_output_after_transcoding_is_protected(
-    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
 
     source = create_test_video(e2e_video_dir / "original.mp4", duration=1, width=320, height=180)
     before = source.read_bytes()
     output = source.with_name("merged.mp4")
+    if method == "copy_over_existing":
+        output.write_bytes(b"previous")
     args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
     temp = e2e_db.parent / "work"
     temp.mkdir()
@@ -404,7 +407,13 @@ def test_original_moved_to_output_after_transcoding_is_protected(
 
     def move(event: ProgressEvent) -> None:
         if isinstance(event, FileDoneEvent) and event.success:
-            source.rename(output)
+            if method == "rename":
+                source.rename(output)
+            else:
+                import shutil
+
+                shutil.copy2(source, output)
+                source.unlink()
 
     with pytest.raises(ValueError, match="입력 파일"):
         run_pipeline(args, context=PipelineContext(on_progress=move))

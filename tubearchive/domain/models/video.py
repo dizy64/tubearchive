@@ -8,8 +8,7 @@
     - :class:`VideoMetadata`: ffprobe로 추출한 코덱·해상도·색 공간 등 기술 정보
 """
 
-import stat
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -27,14 +26,13 @@ class VideoFile:
     path: Path
     creation_time: datetime
     size_bytes: int
-    file_id: tuple[int, int] = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        """변환 중 원본 경로가 바뀌어도 출력과 대조할 수 있도록 파일을 식별한다."""
-        info = self.path.stat()
-        if not stat.S_ISREG(info.st_mode):
+        """검증."""
+        if not self.path.exists():
+            raise FileNotFoundError(f"Video file not found: {self.path}")
+        if not self.path.is_file():
             raise ValueError(f"Path is not a file: {self.path}")
-        object.__setattr__(self, "file_id", (info.st_dev, info.st_ino))
 
 
 @dataclass(frozen=True)

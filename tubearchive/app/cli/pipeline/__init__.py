@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -78,7 +79,7 @@ from tubearchive.domain.media.grouper import (
     reorder_with_groups,
 )
 from tubearchive.domain.media.hooks import HookContext, run_hooks
-from tubearchive.domain.media.merger import Merger
+from tubearchive.domain.media.merger import Merger, output_stat
 from tubearchive.domain.media.ordering import (
     SortKey,
     filter_videos,
@@ -639,16 +640,18 @@ def _merge_videos(
     validated_args: ValidatedArgs,
     context: PipelineContext,
     *,
+    output_path: Path,
+    previous_output: os.stat_result | None,
     overwrite: bool,
 ) -> Path:
     """템플릿까지 병합하고 완료 훅에는 전체 입력, 알림에는 본편 수를 전달한다."""
     logger.info("Merging videos...")
-    output_path = _resolve_output_path(validated_args)
     final_path = Merger(temp_dir=assembly.temp_dir).merge(
         [r.output_path for r in results],
         output_path,
         overwrite=overwrite,
-        originals={v.path: v for v in assembly.video_files},
+        source_sizes={v.path: v.size_bytes for v in assembly.video_files},
+        previous_output=previous_output,
     )
     logger.info(f"Final output: {final_path}")
     context.check_cancelled()
@@ -802,6 +805,9 @@ def run_pipeline(
         context.emit(StageEvent("upload", "skipped"))
         return Path()
 
+    # 원격 폴더가 분리된 뒤에도 자동 파일명과 기존 출력의 기준이 바뀌지 않아야 한다.
+    output_path = _resolve_output_path(validated_args)
+    previous_output = output_stat(output_path) if scan is None else None
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
         results = _run_transcoding(assembly, validated_args, context)
@@ -833,7 +839,13 @@ def run_pipeline(
 
     with context.stage("merge"):
         final_path = _merge_videos(
-            assembly, results, validated_args, context, overwrite=scan is None
+            assembly,
+            results,
+            validated_args,
+            context,
+            output_path=output_path,
+            previous_output=previous_output,
+            overwrite=scan is None,
         )
         context.check_cancelled()
         _apply_post_merge_processing(
