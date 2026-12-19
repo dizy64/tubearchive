@@ -13,6 +13,13 @@ from tubearchive.domain.models._audio_master_json import decode_json
 from tubearchive.infra.ffmpeg.master_process import media_timeout, run_command
 
 AV_TOLERANCE = Fraction(1, 10)
+# 확장자를 바꾼 목록 파일이 manifest 밖의 입력을 읽지 않도록 demuxer도 제한한다.
+_LOCAL_VIDEO_OPTIONS = (
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,avi,matroska,webm,mpegts,mxf",
+)
 _COPY_CODECS = {"hevc": {"hvc1", "hev1"}, "h264": {"avc1", "avc3"}, "av1": {"av01"}}
 
 
@@ -99,6 +106,7 @@ def probe_video(path: Path) -> CopyVideoInfo:
         "ffprobe",
         "-v",
         "error",
+        *_LOCAL_VIDEO_OPTIONS,
         "-show_entries",
         "stream=index,codec_type,codec_name,codec_tag_string,profile,level,width,height,pix_fmt,"
         "time_base,duration_ts,start_pts,avg_frame_rate,r_frame_rate,sample_aspect_ratio,field_order,"
@@ -216,6 +224,7 @@ def _moov_reserve(sample_count: int, frame_rate: Fraction) -> int:
 def build_copy_command(source: Path, output_fd: int, info: CopyVideoInfo) -> list[str]:
     return [
         *_ffmpeg(),
+        *_LOCAL_VIDEO_OPTIONS,
         "-i",
         str(source),
         "-map",
@@ -236,7 +245,18 @@ def build_copy_command(source: Path, output_fd: int, info: CopyVideoInfo) -> lis
 
 
 def concat_input(path: Path) -> list[str]:
-    return ["-f", "concat", "-safe", "1", "-auto_convert", "0", "-i", str(path)]
+    return [
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "concat",
+        "-safe",
+        "1",
+        "-auto_convert",
+        "0",
+        "-i",
+        str(path),
+    ]
 
 
 def build_concat_command(concat: Path, output_fd: int, info: CopyVideoInfo) -> list[str]:
@@ -276,8 +296,13 @@ def build_mux_command(
         filters += f",volume=-{attenuation_db}dB:precision=double"
     return [
         *_ffmpeg(),
+        *_LOCAL_VIDEO_OPTIONS,
         "-i",
         str(video),
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "wav",
         "-i",
         str(pcm),
         "-map",
@@ -311,7 +336,7 @@ def build_mux_command(
 def video_stream_hash(path: Path, duration: Fraction, *, concat: bool = False) -> str:
     command = (
         _ffmpeg()
-        + (concat_input(path) if concat else ["-i", str(path)])
+        + (concat_input(path) if concat else [*_LOCAL_VIDEO_OPTIONS, "-i", str(path)])
         + [
             "-map",
             "0:v:0",

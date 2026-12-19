@@ -33,6 +33,7 @@ from tubearchive.domain.models._audio_master_json import (
     unique,
 )
 
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SAMPLE_RATE = 48000
 MAX_SAMPLES = 9007199254740991
 ROLES = "main low_support presence_support ambience"
@@ -377,10 +378,27 @@ def parse_audio_master_manifest(payload: object) -> AudioMasterManifest:
     return manifest
 
 
+def check_manifest_file(path: Path) -> Path:
+    """경로가 뒤바뀌어도 대형 WAV를 manifest로 해시하거나 읽지 않는다."""
+    try:
+        marker = path.expanduser().resolve(strict=True)
+        if not marker.is_file():
+            raise AudioMasterValidationError("manifest: expected a regular file")
+        if marker.stat().st_size > MAX_MANIFEST_BYTES:
+            raise AudioMasterValidationError("manifest: size exceeds 16 MiB")
+    except (OSError, RuntimeError) as exc:
+        raise AudioMasterValidationError("manifest: cannot resolve input path") from exc
+    return marker
+
+
 def load_audio_master_manifest(path: Path) -> AudioMasterManifest:
     """사용자가 지정한 manifest만 읽는다. basename에서 경로를 유추하지 않는다."""
     try:
-        text = path.expanduser().read_text(encoding="utf-8")
+        with check_manifest_file(path).open("rb") as stream:
+            data = stream.read(MAX_MANIFEST_BYTES + 1)
+        if len(data) > MAX_MANIFEST_BYTES:
+            raise AudioMasterValidationError("manifest: size exceeds 16 MiB")
+        text = data.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise AudioMasterValidationError("manifest: cannot read UTF-8 JSON") from exc
     return parse_audio_master_manifest(decode_json(text, "manifest"))

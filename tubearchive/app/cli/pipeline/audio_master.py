@@ -19,7 +19,11 @@ from tubearchive.app.cli.pipeline.master_subtitle import (
     local_subtitle_model,
 )
 from tubearchive.app.cli.validators import ValidatedArgs
-from tubearchive.domain.models.audio_master import ManifestInput, load_audio_master_manifest
+from tubearchive.domain.models.audio_master import (
+    ManifestInput,
+    check_manifest_file,
+    load_audio_master_manifest,
+)
 from tubearchive.infra.ffmpeg.audio_master import (
     FileFingerprint,
     VerifiedAudioMaster,
@@ -112,7 +116,12 @@ def _candidates(targets: list[Path]) -> tuple[Path, ...]:
     for target in targets:
         if not target.exists():
             raise ValueError("audio-master video: target does not exist")
-        paths = sorted(target.rglob("*")) if target.is_dir() else [target]
+        if target.is_dir():
+            paths = sorted(target.rglob("*"))
+        elif target.is_file() and target.suffix.lower() in VIDEO_EXTENSIONS:
+            paths = [target]
+        else:
+            raise ValueError("audio-master video: unsupported explicit input")
         for path in paths:
             if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
                 resolved = path.resolve(strict=True)
@@ -128,7 +137,7 @@ def prepare_master_inputs(args: ValidatedArgs) -> MasterMuxPlan:
     outputs = _outputs(args)
     if args.audio_master is None or args.audio_master_manifest is None:
         raise ValueError("audio-master: PCM and manifest are both required")
-    marker = args.audio_master_manifest.resolve(strict=True)
+    marker = check_manifest_file(args.audio_master_manifest)
     marker_fingerprint = fingerprint_file(marker)
     manifest = load_audio_master_manifest(marker)
     assert_file_unchanged(marker, marker_fingerprint)
@@ -209,6 +218,8 @@ def _assemble_video(plan: MasterMuxPlan, staging: MasterStaging) -> tuple[Path, 
         return plan.videos[0].path, plan.videos[0].stream_hash
     clips: list[Path] = []
     entries = ["ffconcat version 1.0"]
+    elapsed = Fraction()
+    previous_us = 0
     for index, video in enumerate(plan.videos, start=1):
         # 전체 입력은 조립 전후에 검사한다. 매번 전체 목록을 순회하면 N²번 stat을 호출한다.
         assert_file_unchanged(video.path, video.fingerprint)
@@ -227,7 +238,13 @@ def _assemble_video(plan: MasterMuxPlan, staging: MasterStaging) -> tuple[Path, 
             raise ValueError("audio-master video: normalized clip duration changed")
         _expect_hash(clip, video.info.duration, video.stream_hash)
         clips.append(clip)
-        entries.extend((f"file {clip.name}", f"duration {float(video.info.duration):.15g}"))
+        # ffconcat은 길이를 µs 단위로 읽는다. 29.97fps 등에서 절삭 오차가 누적되지
+        # 않도록 각 경계를 한 번만 반올림하고 인접 경계의 차이를 기록한다.
+        elapsed += video.info.duration
+        boundary_us = round(elapsed * 1_000_000)
+        seconds, micros = divmod(boundary_us - previous_us, 1_000_000)
+        entries.extend((f"file {clip.name}", f"duration {seconds}.{micros:06d}"))
+        previous_us = boundary_us
     concat = staging.write_text("video.ffconcat", "\n".join(entries) + "\n", encoding="ascii")
     expected = video_stream_hash(concat, plan.video_duration, concat=True)
     with staging.output("video-only.mp4") as (merged, fd):

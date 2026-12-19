@@ -34,6 +34,8 @@ def run_command(
     try:
         environment = os.environ.copy()
         environment.pop("FFREPORT", None)
+        environment.pop("AV_LOG_FORCE_COLOR", None)
+        environment["AV_LOG_FORCE_NOCOLOR"] = "1"
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,

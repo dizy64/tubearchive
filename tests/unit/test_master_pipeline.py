@@ -845,3 +845,50 @@ def test_local_sidecar_runs_only_after_audio_compliance_and_is_published_togethe
         assert report["status"] == "failed" and report["audio_compliance_validated"] is False
     assert checkpoint.read_bytes() == b"verified model"
     assert not list(args.output.parent.glob(".audio-master-*"))
+
+
+def test_fractional_clip_boundaries_do_not_accumulate_microsecond_rounding(case):
+    from tubearchive.app.cli.pipeline.audio_master import _assemble_video
+    from tubearchive.app.cli.pipeline.master_staging import MasterStaging
+
+    args, _, _, probe, hashes, _ = case
+    plan = prepare_master_inputs(args)
+    # 29.97fps 영상 10프레임씩 10개를 90kHz 타임베이스로 이어 붙인다.
+    duration = Fraction(1001, 3000)
+    clip = replace(plan.videos[0], info=info(duration))
+    plan = replace(plan, videos=(clip,) * 10, video_duration=10 * duration)
+    probe.side_effect = lambda path: info(
+        plan.video_duration if path.name == "video-only.mp4" else duration
+    )
+    hashes.side_effect = lambda *args, **kwargs: clip.stream_hash
+    with MasterStaging(args.output.parent) as staging:
+        _assemble_video(plan, staging)
+        lines = (staging.path / "video.ffconcat").read_text().splitlines()
+    elapsed = Fraction()
+    durations = [line.split()[1] for line in lines if line.startswith("duration ")]
+    assert len(durations) == 10
+    for index, value in enumerate(durations, start=1):
+        elapsed += Fraction(value)
+        assert (elapsed * 1_000_000).denominator == 1
+        assert abs(elapsed - index * duration) <= Fraction(1, 2_000_000)
+    assert round(elapsed * 90000) == 300300
+
+
+def test_explicit_unsupported_file_is_not_silently_skipped(case):
+    args, paths, _, _, _, _ = case
+    additional = paths[0].with_suffix(".3gp")
+    additional.write_bytes(b"another explicit input")
+    args.targets = [*paths, additional]
+    with pytest.raises(ValueError, match="unsupported"):
+        prepare_master_inputs(args)
+
+
+def test_oversized_manifest_rejected_before_hashing(case, monkeypatch):
+    args, _, marker, _, _, _ = case
+    with marker.open("wb") as stream:
+        stream.truncate(16 * 1024 * 1024 + 1)
+    calculate = Mock(side_effect=AssertionError("must not hash oversized manifest"))
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.audio_master.fingerprint_file", calculate)
+    with pytest.raises(ValueError, match=r"manifest.*size"):
+        prepare_master_inputs(args)
+    calculate.assert_not_called()

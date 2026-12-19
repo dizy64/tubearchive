@@ -164,10 +164,10 @@ def test_copy_and_mux_arguments_never_reencode_video(probe_stub, tmp_path):
         ("-b:a", "320k"),
         ("-ar", "48000"),
         ("-ac", "2"),
-        ("-f", "mp4"),
     ):
         assert mux[mux.index(option) + 1] == value
-    assert mux[-1] == "/dev/fd/8" and "-movflags" not in mux
+    assert [mux[i + 1] for i, item in enumerate(mux) if item == "-f"] == ["wav", "mp4"]
+    assert mux[-4:] == ["-f", "mp4", "-y", "/dev/fd/8"] and "-movflags" not in mux
     assert int(mux[mux.index("-moov_size") + 1]) > 65536
     assert mux[mux.index("-af") + 1] == "apad,atrim=end_sample=144000,asetpts=PTS-STARTPTS"
     assert "loudnorm" not in " ".join(mux) and "-vf" not in mux
@@ -247,3 +247,20 @@ def test_direct_audio_video_difference_is_limited_even_when_each_matches_expecte
     else:
         with pytest.raises(ValueError, match="duration mismatch"):
             verify_mux_output(actual, Fraction(10))
+
+
+def test_external_video_inputs_cannot_load_playlists_or_network_resources(probe_stub, tmp_path):
+    source = tmp_path / "renamed.mp4"
+    info = probe_video(source)
+    probe = probe_stub.call_args.args[0]
+    copy_command = build_copy_command(source, 8, info)
+    mux = build_mux_command(source, tmp_path / "sound.wav", 8, 144000, video_info=info)
+    probe_stub.return_value = "SHA256=" + "b" * 64
+    video_stream_hash(source, info.duration)
+    for command in (probe, copy_command, mux, probe_stub.call_args.args[0]):
+        before_source = command[: command.index(str(source.resolve()))]
+        assert before_source[before_source.index("-protocol_whitelist") + 1] == "file"
+        formats = before_source[before_source.index("-format_whitelist") + 1].split(",")
+        assert "mov" in formats
+        assert {"concat", "hls", "dash", "image2"}.isdisjoint(formats)
+    assert mux.count("-protocol_whitelist") == 2

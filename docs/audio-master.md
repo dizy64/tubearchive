@@ -52,7 +52,7 @@ print(verified.pcm_info.sample_count, verified.pcm_info.duration)
 
 `parse_audio_master_manifest(payload)`는 파일 I/O 없이 frozen typed 모델을 반환한다. 모든 nested object의 필수·알 수 없는 필드, 중복 JSON key, bool/float를 정수로 전달하는 경우, NaN/Infinity, 수치 범위, UTC timestamp, SHA-256 형식, 참조와 clip 순서를 검증한다. source별 타임라인은 같은 영상에 같은 sample duration을 사용하고 빈틈없이 output sample_count까지 이어져야 한다. output duration은 exact sample count와 반 sample 이내로 일치해야 한다. `video_inputs`는 manifest의 연결 순서를 보존한다. 실패는 JSON 필드 경로를 포함한 `AudioMasterValidationError(ValueError)`다.
 
-원본 profile 및 녹음이 없어도 읽을 수 있다. 해당 digest는 생성 이력의 형식·참조만 확인하며 원본 파일과 실제 일치한다고 주장하지 않는다. manifest의 basename과 mtime도 이력이며, 사용자 경로가 실제 파일을 지정한다. 파일명이나 전송 mtime가 달라져도 실제 PCM SHA-256과 size가 같으면 허용한다. basename의 경로 구분자·NUL·개행·`.`·`..`는 거부하고 이를 이용해 파일을 자동 탐색하지 않는다.
+manifest는 16 MiB 이하의 일반 파일만 허용한다. WAV와 경로를 바꿔 입력해도 대형 파일을 JSON으로 통째로 읽지 않는다. 원본 profile 및 녹음이 없어도 읽을 수 있다. 해당 digest는 생성 이력의 형식·참조만 확인하며 원본 파일과 실제 일치한다고 주장하지 않는다. manifest의 basename과 mtime도 이력이며, 사용자 경로가 실제 파일을 지정한다. 파일명이나 전송 mtime가 달라져도 실제 PCM SHA-256과 size가 같으면 허용한다. basename의 경로 구분자·NUL·개행·`.`·`..`는 거부하고 이를 이용해 파일을 자동 탐색하지 않는다.
 
 `verify_audio_master`는 실제 SHA-256과 size를 먼저 확인하고, 일치할 때만 ffprobe를 실행한다. WAV의 RIFF/RF64 little-endian fmt/data/ds64와 ffprobe의 `pcm_f32le`, `flt`, 48000 Hz, 2 channels, exact sample count를 교차 검증한다. RF64 여부도 실제 header와 일치해야 한다. `RIFX`나 불완전한 header, 명시적인 비-stereo layout은 거부한다.
 
@@ -69,9 +69,9 @@ uv run tubearchive ./videos --audio-master master.wav \
   --audio-master-manifest master.recordersync.json --output final.mp4
 ```
 
-여러 positional 영상이나 디렉터리를 받을 수 있지만 연결 순서는 manifest의 video input 순서다. 입력 영상의 SHA-256과 size가 정확히 대응해야 하며 이름과 전송 mtime는 순서 결정에 사용하지 않는다. 같은 fingerprint에 여러 파일이 대응하거나 영상이 누락·추가되면 실패한다. 각 입력의 첫 video stream만 선택하고 기존 audio와 추가 video stream은 버린다. 첫 stream이 attached picture이면 지원하지 않는다.
+여러 positional 영상이나 디렉터리를 받을 수 있지만 연결 순서는 manifest의 video input 순서다. 직접 지정한 파일은 지원하지 않는 확장자라도 조용히 제외하지 않고 오류로 처리한다. 영상 탐색과 복사는 로컬 미디어 컨테이너로 제한하며 외부 재생목록은 열지 않는다. 입력 영상의 SHA-256과 size가 정확히 대응해야 하며 이름과 전송 mtime는 순서 결정에 사용하지 않는다. 같은 fingerprint에 여러 파일이 대응하거나 영상이 누락·추가되면 실패한다. 각 입력의 첫 video stream만 선택하고 기존 audio와 추가 video stream은 버린다. 첫 stream이 attached picture이면 지원하지 않는다.
 
-v1은 MP4에 복사 가능한 H.264, HEVC, AV1의 명시적 codec tag를 지원한다. codec/profile/level, 해상도, pixel format, time base, frame rate, aspect ratio, field order, extradata hash, 색상·display metadata가 일치해야 한다. 필수 정보 누락, nonzero start timestamp 또는 비호환 입력은 영상 encoder로 폴백하지 않고 실패한다. 여러 영상은 먼저 video-only MP4로 복사 정규화한 뒤 private ASCII 이름의 `ffconcat` 목록을 `safe=1`, `auto_convert=0`으로 연결한다. 복사·연결뿐 아니라 첫 AAC 및 재보정 mux도 원래 codec tag와 video track timescale을 명시하여 보존한다. 각 복사와 최종 mux의 영상 패킷 SHA-256을 검사한다.
+v1은 MP4에 복사 가능한 H.264, HEVC, AV1의 명시적 codec tag를 지원한다. codec/profile/level, 해상도, pixel format, time base, frame rate, aspect ratio, field order, extradata hash, 색상·display metadata가 일치해야 한다. 필수 정보 누락, nonzero start timestamp 또는 비호환 입력은 영상 encoder로 폴백하지 않고 실패한다. 여러 영상은 먼저 video-only MP4로 복사 정규화한 뒤 private ASCII 이름의 `ffconcat` 목록을 `safe=1`, `auto_convert=0`으로 연결한다. 각 클립의 길이는 누적 시각을 마이크로초 단위로 반올림한 뒤 인접한 두 시각의 차이로 기록해 29.97fps 등의 시간 오차 누적을 방지한다. 복사·연결뿐 아니라 첫 AAC 및 재보정 mux도 원래 codec tag와 video track timescale을 명시하여 보존한다. 각 복사와 최종 mux의 영상 패킷 SHA-256을 검사한다.
 
 실제 영상 총 길이와 PCM 길이, 각 clip의 시작 시각과 길이를 manifest와 비교한 차이는 exact rational 계산으로 100ms 이하만 허용한다. 완성 후보의 video/audio 각각과 계획 길이의 차이뿐 아니라 실제 video와 audio 사이의 직접 차이도 100ms 이하여야 한다. 99ms와 100ms는 허용하고 101ms는 실패한다. 영상 길이의 가장 가까운 48 kHz sample 수를 목표로 PCM을 `apad,atrim`한 뒤 AAC 320k/48 kHz/stereo로 인코딩한다. `-c:v copy`, 명시적인 video/audio map 및 앞부분에 인덱스를 배치한 MP4를 사용하며 loudnorm, fade, limiter 등 추가 DSP는 실행하지 않는다. 아래 TP 검증에 필요한 경우에만 원본 PCM에 전역 감쇠하여 한 번 추가 인코딩한다. 짧은 입력에서는 실제 AAC bitrate가 요청값 320000과 다를 수 있으므로 보고서에 둘을 구분한다.
 
@@ -79,7 +79,7 @@ v1은 MP4에 복사 가능한 H.264, HEVC, AV1의 명시적 codec tag를 지원�
 
 `final.mp4`의 보고서는 `final.audio-master.json`이다. 최종 MP4·보고서·요청한 자막 경로 중 하나라도 이미 존재하면 이전 산출물을 그대로 보존하고 실패한다. mux 또는 검증 실패 시 새 실패 보고서만 남길 수 있다. 부모 identity 변경이나 정리 실패 때문에 요청 경로에 실패 보고서를 안전하게 공개할 수 없으면 외부 경로에 쓰지 않고 non-zero exit와 stderr의 구체적 이유를 남긴다. 최종 공개된 MP4와 보고서의 `status=success`, `audio_compliance_validated=true` 조합만 decoded true-peak 정책까지 통과했다는 뜻이다.
 
-master의 catalog/project/status/stats 조회는 SQLite `mode=ro`와 `query_only`로 기존 DB만 읽는다. DB가 없거나 옛 schema이면 생성·마이그레이션하지 않고 실패한다. 조회 없는 master 렌더는 DB 디렉터리도 만들지 않는다. 자막은 설치된 Whisper와 공식 registry checksum에 일치하는 기존 로컬 checkpoint만 허용하며, checkpoint 절대 경로로 load해 자동 다운로드를 실행하지 않는다. SRT/VTT sidecar만 생성하고 영상에 burn하지 않는다. 기존 일반 pipeline의 postprocess, persistence, hook, upload, archive, backup, notification 경로는 호출하지 않는다.
+master의 catalog/project/status/stats 조회는 SQLite `mode=ro`와 `query_only`로 기존 DB만 읽는다. DB가 없거나 조회에 필요한 테이블이나 열이 없으면 생성·마이그레이션하지 않고 실패한다. 조회 없는 master 렌더는 DB 디렉터리도 만들지 않는다. 자막은 설치된 Whisper와 공식 registry checksum에 일치하는 기존 로컬 checkpoint만 허용하며, checkpoint 절대 경로로 load해 자동 다운로드를 실행하지 않는다. SRT/VTT sidecar만 생성하고 영상에 burn하지 않는다. 기존 일반 pipeline의 postprocess, persistence, hook, upload, archive, backup, notification 경로는 호출하지 않는다.
 
 FFmpeg에는 작업 디렉터리 안에서 배타 생성한 파일의 열린 디스크립터만 출력으로 전달한다. macOS에서 `+faststart`가 같은 디스크립터를 다시 열면 읽기와 쓰기가 위치를 공유해 영상 데이터가 손상될 수 있다. 최종 MP4는 `-moov_size`로 앞쪽에 인덱스 공간을 예약한다. 남은 공간은 MP4의 빈 영역으로 유지되며 인덱스가 예약 공간을 초과하면 출력을 중단한다. TubeArchive가 직접 실행하는 FFmpeg와 ffprobe에는 `FFREPORT`를 전달하지 않는다. Whisper가 내부에서 실행하는 FFmpeg는 환경변수를 상속해 기존 파일에 로그를 덮어쓸 수 있다. master 자막을 요청할 때는 먼저 `unset FFREPORT`로 설정을 해제해야 한다.
 

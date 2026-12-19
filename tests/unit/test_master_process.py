@@ -209,3 +209,16 @@ def test_master_does_not_inherit_ffmpeg_file_reporting(monkeypatch):
     run_command(["probe-stub"], timeout=1)
     assert start.call_args.kwargs["env"].get("FFREPORT") is None
     assert os.environ["FFREPORT"] == "file=protected.mp4"
+
+
+def test_master_forces_parseable_logs_only_in_its_children(monkeypatch):
+    monkeypatch.setenv("AV_LOG_FORCE_COLOR", "1")
+    monkeypatch.delenv("AV_LOG_FORCE_NOCOLOR", raising=False)
+    start = Mock(return_value=fake_process())
+    monkeypatch.setattr("tubearchive.infra.ffmpeg.master_process.subprocess.Popen", start)
+    run_command(["probe-stub"], timeout=1)
+    child = start.call_args.kwargs["env"]
+    assert child.get("AV_LOG_FORCE_COLOR") is None
+    assert child["AV_LOG_FORCE_NOCOLOR"] == "1"
+    assert os.environ["AV_LOG_FORCE_COLOR"] == "1"
+    assert os.environ.get("AV_LOG_FORCE_NOCOLOR") is None

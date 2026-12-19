@@ -356,3 +356,21 @@ def test_manifest_rejects_unrepresentable_decimal_as_contract_error(tmp_path):
     path.write_text('{"schema_version": 1e10000000000000000000}')
     with pytest.raises(AudioMasterValidationError, match="invalid JSON"):
         load_audio_master_manifest(path)
+
+
+def test_manifest_limits_bytes_read_even_if_file_grows(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    marker = tmp_path / "master.json"
+    marker.write_bytes(b"{}")
+    limit = 16 * 1024 * 1024
+
+    class GrowingFile(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= limit + 1
+            return super().read(size)
+
+    growing = GrowingFile(b" " * (limit + 1))
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: growing)
+    with pytest.raises(AudioMasterValidationError, match=r"manifest.*size"):
+        load_audio_master_manifest(marker)
