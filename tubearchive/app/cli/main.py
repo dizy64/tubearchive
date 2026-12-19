@@ -22,8 +22,8 @@ import logging
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -49,15 +49,17 @@ from tubearchive.infra.db import database_session as _database_session
 from tubearchive.infra.db.repository import (
     MergeJobRepository,  # noqa: F401  # mock surface: pipeline.save_merge_job_to_db patches main.MergeJobRepository
 )
-from tubearchive.infra.db.schema import init_database
+from tubearchive.infra.db.schema import init_database as init_database
 from tubearchive.shared.validators import ValidationError
 
 logger = logging.getLogger(__name__)
 
 
-def database_session() -> AbstractContextManager[sqlite3.Connection]:
+@contextmanager
+def database_session() -> Iterator[sqlite3.Connection]:
     """기존 CLI처럼 with 진입 시점에 초기화 함수를 조회한다."""
-    return _database_session(connect=lambda: init_database())
+    with _database_session(connect=init_database) as conn:
+        yield conn
 
 
 def safe_input(prompt: str) -> str:
