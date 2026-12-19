@@ -147,6 +147,46 @@ class TestFFmpegExecutor:
         assert "-af" in cmd
         assert "-shortest" in cmd
 
+    @pytest.mark.parametrize("has_camera_audio", [True, False])
+    def test_mix_with_only_one_audio_source_keeps_the_filter(
+        self, executor: FFmpegExecutor, has_camera_audio: bool
+    ) -> None:
+        """템플릿이나 영상 전용 클립에서 실제 믹싱 없이도 오디오 필터를 유지한다."""
+        fade = "afade=t=in:st=0:d=0.5"
+        cmd = executor.build_transcode_command(
+            input_path=Path("/input/video.mp4"),
+            output_path=Path("/output/video.mp4"),
+            profile=PROFILE_SDR,
+            video_filter="scale=3840:2160",
+            audio_filter=fade,
+            has_audio=has_camera_audio,
+            external_audio_path=None if has_camera_audio else Path("/input/mic.wav"),
+            external_audio_mode="mix",
+        )
+
+        assert "-filter_complex" not in cmd
+        assert cmd[cmd.index("-af") + 1] == (fade if has_camera_audio else f"{fade},apad")
+        assert ("0:a:0" if has_camera_audio else "1:a:0") in cmd
+
+    @pytest.mark.parametrize("mode", ["mix", "replace"])
+    def test_external_audio_padding_ends_with_video_without_video_filter(
+        self, executor: FFmpegExecutor, mode: str
+    ) -> None:
+        cmd = executor.build_transcode_command(
+            input_path=Path("/input/silent.mp4"),
+            output_path=Path("/output/video.mp4"),
+            profile=PROFILE_SDR,
+            has_audio=False,
+            external_audio_path=Path("/input/mic.wav"),
+            external_audio_mode=mode,
+        )
+
+        assert "apad" in cmd[cmd.index("-af") + 1]
+        assert "-shortest" in cmd
+        assert "0:v:0" in cmd
+        assert "1:a:0" in cmd
+        assert "-vf" not in cmd
+
     def test_build_command_with_external_audio_mix_uses_amix(
         self, executor: FFmpegExecutor
     ) -> None:
@@ -159,6 +199,7 @@ class TestFFmpegExecutor:
             external_audio_path=Path("/input/mic.wav"),
             external_audio_mode="mix",
             camera_audio_volume=0.12,
+            audio_filter="afade=t=in:st=0:d=0.5",
         )
 
         assert "-filter_complex" in cmd
@@ -166,6 +207,8 @@ class TestFFmpegExecutor:
         assert "[0:a:0]volume=0.12" in filter_complex
         assert "[1:a:0]anull" in filter_complex
         assert "amix=inputs=2" in filter_complex
+        assert "afade=t=in:st=0:d=0.5" in filter_complex
+        assert "-af" not in cmd
         assert "duration=first" in filter_complex
         assert "[a_out]" in cmd
 

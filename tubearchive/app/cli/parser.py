@@ -1052,7 +1052,7 @@ def create_parser() -> CLIArgumentParser:
     parser.add_argument(
         "--backup-all",
         action="store_true",
-        help="원본 파일까지 함께 백업 (템플릿 포함, 기본: 결과물만)",
+        help="본편 원본도 백업 (별도로 삽입한 템플릿 제외, 기본: 결과물만)",
     )
 
     # 알림 옵션

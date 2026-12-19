@@ -45,27 +45,21 @@ from tubearchive.config import (
     load_config,
 )
 from tubearchive.domain.media.hooks import HookContext, HookEvent, run_hooks
+from tubearchive.infra.db import database_session as _database_session
 from tubearchive.infra.db.repository import (
     MergeJobRepository,  # noqa: F401  # mock surface: pipeline.save_merge_job_to_db patches main.MergeJobRepository
 )
-from tubearchive.infra.db.schema import init_database as _init_database
+from tubearchive.infra.db.schema import init_database as init_database
 from tubearchive.shared.validators import ValidationError
 
 logger = logging.getLogger(__name__)
 
 
-# 호환성: 기존 테스트/모킹 코드에서 `tubearchive.app.cli.main.init_database`를 패치한다.
-init_database = _init_database
-
-
 @contextmanager
 def database_session() -> Iterator[sqlite3.Connection]:
-    """DB 연결을 열고 사용 후 반드시 close 한다."""
-    conn = init_database()
-    try:
+    """with 진입 시 이 모듈의 init_database를 조회해 테스트에서 교체한 함수도 반영한다."""
+    with _database_session(connect=init_database) as conn:
         yield conn
-    finally:
-        conn.close()
 
 
 def safe_input(prompt: str) -> str:

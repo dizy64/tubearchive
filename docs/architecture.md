@@ -24,37 +24,39 @@
 
 ### 파이프라인 흐름 (app/cli/pipeline/__init__.py:run_pipeline)
 ```text
-scan_videos() → group_sequences() → reorder_with_groups()
+_scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
+  → _prepare_video_assembly()  ← 시퀀스 그룹핑, 템플릿, 페이드, 긴 외부 녹음 구간 분석
   → TranscodeOptions 생성 (LUT 옵션 포함)
   → _can_skip_transcoding()  ← PROFILE_SDR 정합 여부 판정 + metadata_cache 생성
       ├─ [스킵 가능] _run_skip_transcoding()  ← stream-copy concat 직행 (ffprobe N회)
       └─ [스킵 불가] Transcoder.transcode_video() (순차 또는 병렬, auto-lut + lut3d)
            → [select_external_audio_candidate()]  ← --external-audio-dir 지정 시 후보 자동 선택
-           → [external_audio.analyze_long_external_audio*()]  ← --external-audio-scope long 사전 분석 (domain/services)
            → [calculate_clap_sync_offset()/calculate_clap_sync_drift()]  ← 외부 오디오 clap sync/drift
            → [SilenceAnalyzer.analyze()]  ← 무음 구간 분석 (--trim-silence 시)
            → [VidstabAnalyzer.transform_filter()]  ← 영상 안정화 1st pass (--stabilize 시)
-  → Merger.merge()
+  → _merge_videos()  ← Merger.merge() 후 완료 훅과 알림
   → [_apply_post_merge_loudnorm()]  ← EBU R128 loudnorm 2-pass, -c:v copy (--normalize-audio 시)
   → [_apply_bgm_mixing()]  ← BGM 믹싱 (--bgm 옵션 시)
-  → [TimelapseGenerator.generate()]
-  → save_merge_job_to_db() + save_summary()
+  → [자막과 화질 리포트]
+  → save_merge_job_to_db()
   → [_link_merge_job_to_project()]  ← 프로젝트 연결 (--project 옵션 시)
-  → [VideoSplitter.split_video()] (--split-duration/--split-size)
-  → [_archive_originals()]
-  → [upload_to_youtube()]  ← 프로젝트 플레이리스트 자동 생성/재사용
+  → _generate_additional_outputs()  ← 선택한 썸네일, 분할본, 타임랩스
+  → [_run_backup()] → _record_merged_jobs() → [_cleanup_temp()] → _archive_originals()
+  → _print_summary() → 결과 경로 반환
+  → [_upload_after_pipeline()]  ← CLI에서 업로드 요청 시 실행
 ```
 
 ### 핵심 컴포넌트
 
 **app/cli/pipeline/** (패키지, + **main.py** re-export): CLI 파이프라인 오케스트레이터 (아래 함수들은 `__init__` 또는 transcode/postprocess/persistence/archive/io_utils/single_file 서브모듈에 분산되어 있으나 패키지 `__init__`이 전부 re-export)
 - [중복 영상 확인과 제외](../README.md#중복-영상-확인과-제외)는 필터링·정렬 후 템플릿과 시퀀스 조립 전에 실행한다. `infra/ffmpeg/sampling.py`가 영상 길이의 10%, 30%, 50%, 70%, 90%에서 프레임을 읽는다. `domain/media/fingerprint.py`가 32×32 프레임의 저주파 DCT 계수로 지문을 만들고 평균 색 및 압축 스트림 일치 여부를 비교한다. `app/cli/duplicates.py`는 현재 입력과 이전 병합 이력을 묶어 보고한다.
-- `run_pipeline()`: 메인 파이프라인 (스캔→그룹핑→[스킵판정]→트랜스코딩→병합→후처리→저장→[분할]). 본체는 단계별 헬퍼로 분해되어 오케스트레이션만 담당
-  - `_prepare_video_assembly()`(__init__): 템플릿 삽입+시퀀스 그룹핑+fade_map+외부 오디오 세그먼트 → `_VideoAssembly` 반환
-  - `_build_transcode_options()`(transcode): `ValidatedArgs`+fade_map+세그먼트 → `TranscodeOptions`
-  - `_run_transcoding()`(__init__): 스킵/병렬/순차 디스패치 → `list[TranscodeResult]`
-  - `_apply_post_merge_processing()`(postprocess): loudnorm→BGM→자막→화질 리포트 (순서 의존, in-place)
-  - `_run_splitting()`(__init__): `--split-*` 분할 + DB 기록 (비필수, 실패 graceful)
+- `run_pipeline()`이 각 단계의 호출 순서를 관리한다. PCM 마스터, 무음 분석 전용, 단일 파일 직접 업로드는 일반 병합 전에 분기한다.
+  - `_run_transcoding()`은 `_VideoAssembly`로 공통 옵션을 만들고 복사, 병렬, 순차 실행 중 하나를 선택한다.
+  - `_transcode_single()`이 파일별 옵션과 진행 이벤트를 처리한다. 순차 실행은 변환기를 재사용하고 병렬 실행은 워커별로 연결을 열어 완료 순서와 무관하게 입력 순서로 결과를 돌려준다.
+  - `_merge_videos()`는 템플릿을 포함해 병합한다. 별도로 삽입한 템플릿은 이력과 챕터, 원본 백업·보관 대상에서 제외한다. 템플릿 경로가 이미 본편 입력에 포함되어 있으면 본편으로 처리한다.
+  - `_apply_post_merge_processing()`은 병합 결과에 loudnorm, BGM, 자막, 화질 리포트 순으로 적용한다.
+  - 중복 제외와 원본 백업을 함께 쓰면 각 원본을 백업에 넘기기 직전에 스캔 당시 파일과 대조한다. 확인할 수 없는 원본은 전송하지 않고, 이후 접근이 복구돼도 이번 실행의 지문 저장과 원본 보관을 막는다.
+  - `_record_merged_jobs()`는 임시 파일 보존 여부와 관계없이 병합한 변환 작업을 갱신한다. 중복 제외 시 원본이 바뀌었다면 지문을 확정하지 않고 보관 전에 중단한다.
 - `TranscodeOptions`: 트랜스코딩 공통 옵션 (denoise, stabilize, fade_map, lut_path, auto_lut, lut_before_hdr, device_luts 등 — `normalize_audio`는 병합 후 loudnorm 적용 여부 제어)
 - `TranscodeResult`: 단일 트랜스코딩 결과 (frozen dataclass)
 - `ClipInfo`: NamedTuple (name, duration, device, shot_time) — 클립 메타데이터
@@ -72,7 +74,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `_apply_bgm_mixing()`: 병합 영상에 BGM 믹싱 (ffprobe 길이 확인 → create_bgm_filter → ffmpeg)
 - `_get_media_duration()`: ffprobe로 미디어 길이 조회 헬퍼
 - `_has_audio_stream()`: ffprobe로 오디오 스트림 존재 확인 헬퍼
-- `database_session()`: DB 연결 자동 정리 context manager
+- CLI의 `database_session()`은 기존 초기화 함수를 `infra.db.database_session()`에 전달한다. DB 계층이 정상 종료와 예외 모두에서 연결을 닫는다.
 - `truncate_path()`: 긴 경로 말줄임 유틸리티
 
 **domain/media/grouper.py**: 연속 파일 시퀀스 감지 및 그룹핑

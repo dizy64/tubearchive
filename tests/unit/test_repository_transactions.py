@@ -449,3 +449,24 @@ def test_unlink_rolls_back_if_existing_project_cannot_be_updated(db: sqlite3.Con
         projects.remove_merge_job(pid, key)
     assert projects.get_merge_job_ids(pid) == [key]
     assert projects.get_by_id(pid).date_range_start == "2026-01-01"
+
+
+@pytest.mark.parametrize("module", ["tubearchive.app.cli.main", "tubearchive.infra.db"])
+def test_database_session_closes_connection_on_error(module: str) -> None:
+    from importlib import import_module
+
+    entry = import_module(module)
+    with patch.object(entry, "init_database", side_effect=AssertionError("early factory")) as early:
+        session = entry.database_session()
+        early.assert_not_called()
+
+    # 컨텍스트에 진입하기 전에 초기화 함수를 바꿔도 새 연결 설정을 사용해야 한다.
+    with patch.object(
+        entry, "init_database", side_effect=lambda: sqlite3.connect(":memory:")
+    ) as init:
+        with pytest.raises(RuntimeError, match="interrupted"), session as conn:
+            conn.execute("SELECT 1")
+            raise RuntimeError("interrupted")
+        init.assert_called_once_with()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        conn.execute("SELECT 1")

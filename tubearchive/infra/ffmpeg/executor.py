@@ -217,7 +217,8 @@ class FFmpegExecutor:
             audio_map = "0:a:0" if has_audio else "1:a:0"
 
         # 필터 및 스트림 매핑
-        if external_audio_path is not None and external_audio_mode == "mix" and has_audio:
+        mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
+        if mix_audio:
             base_video_filter = filter_complex or video_filter or "null"
             mixed_audio_chain = (
                 "[camera_a][external_a]amix=inputs=2:duration=first:"
@@ -246,15 +247,17 @@ class FFmpegExecutor:
         elif filter_complex:
             cmd.extend(["-filter_complex", filter_complex])
             cmd.extend(["-map", "[v_out]", "-map", audio_map])
-        elif video_filter:
+        elif video_filter or external_audio_path is not None:
             # 명시적 매핑: 첫 번째 비디오/오디오 스트림만 선택
             # (iPhone 등 mebx data 스트림이 포함된 파일에서 디코더 오류 방지)
             cmd.extend(["-map", "0:v:0", "-map", audio_map])
-            cmd.extend(["-vf", video_filter])
+            if video_filter:
+                cmd.extend(["-vf", video_filter])
 
         # 오디오 필터는 실제 오디오가 있을 때만 적용 (무음에는 불필요)
         effective_audio_filter = audio_filter
-        if external_audio_path is not None and external_audio_mode != "mix":
+        pad_external_audio = external_audio_path is not None and not mix_audio
+        if pad_external_audio:
             external_filters: list[str] = []
             if external_audio_tempo != 1.0:
                 external_filters.append(f"atempo={external_audio_tempo:g}")
@@ -266,7 +269,7 @@ class FFmpegExecutor:
         if (
             effective_audio_filter
             and (has_audio or external_audio_path is not None)
-            and external_audio_mode != "mix"
+            and not mix_audio
         ):
             cmd.extend(["-af", effective_audio_filter])
 
@@ -276,8 +279,11 @@ class FFmpegExecutor:
         # 음수 타임스탬프 방지 (concat 병합 시 PTS 불연속 해결)
         cmd.extend(["-avoid_negative_ts", "make_zero"])
 
-        # anullsrc는 무한 길이이므로 비디오 종료 시 같이 종료
-        if (external_audio_path is not None or not has_audio) and (filter_complex or video_filter):
+        # apad와 anullsrc는 무한히 이어지므로 영상 끝에서 출력을 멈춘다.
+        # amix는 영상 필터를 지정했을 때만 더 짧은 스트림에 맞춰 종료한다.
+        if pad_external_audio or (
+            (not has_audio or mix_audio) and (filter_complex or video_filter)
+        ):
             cmd.append("-shortest")
 
         # 출력 파일

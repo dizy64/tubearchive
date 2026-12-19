@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
-from threading import Lock
 
 from tubearchive.app.cli.context import (
     FileDoneEvent,
@@ -134,22 +134,19 @@ def _build_transcode_options(
 ) -> TranscodeOptions:
     """``ValidatedArgs`` 와 사전 계산된 fade_map/외부 오디오 세그먼트로 트랜스코딩 옵션을 구성한다.
 
-    ``external_audio_scope == "long"`` 인 경우 단일 외부 오디오 경로(``external_audio_path``)는
-    클립별 ``external_audio_segments`` 로 대체되므로 ``None`` 으로 전달한다.
+    긴 녹음은 사전 분석한 구간만 사용한다. 구간이 없는 인트로·아웃트로에서
+    단일 WAV를 다시 찾거나 클랩 싱크를 적용하지 않는다.
     """
+    long_audio = validated_args.external_audio_scope == "long"
     return TranscodeOptions(
         no_resume=validated_args.no_resume,
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
-        external_audio_path=(
-            None
-            if validated_args.external_audio_scope == "long"
-            else validated_args.external_audio_path
-        ),
-        external_audio_dir=validated_args.external_audio_dir,
+        external_audio_path=None if long_audio else validated_args.external_audio_path,
+        external_audio_dir=None if long_audio else validated_args.external_audio_dir,
         external_audio_scope=validated_args.external_audio_scope,
         external_audio_segments=external_audio_segments,
-        sync_audio_clap=validated_args.sync_audio_clap,
+        sync_audio_clap=validated_args.sync_audio_clap and not long_audio,
         external_audio_drift_correction=validated_args.external_audio_drift_correction,
         external_audio_offset=validated_args.external_audio_offset,
         external_audio_mode=validated_args.external_audio_mode,
@@ -233,24 +230,14 @@ def _transcode_single(
     file_index: int = 0,
     total_count: int = 1,
     cached_metadata: VideoMetadata | None = None,
+    *,
+    transcoder: Transcoder | None = None,
+    progress: MultiProgressBar | None = None,
 ) -> TranscodeResult:
-    """단일 파일을 독립 Transcoder 컨텍스트에서 트랜스코딩한다.
+    """한 클립의 옵션·메타데이터·진행률을 처리하고 해당 작업의 결과를 반환한다.
 
-    ``_transcode_parallel`` 에서 ThreadPoolExecutor에 제출되는 단위 작업이다.
-    각 호출마다 Transcoder를 새로 생성하여 스레드 안전성을 보장한다.
-
-    Args:
-        video_file: 트랜스코딩할 원본 영상
-        temp_dir: 트랜스코딩 출력 임시 디렉토리
-        opts: 공통 트랜스코딩 옵션 (denoise, loudnorm, fade 등)
-        context: 파이프라인 진행률 컨텍스트 (TUI 연동용, None이면 기존 동작)
-        file_index: 파일 인덱스 (0-based)
-        total_count: 전체 파일 수
-        cached_metadata: ``_can_skip_transcoding`` 등이 이미 probe한 메타데이터.
-            ``None``이면 ffprobe로 새로 감지한다.
-
-    Returns:
-        ``TranscodeResult`` (출력 경로, video DB ID, 클립 메타데이터)
+    순차 실행은 호출자의 Transcoder와 진행 막대를 재사용한다. 병렬 실행은
+    각 워커가 자기 DB 연결을 열고 닫는다. 완료 이벤트는 호출자가 보낸다.
     """
     filename = video_file.path.name
     _emit_progress(
@@ -258,13 +245,12 @@ def _transcode_single(
         FileStartEvent(filename=filename, file_index=file_index, total_files=total_count),
     )
 
-    def _on_progress_info(
-        info: ProgressInfo,
-        _ctx: PipelineContext | None = context,
-        _fname: str = filename,
-        _idx: int = file_index,
-    ) -> None:
-        _emit_progress(_ctx, FileProgressEvent(filename=_fname, file_index=_idx, info=info))
+    def _on_progress_info(info: ProgressInfo) -> None:
+        if progress is not None:
+            progress.update_with_info(info)
+        _emit_progress(
+            context, FileProgressEvent(filename=filename, file_index=file_index, info=info)
+        )
 
     fade_config = opts.fade_map.get(video_file.path) if opts.fade_map else None
     fade_in = fade_config.fade_in if fade_config else None
@@ -277,7 +263,11 @@ def _transcode_single(
     external_audio_duration = external_segment.duration_seconds if external_segment else None
     sync_audio_clap = opts.sync_audio_clap and external_segment is None
 
-    with Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume) as transcoder:
+    with (
+        nullcontext(transcoder)
+        if transcoder is not None
+        else Transcoder(temp_dir=temp_dir, no_resume=opts.no_resume)
+    ) as worker:
         metadata = (
             cached_metadata if cached_metadata is not None else detect_metadata(video_file.path)
         )
@@ -286,7 +276,7 @@ def _transcode_single(
         else:
             watermark_text = None
 
-        output_path, video_id, silence_segments = transcoder.transcode_video(
+        output_path, video_id, silence_segments = worker.transcode_video(
             video_file,
             metadata=metadata,
             denoise=opts.denoise,
@@ -331,7 +321,7 @@ def _transcode_single(
         return TranscodeResult(
             output_path=output_path,
             video_id=video_id,
-            job_id=transcoder.completed_job_id,
+            job_id=worker.completed_job_id,
             clip_info=clip_info,
             silence_segments=silence_segments,
         )
@@ -363,28 +353,11 @@ def _transcode_parallel(
         원본 순서가 유지된 트랜스코딩 결과 리스트
 
     Raises:
-        RuntimeError: 하나 이상의 워커가 실패한 경우
+        Exception: 모든 작업의 완료를 알린 뒤 처음 관찰한 예외를 전파한다.
     """
     cache = metadata_cache or {}
     results: dict[int, TranscodeResult] = {}
-    completed_count = 0
     total_count = len(video_files)
-    print_lock = Lock()
-
-    def on_complete(idx: int, filename: str, status: str, success: bool) -> None:
-        """병렬 워커 완료 콜백 -- 진행 카운터 갱신, 콘솔 출력 및 이벤트 emit."""
-        nonlocal completed_count
-        with print_lock:
-            completed_count += 1
-            print(
-                f"\r🎬 트랜스코딩: [{completed_count}/{total_count}] {status}: {filename}",
-                end="",
-                flush=True,
-            )
-            if completed_count == total_count:
-                print()  # 줄바꿈
-        # emit outside the lock — on_progress is an arbitrary callable
-        _emit_progress(context, FileDoneEvent(filename=filename, file_index=idx, success=success))
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures: dict[Future[TranscodeResult], int] = {}
@@ -403,17 +376,28 @@ def _transcode_parallel(
             ] = i
 
         first_error: Exception | None = None
-        for future in as_completed(futures):
+        for completed, future in enumerate(as_completed(futures), start=1):
             idx = futures[future]
+            path = video_files[idx].path
             try:
-                result = future.result()
-                results[idx] = result
-                on_complete(idx, video_files[idx].path.name, "완료", success=True)
+                results[idx] = future.result()
             except Exception as e:
-                logger.error(f"Failed to transcode {video_files[idx].path}: {e}")
-                on_complete(idx, video_files[idx].path.name, "실패", success=False)
+                logger.error("Failed to transcode %s: %s", path, e)
                 if first_error is None:
                     first_error = e
+                success = False
+            else:
+                success = True
+
+            status = "완료" if success else "실패"
+            print(
+                f"\r🎬 트랜스코딩: [{completed}/{total_count}] {status}: {path.name}",
+                end="\n" if completed == total_count else "",
+                flush=True,
+            )
+            _emit_progress(
+                context, FileDoneEvent(filename=path.name, file_index=idx, success=success)
+            )
         if first_error is not None:
             raise first_error
 
@@ -451,115 +435,29 @@ def _transcode_sequential(
         for i, video_file in enumerate(video_files):
             progress.start_file(video_file.path.name)
 
-            _emit_progress(
-                context,
-                FileStartEvent(
-                    filename=video_file.path.name,
-                    file_index=i,
-                    total_files=len(video_files),
-                ),
-            )
-
-            filename = video_file.path.name
-
-            def on_progress_info(
-                info: ProgressInfo,
-                _filename: str = filename,
-                _ctx: PipelineContext | None = context,
-                _idx: int = i,
-            ) -> None:
-                """FFmpeg 상세 진행률을 MultiProgressBar 및 PipelineContext에 전달."""
-                progress.update_with_info(info)
-                _emit_progress(
-                    _ctx, FileProgressEvent(filename=_filename, file_index=_idx, info=info)
-                )
-
-            fade_config = opts.fade_map.get(video_file.path) if opts.fade_map else None
-            fade_in = fade_config.fade_in if fade_config else None
-            fade_out = fade_config.fade_out if fade_config else None
-            external_segment = (
-                opts.external_audio_segments.get(video_file.path)
-                if opts.external_audio_segments
-                else None
-            )
-            external_audio_path = (
-                external_segment.path if external_segment else opts.external_audio_path
-            )
-            external_audio_start = external_segment.start_seconds if external_segment else None
-            external_audio_duration = (
-                external_segment.duration_seconds if external_segment else None
-            )
-            sync_audio_clap = opts.sync_audio_clap and external_segment is None
-
-            metadata = cache.get(video_file.path) or detect_metadata(video_file.path)
-            if opts.watermark:
-                watermark_text = opts.watermark_text or _make_watermark_text(video_file, metadata)
-            else:
-                watermark_text = None
             try:
-                output_path, video_id, silence_segments = transcoder.transcode_video(
+                result = _transcode_single(
                     video_file,
-                    metadata=metadata,
-                    denoise=opts.denoise,
-                    denoise_level=opts.denoise_level,
-                    external_audio_path=external_audio_path,
-                    external_audio_dir=opts.external_audio_dir,
-                    sync_audio_clap=sync_audio_clap,
-                    external_audio_drift_correction=opts.external_audio_drift_correction,
-                    external_audio_offset=opts.external_audio_offset,
-                    external_audio_mode=opts.external_audio_mode,
-                    camera_audio_volume=opts.camera_audio_volume,
-                    external_audio_min_confidence=opts.external_audio_min_confidence,
-                    external_audio_match_window=opts.external_audio_match_window,
-                    external_audio_start=external_audio_start,
-                    external_audio_duration=external_audio_duration,
-                    fade_duration=opts.fade_duration,
-                    fade_in_duration=fade_in,
-                    fade_out_duration=fade_out,
-                    trim_silence=opts.trim_silence,
-                    silence_threshold=opts.silence_threshold,
-                    silence_min_duration=opts.silence_min_duration,
-                    stabilize=opts.stabilize,
-                    stabilize_strength=opts.stabilize_strength,
-                    stabilize_crop=opts.stabilize_crop,
-                    lut_path=str(opts.lut_path) if opts.lut_path else None,
-                    auto_lut=opts.auto_lut,
-                    lut_before_hdr=opts.lut_before_hdr,
-                    device_luts=opts.device_luts,
-                    video_denoise=opts.video_denoise,
-                    video_denoise_strength=opts.video_denoise_strength,
-                    wb_kelvin=opts.wb_kelvin,
-                    auto_white_balance=opts.auto_white_balance,
-                    device_wb=opts.device_wb,
-                    watermark_text=watermark_text,
-                    watermark_position=opts.watermark_pos,
-                    watermark_size=opts.watermark_size,
-                    watermark_color=opts.watermark_color,
-                    watermark_alpha=opts.watermark_alpha,
-                    progress_info_callback=on_progress_info,
-                )
-                clip_info = _collect_clip_info(video_file, metadata)
-                results.append(
-                    TranscodeResult(
-                        output_path=output_path,
-                        video_id=video_id,
-                        job_id=transcoder.completed_job_id,
-                        clip_info=clip_info,
-                        silence_segments=silence_segments,
-                    )
-                )
-                progress.finish_file()
-
-                _emit_progress(
+                    temp_dir,
+                    opts,
                     context,
-                    FileDoneEvent(filename=video_file.path.name, file_index=i, success=True),
+                    i,
+                    len(video_files),
+                    cache.get(video_file.path),
+                    transcoder=transcoder,
+                    progress=progress,
                 )
+                results.append(result)
+                progress.finish_file()
             except Exception:
                 _emit_progress(
                     context,
                     FileDoneEvent(filename=video_file.path.name, file_index=i, success=False),
                 )
                 raise
+            _emit_progress(
+                context, FileDoneEvent(filename=video_file.path.name, file_index=i, success=True)
+            )
 
     return results
 
@@ -667,6 +565,7 @@ def _can_skip_transcoding(
         "audio_stream_count",
         "has_audio",
         "is_portrait",
+        "is_vfr",
     )
     # 메타데이터 단계까지 probe가 진행되면, 스킵 자격이 없더라도 일반 트랜스코딩
     # 경로(_transcode_parallel/sequential)에서 캐시를 재사용할 수 있도록 늘 동봉한다.

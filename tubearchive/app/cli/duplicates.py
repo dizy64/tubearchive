@@ -42,12 +42,25 @@ class DuplicateScan:
     retained: list[VideoFile] = field(default_factory=list)
     fingerprints: dict[Path, str] = field(default_factory=dict)
     stamps: dict[Path, tuple[int, int, int, int]] = field(default_factory=dict)
+    _source_error: OSError | ValueError | None = field(default=None, init=False)
+
+    def check_source(self, path: Path) -> None:
+        """현재 파일이 스캔 당시의 원본인지 확인한다."""
+        try:
+            if _stamp(path) != self.stamps.get(path):
+                raise ValueError(f"중복 확인 중 원본이 변경됐습니다. {path}")
+        except (OSError, ValueError) as exc:
+            # 일시적인 접근 실패도 최종 검증까지 유지해 미백업 원본 보관을 막고 원인을 전달한다.
+            if self._source_error is None:
+                self._source_error = exc
+            raise
 
     def check_sources(self) -> None:
         """스캔 중 또는 처리 중 원본이 바뀌면 오래된 지문을 확정하지 않는다."""
-        for path, version in self.stamps.items():
-            if _stamp(path) != version:
-                raise ValueError(f"중복 확인 중 원본이 변경됐습니다. {path}")
+        if self._source_error is not None:
+            raise self._source_error
+        for path in self.stamps:
+            self.check_source(path)
 
 
 def _history() -> list[_Candidate]:
@@ -83,6 +96,9 @@ def find_duplicates(videos: list[VideoFile], threshold: float, *, skip: bool) ->
             result.stamps[path] = _stamp(path)
             fp = scanner.scan_fingerprint(path)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if skip and path not in result.stamps:
+                # 최초 파일 정보 없이 처리하면 보관 전에 같은 원본인지 검증할 수 없다.
+                raise
             print(f"확인 불가 · 자동 제외 안 함 · {path}")
             logger.warning("영상 지문 분석 실패 (%s) %s", type(exc).__name__, path)
             result.retained.append(video)

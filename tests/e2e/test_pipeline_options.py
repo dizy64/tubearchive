@@ -7,6 +7,7 @@ dry-run, parallel 등 파이프라인 옵션의 동작을 실제 ffmpeg로 검�
     uv run pytest tests/e2e/test_pipeline_options.py -v
 """
 
+import json
 import logging
 import shutil
 import subprocess
@@ -15,8 +16,11 @@ from unittest.mock import patch
 
 import pytest
 
+from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.main import _cmd_dry_run, main, run_pipeline
 from tubearchive.domain.media import scanner
+from tubearchive.infra.db import database_session
+from tubearchive.infra.db.repository import MergeJobRepository, VideoRepository
 
 from .conftest import (
     create_test_video,
@@ -233,11 +237,22 @@ class TestTemplateOptions:
             template_outro=outro,
         )
 
-        result_path = run_pipeline(args)
+        context = PipelineContext()
+        result_path = run_pipeline(args, context=context)
         duration = get_video_duration(result_path)
 
         assert result_path.exists()
         assert duration >= 3.0
+
+        # 출력에는 양쪽 템플릿이 포함되지만 원본 이력과 챕터에는 본편만 남는다.
+        assert context.merge_job_id is not None
+        with database_session() as conn:
+            job = MergeJobRepository(conn).get_by_id(context.merge_job_id)
+            main_video = VideoRepository(conn).get_by_path(body.resolve())
+        assert job is not None and main_video is not None
+        assert job.video_ids == [main_video.id]
+        assert job.clips_info_json is not None
+        assert [clip["name"] for clip in json.loads(job.clips_info_json)] == [body.name]
 
 
 class TestWatchMode:

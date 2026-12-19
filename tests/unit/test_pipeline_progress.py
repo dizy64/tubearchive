@@ -6,195 +6,114 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tubearchive.app.cli import pipeline
 from tubearchive.app.cli.context import PipelineContext
+from tubearchive.app.cli.validators import ValidatedArgs
+
+
+def _pipeline_args(source: Path, output: Path | None = None) -> ValidatedArgs:
+    return ValidatedArgs(
+        targets=[source],
+        output=output,
+        output_dir=None,
+        no_resume=False,
+        keep_temp=False,
+        dry_run=False,
+    )
 
 
 def test_run_pipeline_accepts_context_parameter(tmp_path: Path) -> None:
-    """run_pipeline이 context 파라미터를 받는다."""
-    from tubearchive.app.cli.pipeline import run_pipeline
-
-    ctx = PipelineContext()
-    # 스캔 단계에서 존재하지 않는 파일이므로 FileNotFoundError(OSError) 발생이 정상
+    ctx = PipelineContext(merge_job_id=17)
     with pytest.raises(OSError):
-        run_pipeline(
-            MagicMock(
-                targets=[tmp_path / "nonexistent.mov"],
-                output=tmp_path / "out.mp4",
-                output_dir=None,
-                no_resume=False,
-                keep_temp=False,
-                dry_run=False,
-                audio_master=None,
-                detect_silence=False,
-                upload=False,
-                template_intro=None,
-                template_outro=None,
-                group_sequences=False,
-                parallel=1,
-                split_duration=None,
-                split_size=None,
-                archive_originals=None,
-                notify=False,
-                project=None,
-                quality_report=False,
-                subtitle=False,
-                bgm_path=None,
-                timelapse_speed=None,
-                thumbnail=False,
-                backup_remote=None,
-                hooks=None,
-                reorder=False,
-                sort_key="shot_time",
-                exclude_patterns=None,
-                include_only_patterns=None,
-            ),
-            context=ctx,
+        pipeline.run_pipeline(
+            _pipeline_args(tmp_path / "missing.mov", tmp_path / "out.mp4"), context=ctx
         )
+    assert ctx.merge_job_id is None
 
 
 def test_run_pipeline_context_none_is_backward_compat(tmp_path: Path) -> None:
-    """context=None이면 기존처럼 동작한다 (기존 notifier 파라미터 없어도 OK)."""
-    from tubearchive.app.cli.pipeline import run_pipeline
-
     with pytest.raises(OSError):
-        run_pipeline(
-            MagicMock(
-                targets=[tmp_path / "nonexistent.mov"],
-                output=None,
-                output_dir=None,
-                no_resume=False,
-                keep_temp=False,
-                dry_run=False,
-                audio_master=None,
-                detect_silence=False,
-                upload=False,
-                template_intro=None,
-                template_outro=None,
-                group_sequences=False,
-                parallel=1,
-                split_duration=None,
-                split_size=None,
-                archive_originals=None,
-                notify=False,
-                project=None,
-                quality_report=False,
-                subtitle=False,
-                bgm_path=None,
-                timelapse_speed=None,
-                thumbnail=False,
-                backup_remote=None,
-                hooks=None,
-                reorder=False,
-                sort_key="shot_time",
-                exclude_patterns=None,
-                include_only_patterns=None,
-            )
-        )
+        pipeline.run_pipeline(_pipeline_args(tmp_path / "missing.mov"))
+
+
+def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
+    from tubearchive.domain.models.clip import ClipInfo
+    from tubearchive.infra.notification.events import EventType
+
+    source = tmp_path / "clip.mov"
+    source.touch()
+    merged = tmp_path / "out.mp4"
+    result = pipeline.TranscodeResult(
+        tmp_path / "clip_tc.mp4", 1, ClipInfo(source.name, 10.0, None, None), job_id=93
+    )
+    notifier = MagicMock()
+    ctx = PipelineContext(notifier=notifier)
+    args = _pipeline_args(source, merged)
+    args.keep_temp = True
+    with (
+        patch.object(pipeline, "get_temp_dir", return_value=tmp_path),
+        patch.object(pipeline, "_transcode_sequential", return_value=[result]),
+        patch.object(pipeline, "Merger") as merger,
+        patch.object(pipeline, "save_merge_job_to_db", return_value=(None, 41)),
+        patch.object(pipeline, "_mark_transcoding_jobs_merged") as mark_merged,
+        patch.object(pipeline, "_archive_originals"),
+    ):
+        merger.return_value.merge.return_value = merged
+        assert pipeline.run_pipeline(args, context=ctx) == merged
+
+    mark_merged.assert_called_once_with([(93, result.output_path)])
+    assert ctx.merge_job_id == 41
+    events = [call.args[0] for call in notifier.notify.call_args_list]
+    assert [event.event_type for event in events] == [
+        EventType.TRANSCODE_COMPLETE,
+        EventType.MERGE_COMPLETE,
+    ]
+    assert events[1].metadata["output_path"] == str(merged)
 
 
 @pytest.mark.parametrize("missing_job", [False, True])
-def test_run_pipeline_notifier_called_on_merge(
+def test_merged_jobs_warn_only_for_missing_ids(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, missing_job: bool
 ) -> None:
-    """context.notifier가 있으면 병합 완료 시 notify()가 호출된다."""
-    from tubearchive.app.cli.pipeline import run_pipeline
+    from tubearchive.domain.models.clip import ClipInfo
 
-    mock_notifier = MagicMock()
-    mock_notifier.notify = MagicMock()
-    ctx = PipelineContext(notifier=mock_notifier)
+    clip = ClipInfo("clip", 10.0, None, None)
+    result = pipeline.TranscodeResult(tmp_path / "clip_tc.mp4", 1, clip, job_id=93)
+    results = [result]
+    if missing_job:
+        results.append(pipeline.TranscodeResult(tmp_path / "other_tc.mp4", 42, clip))
+
+    with patch.object(pipeline, "_mark_transcoding_jobs_merged") as mark_merged:
+        pipeline._record_merged_jobs(results, [], None)
+
+    mark_merged.assert_called_once_with([(93, result.output_path)])
+    messages = [msg for msg in caplog.messages if "missing job_id" in msg]
+    if missing_job:
+        assert len(messages) == 1 and "video_id=42" in messages[0]
+    else:
+        assert not messages
+
+
+def test_changed_source_does_not_publish_stale_fingerprint(tmp_path: Path) -> None:
+    from tubearchive.app.cli.duplicates import DuplicateScan
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+    from tubearchive.domain.models.clip import ClipInfo
+
+    source = tmp_path / "input.mov"
+    source.touch()
+    video = _to_video_file(source)
+    result = pipeline.TranscodeResult(
+        tmp_path / "clip.mp4", 1, ClipInfo("clip", 1.0, None, None), job_id=17
+    )
+    scan = DuplicateScan(fingerprints={source: "previous"}, stamps={source: (0, 0, 0, 0)})
+    source.unlink()
 
     with (
-        patch("tubearchive.app.cli.pipeline.scan_videos") as mock_scan,
-        patch("tubearchive.app.cli.pipeline._transcode_sequential") as mock_tc,
-        patch("tubearchive.app.cli.pipeline.Merger") as mock_merger_cls,
-        patch("tubearchive.app.cli.pipeline.save_merge_job_to_db", return_value=(None, 1)),
-        patch("tubearchive.app.cli.pipeline._print_summary"),
-        patch("tubearchive.app.cli.pipeline.check_output_disk_space"),
-        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path),
-        patch(
-            "tubearchive.app.cli.pipeline.get_output_filename",
-            return_value=tmp_path / "out.mp4",
-        ),
-        patch("tubearchive.app.cli.pipeline.run_hooks"),
-        patch("tubearchive.app.cli.pipeline._mark_transcoding_jobs_merged") as mark_merged,
-        patch("tubearchive.app.cli.pipeline._archive_originals"),
+        patch.object(pipeline, "_mark_transcoding_jobs_merged") as mark_merged,
+        pytest.raises(FileNotFoundError),
     ):
-        from tubearchive.app.cli.pipeline import TranscodeResult
-        from tubearchive.domain.models.clip import ClipInfo
-
-        fake_video = MagicMock()
-        fake_video.path = tmp_path / "clip.mov"
-        mock_scan.return_value = [fake_video]
-
-        fake_result = TranscodeResult(
-            output_path=tmp_path / "clip_tc.mp4",
-            video_id=1,
-            job_id=93,
-            clip_info=ClipInfo(name="clip", duration=10.0, device="unknown", shot_time=None),
-            silence_segments=[],
-        )
-        mock_tc.return_value = [fake_result]
-        if missing_job:
-            other = MagicMock()
-            other.path = tmp_path / "other.mov"
-            mock_scan.return_value.append(other)
-            mock_tc.return_value.append(
-                TranscodeResult(tmp_path / "other_tc.mp4", 42, fake_result.clip_info)
-            )
-
-        merged = tmp_path / "out.mp4"
-        merged.touch()
-        mock_merger_cls.return_value.merge.return_value = merged
-
-        args = MagicMock()
-        args.targets = [tmp_path]
-        args.output = None
-        args.output_dir = None
-        args.no_resume = False
-        args.skip_duplicates = False
-        args.keep_temp = False
-        args.dry_run = False
-        args.audio_master = None
-        args.external_audio_path = None
-        args.external_audio_dir = None
-        args.detect_silence = False
-        args.upload = False
-        args.template_intro = None
-        args.template_outro = None
-        args.group_sequences = False
-        args.parallel = 1
-        args.split_duration = None
-        args.split_size = None
-        args.archive_originals = None
-        args.notify = False
-        args.project = None
-        args.quality_report = False
-        args.subtitle = False
-        args.bgm_path = None
-        args.timelapse_speed = None
-        args.thumbnail = False
-        args.backup_remote = None
-        args.hooks = None
-        args.reorder = False
-        args.sort_key = "time"
-        args.exclude_patterns = None
-        args.include_only_patterns = None
-        args.stabilize = False
-        args.fade_duration = 0.5
-        args.watermark = False
-        # MagicMock의 기본 attribute는 truthy MagicMock이므로 명시적으로 False 설정.
-        # 누락 시 post-merge loudnorm 분기로 진입해 CI 환경의 ffprobe 부재로 실패한다.
-        args.normalize_audio = False
-
-        run_pipeline(args, context=ctx)
-        mark_merged.assert_called_once_with([(93, fake_result.output_path)])
-        messages = [msg for msg in caplog.messages if "missing job_id" in msg]
-        if missing_job:
-            assert len(messages) == 1 and "video_id=42" in messages[0]
-        else:
-            assert not messages
-
-    mock_notifier.notify.assert_called()
+        pipeline._record_merged_jobs([result], [(result, video)], scan)
+    mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={})
 
 
 def test_transcode_sequential_emits_start_and_done_events(tmp_path: Path) -> None:
@@ -361,3 +280,82 @@ def test_transcode_result_preserves_public_constructor(tmp_path: Path) -> None:
     assert by_position.silence_segments == []
     by_name = TranscodeResult(output_path=output, video_id=1, clip_info=clip)
     assert by_position.job_id is by_name.job_id is None
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_probe_error_finishes_started_clip_and_propagates(tmp_path: Path, workers: int) -> None:
+    from tubearchive.app.cli.context import FileDoneEvent, FileStartEvent
+    from tubearchive.app.cli.pipeline import transcode
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+
+    path = tmp_path / "invalid.mov"
+    path.touch()
+    video = _to_video_file(path)
+    events = []
+    context = PipelineContext(on_progress=events.append)
+    error = ValueError("invalid metadata")
+    opts = transcode.TranscodeOptions()
+    with (
+        patch.object(transcode, "Transcoder"),
+        patch.object(transcode, "detect_metadata", side_effect=error),
+        pytest.raises(ValueError) as caught,
+    ):
+        if workers == 1:
+            transcode._transcode_sequential([video], tmp_path, opts, context)
+        else:
+            transcode._transcode_parallel([video], tmp_path, workers, opts, context)
+
+    assert caught.value is error
+    assert events == [FileStartEvent(path.name, 0, 1), FileDoneEvent(path.name, 0, False)]
+
+
+def test_parallel_results_keep_input_order_when_second_clip_finishes_first(tmp_path: Path) -> None:
+    from threading import Event
+
+    from tubearchive.app.cli.context import FileDoneEvent, FileProgressEvent, FileStartEvent
+    from tubearchive.app.cli.pipeline import transcode
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+    from tubearchive.shared.progress import ProgressInfo
+
+    videos = []
+    for folder in ("a", "b"):
+        path = tmp_path / folder / "clip.mov"
+        path.parent.mkdir()
+        path.touch()
+        videos.append(_to_video_file(path))
+
+    second_done = Event()
+    events = []
+
+    def record(event):
+        events.append(event)
+        if isinstance(event, FileDoneEvent) and event.file_index == 1:
+            second_done.set()
+
+    def encode(video, *, progress_info_callback, **kwargs):
+        index = videos.index(video)
+        if index == 0:
+            assert second_done.wait(timeout=5)
+        progress_info_callback(ProgressInfo(50, 2, 4, 24))
+        return video.path.with_suffix(".mp4"), index + 1, None
+
+    with (
+        patch.object(transcode, "Transcoder") as factory,
+        patch.object(transcode, "detect_metadata", return_value=MagicMock(duration_seconds=4)),
+    ):
+        factory.return_value.__enter__.return_value.transcode_video.side_effect = encode
+        results = transcode._transcode_parallel(
+            videos, tmp_path, 2, transcode.TranscodeOptions(), PipelineContext(on_progress=record)
+        )
+
+    assert [result.video_id for result in results] == [1, 2]
+    assert [result.output_path for result in results] == [
+        v.path.with_suffix(".mp4") for v in videos
+    ]
+    assert [e.file_index for e in events if isinstance(e, FileDoneEvent)] == [1, 0]
+    for i in range(2):
+        assert [e for e in events if e.file_index == i] == [
+            FileStartEvent("clip.mov", i, 2),
+            FileProgressEvent("clip.mov", i, ProgressInfo(50, 2, 4, 24)),
+            FileDoneEvent("clip.mov", i, True),
+        ]
