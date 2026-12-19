@@ -10,8 +10,19 @@ from tubearchive.domain.models.job import JobStatus
 class _Record:
     """기존 열 이름 조회를 지원한다. 새 코드는 타입이 있는 속성을 사용한다."""
 
-    def __getitem__(self, column: str) -> object:
-        if isinstance(column, str) and column.isascii():
+    def keys(self) -> list[str]:
+        """dict(record)에서 모델 필드를 열 이름으로 사용한다."""
+        return list(self.__dataclass_fields__)
+
+    def __len__(self) -> int:
+        return len(self.__dataclass_fields__)
+
+    def __getitem__(self, column: str | int | slice) -> object:
+        if isinstance(column, slice):
+            return tuple(self[name] for name in self.keys()[column])
+        if isinstance(column, int):
+            column = self.keys()[column]
+        elif column.isascii():
             column = column.lower()
         if column not in self.__dataclass_fields__:
             raise IndexError("No item with that key")

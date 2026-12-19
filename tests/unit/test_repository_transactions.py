@@ -306,7 +306,10 @@ def test_merge_delete_refreshes_only_linked_project_dates(
     assert projects.get_by_id(other) == unchanged
 
 
-def test_delete_merge_with_an_imported_orphan_link(db: sqlite3.Connection, tmp_path: Path) -> None:
+@pytest.mark.parametrize("unlink_only", [False, True])
+def test_delete_with_an_imported_orphan_link(
+    db: sqlite3.Connection, tmp_path: Path, unlink_only: bool
+) -> None:
     """같은 이름의 프로젝트를 가져오며 남은 연결이 정상 프로젝트의 날짜 갱신을 막지 않는다."""
     from tubearchive.app.queries.migrate import cmd_import_db
 
@@ -328,9 +331,16 @@ def test_delete_merge_with_an_imported_orphan_link(db: sqlite3.Connection, tmp_p
     assert projects.get_by_id(pid + 1) is None
     assert projects.get_merge_job_ids(pid + 1) == [early]
 
-    assert merges.delete_by_output_path(Path("early.mp4")) == 1
-    assert projects.get_merge_job_ids(pid) == [late]
-    assert projects.get_by_id(pid).date_range_start == "2026-01-08"
+    if unlink_only:
+        projects.remove_merge_job(pid + 1, early)
+        assert merges.get_by_id(early) is not None
+        assert projects.get_merge_job_ids(pid) == [early, late]
+        assert projects.get_by_id(pid).date_range_start == "2026-01-01"
+    else:
+        assert merges.delete_by_output_path(Path("early.mp4")) == 1
+        assert projects.get_merge_job_ids(pid) == [late]
+        assert projects.get_by_id(pid).date_range_start == "2026-01-08"
+    assert projects.get_merge_job_ids(pid + 1) == []
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -423,3 +433,19 @@ def test_ignored_insert_never_returns_another_project(db: sqlite3.Connection) ->
         projects.get_or_create("second")
     assert projects.get_by_name("second") is None
     assert projects.get_by_name("first").id == previous
+
+
+def test_unlink_rolls_back_if_existing_project_cannot_be_updated(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    pid = projects.create("concert")
+    key = MergeJobRepository(db).create(Path("clip.mp4"), [], date="2026-01-01")
+    projects.add_merge_job(pid, key)
+    db.execute("""
+        CREATE TRIGGER refuse_refresh BEFORE UPDATE ON projects BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    with pytest.raises(RuntimeError, match="날짜"):
+        projects.remove_merge_job(pid, key)
+    assert projects.get_merge_job_ids(pid) == [key]
+    assert projects.get_by_id(pid).date_range_start == "2026-01-01"

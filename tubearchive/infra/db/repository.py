@@ -1301,10 +1301,13 @@ class ProjectRepository(BaseRepository[Project]):
             "DELETE FROM project_merge_jobs WHERE project_id = ? AND merge_job_id = ?",
             (project_id, merge_job_id),
         )
-        if deleted.rowcount:
+        if not deleted.rowcount:
+            if self._has_merge_job(project_id, merge_job_id):
+                raise RuntimeError("프로젝트의 병합 기록 연결을 해제하지 못했습니다")
+            return
+        # 가져오기 중 이름 충돌로 프로젝트 없이 연결만 남았을 수 있다.
+        if self.conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
             _refresh_project_dates(self.conn, [project_id])
-        elif self._has_merge_job(project_id, merge_job_id):
-            raise RuntimeError("프로젝트의 병합 기록 연결을 해제하지 못했습니다")
 
     def _has_merge_job(self, project_id: int, merge_job_id: int) -> bool:
         row = self.conn.execute(

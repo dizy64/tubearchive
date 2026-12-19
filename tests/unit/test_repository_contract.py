@@ -129,6 +129,20 @@ def test_video_queries_keep_missing_original_and_column_access(
     assert repo.count_all() == repo.count() == 1
 
 
+def test_video_record_conversion_keeps_column_values(
+    db: sqlite3.Connection,
+    video: tuple[VideoFile, VideoMetadata],
+) -> None:
+    repo = VideoRepository(db)
+    key = repo.create(*video)
+    record = repo.get_by_id(key)
+    row = db.execute("SELECT * FROM videos WHERE id = ?", (key,)).fetchone()
+    assert dict(record) == dict(row)
+    assert tuple(record) == tuple(row)
+    assert record[-1] == row[-1]
+    assert record[1:3] == row[1:3]
+
+
 def test_archive_queries_keep_join_and_limit(
     db: sqlite3.Connection,
     video: tuple[VideoFile, VideoMetadata],
