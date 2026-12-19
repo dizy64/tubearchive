@@ -249,6 +249,10 @@ class VideoSplitter:
             str(input_path),
             "-f",
             "segment",
+            "-segment_list",
+            "pipe:1",
+            "-segment_list_type",
+            "flat",
         ]
 
         # 시간 기준 분할 (우선순위: duration > size)
@@ -265,6 +269,11 @@ class VideoSplitter:
 
         cmd.extend(
             [
+                # 단일 파일 직접 분할도 트랜스코더와 같은 첫 오디오를 선택한다.
+                "-map",
+                "0:V:0",
+                "-map",
+                "0:a:0?",
                 "-reset_timestamps",
                 "1",
                 "-c",
@@ -304,8 +313,10 @@ class VideoSplitter:
         if not output_dir.exists() or not output_dir.is_dir():
             raise NotADirectoryError(f"Output directory not found: {output_dir}")
 
-        # 출력 파일 패턴 생성
-        output_pattern = output_dir / f"{input_path.stem}_%03d{input_path.suffix}"
+        # segment muxer는 디렉터리까지 전체 경로를 서식 문자열로 해석한다.
+        escaped_dir = Path(str(output_dir).replace("%", "%%"))
+        escaped_stem = input_path.stem.replace("%", "%%")
+        output_pattern = escaped_dir / f"{escaped_stem}_%03d{input_path.suffix}"
 
         # 크기 기준 분할 시 비트레이트 조회
         bitrate = 0
@@ -335,8 +346,15 @@ class VideoSplitter:
             logger.error(f"FFmpeg stderr: {result.stderr}")
             raise RuntimeError(f"FFmpeg failed with exit code {result.returncode}: {result.stderr}")
 
-        # 생성된 분할 파일 목록 수집
-        split_files = sorted(output_dir.glob(f"{input_path.stem}_[0-9][0-9][0-9]*"))
+        # 폴더에서 이름으로 검색하면 이전 분할 작업의 파트까지 업로드할 수 있다.
+        split_files: list[Path] = []
+        for index, name in enumerate(result.stdout.splitlines()):
+            expected = f"{input_path.stem}_{index:03d}{input_path.suffix}"
+            if name != expected:
+                raise RuntimeError("Unexpected filename in FFmpeg segment list")
+            split_files.append(output_dir / expected)
+        if not split_files:
+            raise RuntimeError("FFmpeg returned an empty segment list")
 
         logger.info(f"Split into {len(split_files)} files")
         return split_files

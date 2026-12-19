@@ -105,9 +105,10 @@ def _run_watch_pipeline(
         watch_paths=[],
     )
     pipeline_generated_thumbnail_paths: list[Path] = []
+    context = PipelineContext(notifier=notifier)
     output_path = run_pipeline(
         pipeline_args,
-        context=PipelineContext(notifier=notifier),
+        context=context,
         generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
     )
     logger.info("완료: %s", output_path)
@@ -116,6 +117,7 @@ def _run_watch_pipeline(
         _upload_after_pipeline(
             output_path=output_path,
             args=args_namespace,
+            merge_job_id=context.merge_job_id,
             notifier=notifier,
             publish_at=pipeline_args.schedule,
             generated_thumbnail_paths=pipeline_generated_thumbnail_paths,

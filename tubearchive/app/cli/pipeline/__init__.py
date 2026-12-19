@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,7 +82,7 @@ from tubearchive.domain.media.ordering import (
     print_video_list,
     sort_videos,
 )
-from tubearchive.domain.media.scanner import scan_videos
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, scan_videos
 from tubearchive.domain.models.video import FadeConfig, VideoFile
 from tubearchive.domain.services.external_audio import (
     analyze_long_external_audio,
@@ -439,8 +440,10 @@ def _run_splitting(
     final_path: Path,
     validated_args: ValidatedArgs,
     merge_job_id: int | None,
+    *,
+    output_parent: Path | None = None,
 ) -> list[Path]:
-    """``--split-duration`` / ``--split-size`` 지정 시 병합 결과를 분할하고 DB에 기록한다.
+    """``--split-duration`` / ``--split-size`` 지정 시 원본 또는 병합본을 분할하고 DB에 기록한다.
 
     분할/DB 저장 실패는 전체 파이프라인을 중단하지 않고 경고만 남긴다(비필수 단계).
     분할이 비활성이거나 결과가 없으면 빈 리스트를 반환한다.
@@ -462,13 +465,17 @@ def _run_splitting(
         ),
     )
 
-    split_output_dir = final_path.parent
     split_criterion = "duration" if split_opts.duration else "size"
     split_value = validated_args.split_duration or validated_args.split_size or ""
     logger.info("Splitting video...")
     split_files: list[Path] = []
     try:
-        split_files = splitter.split_video(final_path, split_output_dir, split_opts)
+        # 원본과 병합본 모두 기존 파일을 덮어쓰거나 다음 스캔에서 파트를 재수집하지 않게 분리한다.
+        parent = (output_parent or final_path.parent).resolve(strict=True)
+        part_dir = Path(tempfile.mkdtemp(prefix="parts-", dir=parent))
+        print(f"분할 폴더: {part_dir}", flush=True)
+        (part_dir / SPLIT_PARTS_MARKER).touch(exist_ok=False)
+        split_files = splitter.split_video(final_path, part_dir, split_opts)
         if split_files:
             print(f"\n✂️  영상 {len(split_files)}개로 분할:")
             for sf in split_files:
@@ -497,6 +504,7 @@ def _run_splitting(
     except Exception as e:
         logger.warning(f"Failed to split video: {e}")
         print(f"\n⚠️  영상 분할 실패: {e}")
+
     return split_files
 
 
@@ -570,7 +578,9 @@ def run_pipeline(
     Returns:
         최종 출력 파일 경로
     """
-    notifier = context.notifier if context else None
+    context = context or PipelineContext()
+    context.merge_job_id = None
+    notifier = context.notifier
     # 1. 파일 스캔
     logger.info("Scanning video files...")
     video_files = scan_videos(validated_args.targets)
@@ -607,7 +617,15 @@ def run_pipeline(
         and validated_args.template_intro is None
         and validated_args.template_outro is None
     ):
-        return handle_single_file_upload(video_files[0], validated_args)
+        source = handle_single_file_upload(video_files[0], validated_args, context)
+        if validated_args.split_duration or validated_args.split_size:
+            _run_splitting(
+                source,
+                validated_args,
+                context.merge_job_id,
+                output_parent=_resolve_output_path(validated_args).parent,
+            )
+        return source
 
     # 1.5 입력 조립: 템플릿 삽입 + 시퀀스 그룹핑 + fade_map + 외부 오디오 세그먼트
     assembly = _prepare_video_assembly(validated_args, video_files)
@@ -730,6 +748,8 @@ def run_pipeline(
         main_video_ids,
         groups=groups,
     )
+
+    context.merge_job_id = merge_job_id
 
     # 4.1 프로젝트 연결 (--project 옵션 시)
     if validated_args.project and merge_job_id is not None:

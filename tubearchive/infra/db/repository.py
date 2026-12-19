@@ -602,7 +602,8 @@ class MergeJobRepository:
             ``MergeJob`` 또는 해당 경로의 레코드가 없으면 ``None``
         """
         cursor = self.conn.execute(
-            "SELECT * FROM merge_jobs WHERE output_path = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM merge_jobs WHERE output_path = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
             (str(output_path),),
         )
         row = cursor.fetchone()

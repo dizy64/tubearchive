@@ -43,7 +43,8 @@ ProgressEvent = FileStartEvent | FileProgressEvent | FileDoneEvent
 
 @dataclass
 class PipelineContext:
-    """파이프라인 사이드-채널: 진행률 콜백 + 알림 오케스트레이터."""
+    """진행률, 알림 및 현재 실행의 업로드 대상 병합 작업을 전달한다."""
 
     notifier: Notifier | None = field(default=None)
     on_progress: Callable[[ProgressEvent], None] | None = field(default=None)
+    merge_job_id: int | None = None

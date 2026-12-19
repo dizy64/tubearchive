@@ -7,6 +7,7 @@ import logging
 from datetime import date
 from pathlib import Path
 
+from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.pipeline.io_utils import get_output_filename
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.media.detector import (
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 def handle_single_file_upload(
     video_file: VideoFile,
     args: ValidatedArgs,
+    context: PipelineContext | None = None,
 ) -> Path:
     """
     단일 파일 직접 업로드 처리.
@@ -77,7 +79,7 @@ def handle_single_file_upload(
         repo = MergeJobRepository(conn)
         today = date.today().isoformat()
 
-        repo.create(
+        job_id = repo.create(
             output_path=video_file.path,
             video_ids=[],  # 트랜스코딩 안 함
             title=title,
@@ -87,6 +89,9 @@ def handle_single_file_upload(
             clips_info_json=json.dumps([clip_dict]),
             summary_markdown=youtube_description,
         )
+
+    if context is not None:
+        context.merge_job_id = job_id
 
     # 7. 콘솔 출력
     logger.info(f"Saved to DB: {title}")

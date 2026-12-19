@@ -478,9 +478,10 @@ def main() -> None:
 
         pipeline_generated_thumbnail_paths: list[Path] = []
         pipeline_generated_subtitle_paths: list[Path] = []
+        context = PipelineContext(notifier=notifier)
         output_path = run_pipeline(
             validated_args,
-            context=PipelineContext(notifier=notifier),
+            context=context,
             generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
             generated_subtitle_paths=pipeline_generated_subtitle_paths,
         )
@@ -494,6 +495,7 @@ def main() -> None:
             _upload_after_pipeline(
                 output_path,
                 args,
+                merge_job_id=context.merge_job_id,
                 notifier=notifier,
                 publish_at=validated_args.schedule,
                 generated_thumbnail_paths=pipeline_generated_thumbnail_paths,

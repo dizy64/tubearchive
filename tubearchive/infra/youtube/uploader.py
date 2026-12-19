@@ -411,7 +411,9 @@ class YouTubeUploader:
         # 업로드 실행
         response = self._execute_upload(request, on_progress)
 
-        video_id = response["id"]
+        video_id = response.get("id")
+        if not isinstance(video_id, str) or not video_id.strip():
+            raise YouTubeUploadError("YouTube 응답에서 영상 ID를 확인할 수 없습니다.")
         result = UploadResult.from_video_id(video_id, title, publish_at)
 
         logger.info(f"Upload complete: {result.url}")

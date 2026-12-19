@@ -302,6 +302,20 @@ class TestYouTubeUploader:
         assert 50 in progress_values
         assert 100 in progress_values
 
+    @pytest.mark.parametrize("response", [{}, {"id": ""}, {"id": "  "}, {"id": None}])
+    def test_upload_rejects_invalid_video_id(self, tmp_path: Path, response: dict) -> None:
+        from tubearchive.infra.youtube.uploader import YouTubeUploader, YouTubeUploadError
+
+        video = tmp_path / "video.mp4"
+        video.touch()
+        service = MagicMock()
+        service.videos.return_value.insert.return_value.next_chunk.return_value = (None, response)
+        with (
+            patch("tubearchive.infra.youtube.uploader.MediaFileUpload"),
+            pytest.raises(YouTubeUploadError, match="ID"),
+        ):
+            YouTubeUploader(service).upload(video, title="공연")
+
     def test_upload_with_default_privacy(self, tmp_path: Path) -> None:
         """기본 공개 설정은 unlisted."""
         from tubearchive.infra.youtube.uploader import YouTubeUploader

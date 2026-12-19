@@ -514,6 +514,15 @@ def validate_args(
     # 영상 분할 옵션
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
+    if watch_mode and (split_duration or split_size):
+        part_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
+        # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
+        if any(
+            parent.samefile(root)
+            for root in watch_paths
+            for parent in (part_dir, *part_dir.parents)
+        ):
+            raise ValueError("분할 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
 
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)

@@ -242,7 +242,9 @@ class TestVideoSplitterIntegration:
         """시간 기준 분할 성공."""
         # Mock 설정
         mock_exists.return_value = True
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout="input_000.mp4\ninput_001.mp4\n", stderr=""
+        )
 
         with TemporaryDirectory() as tmpdir:
             input_path = Path(tmpdir) / "input.mp4"
@@ -256,8 +258,7 @@ class TestVideoSplitterIntegration:
             # subprocess.run이 호출되었는지 확인
             assert mock_run.called
             # 반환값은 분할된 파일 목록
-            assert isinstance(result, list)
-            assert all(isinstance(p, Path) for p in result)
+            assert result == [output_dir / "input_000.mp4", output_dir / "input_001.mp4"]
 
     @patch("tubearchive.domain.media.splitter.subprocess.run")
     def test_split_video_ffmpeg_failure(self, mock_run: MagicMock) -> None:

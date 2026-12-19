@@ -33,6 +33,7 @@ from tubearchive.config import (
     AppConfig,
     HooksConfig,
 )
+from tubearchive.domain.models.job import JobStatus
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.shared import truncate_path
 from tubearchive.shared.validators import ValidationError
@@ -2239,24 +2240,14 @@ class TestUploadAfterPipeline:
 
     @patch("tubearchive.app.cli.upload.upload_to_youtube")
     @patch("tubearchive.app.cli.upload.resolve_playlist_ids", return_value=[])
-    @patch("tubearchive.app.cli.main.init_database")
     def test_upload_after_pipeline_passes_privacy(
         self,
-        mock_db: MagicMock,
         mock_playlist: MagicMock,
         mock_upload: MagicMock,
         tmp_path: Path,
     ) -> None:
         """privacy 파라미터 전달 확인."""
         from tubearchive.app.cli.main import _upload_after_pipeline
-
-        mock_conn = MagicMock()
-        mock_db.return_value = mock_conn
-        mock_conn.close = MagicMock()
-
-        # MergeJobRepository mock
-        mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2266,8 +2257,7 @@ class TestUploadAfterPipeline:
             upload_chunk=32,
         )
 
-        with patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo):
-            _upload_after_pipeline(output_path, args)
+        _upload_after_pipeline(output_path, args)
 
         mock_upload.assert_called_once()
         call_kwargs = mock_upload.call_args[1]
@@ -2275,23 +2265,14 @@ class TestUploadAfterPipeline:
 
     @patch("tubearchive.app.cli.upload.upload_to_youtube")
     @patch("tubearchive.app.cli.upload.resolve_playlist_ids", return_value=[])
-    @patch("tubearchive.app.cli.main.init_database")
     def test_upload_after_pipeline_uses_explicit_thumbnail(
         self,
-        mock_db: MagicMock,
         _mock_playlist: MagicMock,
         mock_upload: MagicMock,
         tmp_path: Path,
     ) -> None:
         """명시 썸네일이 있으면 업로드에 그대로 전달."""
         from tubearchive.app.cli.main import _upload_after_pipeline
-
-        mock_conn = MagicMock()
-        mock_db.return_value = mock_conn
-        mock_conn.close = MagicMock()
-
-        mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2303,36 +2284,26 @@ class TestUploadAfterPipeline:
             upload_chunk=32,
         )
 
-        with patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo):
-            _upload_after_pipeline(
-                output_path,
-                args,
-                generated_thumbnail_paths=None,
-                explicit_thumbnail=thumbnail,
-            )
+        _upload_after_pipeline(
+            output_path,
+            args,
+            generated_thumbnail_paths=None,
+            explicit_thumbnail=thumbnail,
+        )
 
         call_kwargs = mock_upload.call_args[1]
         assert call_kwargs["thumbnail"] == thumbnail
 
     @patch("tubearchive.app.cli.upload.upload_to_youtube")
     @patch("tubearchive.app.cli.upload.resolve_playlist_ids", return_value=[])
-    @patch("tubearchive.app.cli.main.init_database")
     def test_upload_after_pipeline_passes_subtitle_args(
         self,
-        mock_db: MagicMock,
         _mock_playlist: MagicMock,
         mock_upload: MagicMock,
         tmp_path: Path,
     ) -> None:
         """자막 경로와 언어가 업로드 인자로 전달된다."""
         from tubearchive.app.cli.main import _upload_after_pipeline
-
-        mock_conn = MagicMock()
-        mock_db.return_value = mock_conn
-        mock_conn.close = MagicMock()
-
-        mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2344,13 +2315,12 @@ class TestUploadAfterPipeline:
             upload_chunk=32,
         )
 
-        with patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo):
-            _upload_after_pipeline(
-                output_path,
-                args,
-                subtitle_path=subtitle_path,
-                subtitle_language="ko",
-            )
+        _upload_after_pipeline(
+            output_path,
+            args,
+            subtitle_path=subtitle_path,
+            subtitle_language="ko",
+        )
 
         mock_upload.assert_called_once()
         call_kwargs = mock_upload.call_args.kwargs
@@ -2391,9 +2361,10 @@ class TestUploadAfterPipeline:
             patch(
                 "tubearchive.app.cli.upload.MergeJobRepository",
                 return_value=MagicMock(
-                    get_latest=MagicMock(
+                    get_by_id=MagicMock(
                         return_value=MagicMock(
                             id=2,
+                            output_path=output_path,
                             title="title",
                             summary_markdown="",
                             clips_info_json=None,
@@ -2405,7 +2376,9 @@ class TestUploadAfterPipeline:
                 "tubearchive.app.cli.upload.SplitJobRepository",
                 return_value=MagicMock(
                     get_by_merge_job_id=MagicMock(
-                        return_value=[MagicMock(id=5, output_files=[split_file])]
+                        return_value=[
+                            MagicMock(id=5, output_files=[split_file], status=JobStatus.COMPLETED)
+                        ]
                     )
                 ),
             ),
@@ -2413,6 +2386,7 @@ class TestUploadAfterPipeline:
             _upload_after_pipeline(
                 output_path,
                 args,
+                merge_job_id=2,
                 subtitle_path=subtitle_path,
                 subtitle_language="ko",
             )
@@ -2424,23 +2398,14 @@ class TestUploadAfterPipeline:
 
     @patch("tubearchive.app.cli.upload.upload_to_youtube")
     @patch("tubearchive.app.cli.upload.resolve_playlist_ids", return_value=[])
-    @patch("tubearchive.app.cli.main.init_database")
     def test_upload_after_pipeline_uses_single_generated_thumbnail(
         self,
-        mock_db: MagicMock,
         _mock_playlist: MagicMock,
         mock_upload: MagicMock,
         tmp_path: Path,
     ) -> None:
         """생성 썸네일 1개는 자동 선택."""
         from tubearchive.app.cli.main import _upload_after_pipeline
-
-        mock_conn = MagicMock()
-        mock_db.return_value = mock_conn
-        mock_conn.close = MagicMock()
-
-        mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2452,12 +2417,11 @@ class TestUploadAfterPipeline:
             upload_chunk=32,
         )
 
-        with patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo):
-            _upload_after_pipeline(
-                output_path,
-                args,
-                generated_thumbnail_paths=[generated],
-            )
+        _upload_after_pipeline(
+            output_path,
+            args,
+            generated_thumbnail_paths=[generated],
+        )
 
         call_kwargs = mock_upload.call_args[1]
         assert call_kwargs["thumbnail"] == generated
@@ -2465,10 +2429,8 @@ class TestUploadAfterPipeline:
     @patch("tubearchive.app.cli.upload.upload_to_youtube")
     @patch("tubearchive.app.cli.upload._resolve_upload_thumbnail")
     @patch("tubearchive.app.cli.upload.resolve_playlist_ids", return_value=[])
-    @patch("tubearchive.app.cli.main.init_database")
     def test_upload_after_pipeline_logs_selected_thumbnail(
         self,
-        mock_db: MagicMock,
         _mock_playlist: MagicMock,
         mock_resolve_thumbnail: MagicMock,
         mock_upload: MagicMock,
@@ -2477,13 +2439,6 @@ class TestUploadAfterPipeline:
     ) -> None:
         """썸네일 선택 결과를 INFO 로그로 남긴다."""
         from tubearchive.app.cli.main import _upload_after_pipeline
-
-        mock_conn = MagicMock()
-        mock_db.return_value = mock_conn
-        mock_conn.close = MagicMock()
-
-        mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2496,10 +2451,7 @@ class TestUploadAfterPipeline:
         )
         mock_resolve_thumbnail.return_value = thumbnail
 
-        with (
-            patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo),
-            caplog.at_level("INFO"),
-        ):
+        with caplog.at_level("INFO"):
             _upload_after_pipeline(
                 output_path,
                 args,
@@ -2653,7 +2605,8 @@ class TestUploadSplitFiles:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = MagicMock(
+        mock_repo.get_by_id.return_value = MagicMock(
+            output_path=tmp_path / "output.mp4",
             id=1,
             title="Video",
             summary_markdown="desc",
@@ -2675,7 +2628,7 @@ class TestUploadSplitFiles:
             patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo),
             patch("tubearchive.app.cli.upload.SplitJobRepository", return_value=mock_split_repo),
         ):
-            _upload_after_pipeline(output_path, args)
+            _upload_after_pipeline(output_path, args, merge_job_id=1)
 
         # 단일 파일로 업로드
         mock_upload.assert_called_once()
@@ -2711,7 +2664,8 @@ class TestUploadSplitFiles:
         )
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = MagicMock(
+        mock_repo.get_by_id.return_value = MagicMock(
+            output_path=tmp_path / "output.mp4",
             id=1,
             title="Video",
             summary_markdown="desc",
@@ -2720,6 +2674,7 @@ class TestUploadSplitFiles:
 
         mock_split_job = MagicMock()
         mock_split_job.output_files = [f1, f2]
+        mock_split_job.status = JobStatus.COMPLETED
 
         mock_split_repo = MagicMock()
         mock_split_repo.get_by_merge_job_id.return_value = [mock_split_job]
@@ -2736,7 +2691,7 @@ class TestUploadSplitFiles:
             patch("tubearchive.app.cli.upload.MergeJobRepository", return_value=mock_repo),
             patch("tubearchive.app.cli.upload.SplitJobRepository", return_value=mock_split_repo),
         ):
-            _upload_after_pipeline(output_path, args)
+            _upload_after_pipeline(output_path, args, merge_job_id=1)
 
         # 분할 파일 2개가 업로드됨
         assert mock_upload.call_count == 2
@@ -2894,7 +2849,7 @@ class TestUploadOnly:
         f3.touch()
 
         # 두 번째 호출만 실패
-        mock_upload.side_effect = [None, Exception("network error"), None]
+        mock_upload.side_effect = ["first", Exception("network error"), "third"]
 
         clips_json = (
             '[{"name":"A.mp4","duration":10800,"start":0,"end":10800,'
