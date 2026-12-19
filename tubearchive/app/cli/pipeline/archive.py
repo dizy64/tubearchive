@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Literal
 
-from tubearchive.app.cli.validators import ValidatedArgs
+from tubearchive.app.cli.validators import ValidatedArgs, local_backup_directory
 from tubearchive.domain.media.backup import BackupExecutor, BackupResult
 
 logger = logging.getLogger(__name__)
@@ -60,6 +60,18 @@ def _run_backup(
     if not backup_targets:
         logger.warning("No backup targets found.")
         return
+
+    if validated_args.has_preset:
+        # rclone copy는 각 파일의 이름만 사용해 목적지 한 곳에 모은다.
+        names = [path.name.casefold() for path, _ in backup_targets]
+        if len(set(names)) != len(names):
+            raise ValueError("백업할 파일들의 이름이 중복됩니다.")
+        directory = local_backup_directory(remote)
+        if directory is not None:
+            for source, _ in backup_targets:
+                dest = directory / source.name
+                if dest.exists() or dest.is_symlink():
+                    raise ValueError("기존 파일과 겹치지 않는 로컬 백업 경로를 지정하세요.")
 
     logger.info("Starting backup (%s) for %d target(s)", remote, len(backup_targets))
     executor = BackupExecutor(remote)

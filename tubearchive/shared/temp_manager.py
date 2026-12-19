@@ -7,13 +7,43 @@ context manager(``with`` 문)로 사용하면 종료 시
 
 from __future__ import annotations
 
+import errno
 import logging
 import shutil
+import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 
 logger = logging.getLogger(__name__)
+
+
+RUN_ROOT = Path("/tmp/tubearchive")  # noqa: S108
+
+
+@contextmanager
+def output_directory(parent: Path, *, stage: bool) -> Iterator[Path]:
+    """새 파일만 허용할 때 같은 파일 시스템의 독립된 위치에서 렌더링한다."""
+    if not stage:
+        yield parent
+        return
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".tubearchive-") as folder:
+        yield Path(folder)
+
+
+def publish_new_file(source: Path, target: Path) -> Path:
+    """완성된 파일을 기존 파일·링크를 덮지 않고 공개한다."""
+    try:
+        target.hardlink_to(source)
+    except OSError as exc:
+        # exFAT 등 하드 링크가 없는 저장소에서도 기존 파일 보호를 유지한다.
+        if exc.errno not in (errno.ENOTSUP, errno.EPERM, errno.EXDEV, errno.ENOSYS):
+            raise
+        with source.open("rb") as src, target.open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+    return target
 
 
 class TempManager:

@@ -52,6 +52,7 @@ from tubearchive.domain.media.subtitle import (
 )
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 from tubearchive.infra.ffmpeg.effects import LUT_SUPPORTED_EXTENSIONS
+from tubearchive.shared.temp_manager import RUN_ROOT
 from tubearchive.shared.validators import (
     ValidationError,
     parse_clip_adjust_list,
@@ -247,16 +248,25 @@ def _validate_watch_destination(roots: list[Path], destination: Path, kind: str)
             raise ValueError(f"{kind} 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
 
 
+def local_backup_directory(remote: str) -> Path | None:
+    """rclone에 직접 넘기는 로컬 경로만 검증한다. 원격 별칭은 해석하지 않는다."""
+    if remote.startswith(("-", ":local,")):
+        raise ValueError("백업 대상은 옵션이 없는 경로로 지정하세요.")
+    if remote.startswith(":local:"):
+        return Path(remote.removeprefix(":local:"))
+    if ":" in remote.split("/", 1)[0]:
+        return None
+    return Path(remote)
+
+
 def _validate_watch_copies(roots: list[Path], archive: Path | None, backup: str | None) -> None:
     if archive is None and get_default_archive_policy() == "move":
         archive = get_default_archive_destination()
     if archive:
         _validate_watch_destination(roots, archive, "원본 이동")
-    if backup:
-        # rclone의 파일 경로 및 명시적 로컬 백엔드. 원격 별칭은 직접 해석하지 않는다.
-        path = backup.removeprefix(":local:")
-        if ":" not in path.split("/", 1)[0]:
-            _validate_watch_destination(roots, Path(path), "로컬 백업")
+    _validate_watch_destination(roots, RUN_ROOT, "임시")
+    if backup and (local := local_backup_directory(backup)) is not None:
+        _validate_watch_destination(roots, local, "로컬 백업")
 
 
 def validate_args(
@@ -315,6 +325,8 @@ def validate_args(
     output: Path | None = None
     if args.output or (audio_master is not None and args.output is not None):
         output = expand_path(args.output, "--output")
+        if has_preset and output.suffix.lower() != ".mp4":
+            raise ValueError("프리셋의 출력 경로에는 .mp4 파일을 지정하세요.")
         if audio_master is not None and (
             output.suffix.lower() != ".mp4" or not output.parent.is_dir()
         ):

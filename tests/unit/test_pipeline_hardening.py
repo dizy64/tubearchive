@@ -189,6 +189,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
         subtitle_model="tiny",
         subtitle_lang="ko",
         subtitle_burn=True,
+        has_preset=False,
         quality_report=False,
     )
 

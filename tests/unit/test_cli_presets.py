@@ -455,7 +455,8 @@ def test_preset_watch_each_event_uses_distinct_output(settings: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "source", ["archive", "env", "toml", "link", "backup", "backup-toml", "backup-local"]
+    "source",
+    ["archive", "env", "toml", "link", "backup", "backup-toml", "backup-local", "backup-options"],
 )
 def test_watch_never_reimports_moved_or_backed_up_files(settings: Path, source: str) -> None:
     inbox = settings.parent / "inbox"
@@ -473,6 +474,8 @@ def test_watch_never_reimports_moved_or_backed_up_files(settings: Path, source: 
             cfg.write(f"\n[backup]\nremote='{target}'\n")
     elif source.startswith("backup"):
         prefix = ":local:" if source == "backup-local" else ""
+        if source == "backup-options":
+            prefix = ":local,copy_links:"
         extra = ["--backup", prefix + str(target)]
     else:
         if source == "link":
@@ -687,3 +690,129 @@ def test_preset_dry_run_shows_final_effects(
     out = capsys.readouterr().out
     assert "Timelapse: 5x (720p)" in out and "Auto LUT: True" in out
     assert "Auto white balance: False" in out and "Video denoise: False" in out
+
+
+def test_preset_watch_cannot_include_internal_temp(settings: Path) -> None:
+    with (
+        patch("tubearchive.app.cli.main._run_watch_mode", side_effect=AssertionError),
+        pytest.raises(SystemExit) as error,
+    ):
+        _invoke(
+            settings,
+            "--preset",
+            "travel",
+            "--watch",
+            str(Path("/tmp")),
+            "--output-dir",
+            str(settings.parent),
+            "--keep-temp",
+        )
+    assert error.value.code == 2
+
+
+def test_preset_prevents_output_from_becoming_subtitles(settings: Path) -> None:
+    with pytest.raises(SystemExit) as error:
+        _dry_run(
+            settings, "--preset", "travel", "--subtitle", "-o", str(settings.parent / "out.srt")
+        )
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("target", ["input", "output", "empty"])
+def test_preset_local_backup_cannot_overwrite_media(settings: Path, target: str) -> None:
+    from tubearchive.app.cli.pipeline.archive import _run_backup
+
+    for name in ("input", "output", "empty"):
+        (settings.parent / name).mkdir()
+    source = settings.parent / "input" / "clip.mp4"
+    source.write_bytes(b"original")
+    final = settings.parent / "output" / "clip.mp4"
+    final.write_bytes(b"rendered")
+    extra = ["--backup-all"] if target != "input" else []
+    opts = _dry_run(
+        settings, "--preset", "travel", "--backup", str(settings.parent / target), *extra
+    )
+    opts.dry_run = False
+    with (
+        patch("tubearchive.domain.media.backup.BackupExecutor.copy", side_effect=AssertionError),
+        pytest.raises(ValueError, match="백업"),
+    ):
+        _run_backup(
+            final_path=final,
+            split_files=[],
+            timelapse_path=None,
+            original_paths_for_backup=[source] if extra else [],
+            validated_args=opts,
+            merge_job_id=None,
+        )
+    assert source.read_bytes() == b"original" and final.read_bytes() == b"rendered"
+
+
+@pytest.mark.parametrize("artifact", ["thumbnail", "timelapse", "subtitle"])
+def test_preset_auxiliary_file_created_during_render_is_preserved(
+    settings: Path, artifact: str
+) -> None:
+    from types import SimpleNamespace
+
+    from tubearchive.app.cli.pipeline.postprocess import (
+        _apply_post_merge_processing,
+        _generate_thumbnails,
+        _generate_timelapse,
+    )
+    from tubearchive.infra.ffmpeg.thumbnail import generate_thumbnail_paths
+
+    video = settings.parent / "clip.mp4"
+    video.write_bytes(b"media")
+    cfg = _dry_run(settings, "--preset", "travel,drone", "--subtitle", "-o", str(video))
+    cfg.normalize_audio = False
+    cfg.dry_run = False
+    protected = settings.parent / "original.mp4"
+    protected.write_bytes(b"own")
+    paths = {
+        "thumbnail": "clip_thumb_01.jpg",
+        "timelapse": "clip_timelapse_5x.mp4",
+        "subtitle": "clip.srt",
+    }
+    conflict = settings.parent / paths[artifact]
+
+    def generate(output: Path) -> Path:
+        conflict.symlink_to(protected)
+        output.write_bytes(b"new")
+        return output
+
+    def image(video_path: Path, **kwargs):
+        return [generate(generate_thumbnail_paths(video_path, 1, kwargs["output_dir"])[0])]
+
+    def subtitle(*args, **kwargs):
+        return SimpleNamespace(
+            subtitle_path=generate(kwargs["output_path"]), detected_language="ko"
+        )
+
+    def timelapse(**kwargs):
+        return generate(kwargs["output_path"])
+
+    with (
+        patch("tubearchive.infra.ffmpeg.thumbnail.extract_thumbnails", side_effect=image),
+        patch(
+            "tubearchive.domain.media.timelapse.TimelapseGenerator.generate", side_effect=timelapse
+        ),
+        patch("tubearchive.domain.media.subtitle.generate_subtitles", side_effect=subtitle),
+        pytest.raises(FileExistsError),
+    ):
+        if artifact == "thumbnail":
+            _generate_thumbnails(video, cfg)
+        elif artifact == "timelapse":
+            _generate_timelapse(video, cfg)
+        else:
+            _apply_post_merge_processing(video, settings.parent, cfg, [], [], [])
+    assert conflict.is_symlink() and protected.read_bytes() == b"own"
+
+
+def test_available_names_exclude_empty_tables_and_scalars(
+    settings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings.write_text(
+        "[presets]\nscalar=1\n[presets.empty]\n[presets.wrong]\nupload=true\n[presets.ok]\nthumbnail=true\n"
+    )
+    _invoke(settings, "--preset-list")
+    assert capsys.readouterr().out.strip() == "ok"

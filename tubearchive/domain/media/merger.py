@@ -11,6 +11,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from tubearchive.shared.temp_manager import output_directory, publish_new_file
+
 logger = logging.getLogger(__name__)
 
 # 병합 후 오디오/비디오 길이 차이 허용 임계값 (초)
@@ -279,20 +281,24 @@ class Merger:
         concat_file = create_concat_file(video_paths, self.temp_dir)
 
         try:
-            # 명령어 빌드 및 실행
-            cmd = self.build_merge_command(concat_file, output_path, overwrite)
-            logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
+            with output_directory(output_path.parent, stage=not overwrite) as directory:
+                rendered = directory / output_path.name
+                # 명령어 빌드 및 실행
+                cmd = self.build_merge_command(concat_file, rendered, overwrite)
+                logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
 
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-            )
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                )
 
-            if result.returncode != 0:
-                logger.error(f"FFmpeg merge failed: {result.stderr}")
-                raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
+                if result.returncode != 0:
+                    logger.error(f"FFmpeg merge failed: {result.stderr}")
+                    raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
 
+                if not overwrite:
+                    publish_new_file(rendered, output_path)
             logger.info(f"Merge completed: {output_path}")
 
         finally:

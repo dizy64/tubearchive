@@ -47,7 +47,7 @@ _OPTIONS = {
 
 def _read(table: dict[str, object], name: str) -> dict[str, object]:
     if name not in table:
-        available = ", ".join(sorted(table)) or "없음"
+        available = ", ".join(_available(table)) or "없음"
         raise ValueError(f"알 수 없는 프리셋 {name!r}. 사용 가능한 프리셋: {available}")
     values = parse_preset(name, table[name])
     speed = values.get("timelapse")
@@ -63,6 +63,20 @@ def _read(table: dict[str, object], name: str) -> dict[str, object]:
         except ValueError:
             raise ValueError(f"presets.{name}.timelapse_resolution 해상도를 확인하세요.") from None
     return values
+
+
+def _available(table: dict[str, object]) -> list[str]:
+    available = []
+    for name in sorted(table):
+        try:
+            _read(table, name)
+        except ValueError:
+            logging.getLogger(__name__).warning(
+                "설정이 올바르지 않은 프리셋을 제외했습니다. %s", name
+            )
+        else:
+            available.append(name)
+    return available
 
 
 def _apply(args: argparse.Namespace, provided: frozenset[str], values: dict[str, object]) -> None:
@@ -126,7 +140,7 @@ def handle_presets(
         ):
             raise ValueError("프리셋 조회에는 --config만 함께 사용할 수 있습니다.")
         if "--preset-list" in provided:
-            print("\n".join(sorted(table)) or "등록된 CLI 프리셋이 없습니다.")
+            print("\n".join(_available(table)) or "등록된 CLI 프리셋이 없습니다.")
         else:
             import tomlkit
 
