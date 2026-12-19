@@ -38,11 +38,12 @@ def cmd_reset_build(path_arg: str) -> None:
         if path_arg:
             target_path = Path(path_arg).resolve()
 
-            merge_job = repo.get_by_output_path(target_path)
-            if merge_job:
-                _delete_build_records(conn, merge_job.video_ids)
+            with repo.transaction():
+                merge_job = repo.get_by_output_path(target_path)
+                if merge_job:
+                    _delete_build_records(conn, merge_job.video_ids)
 
-            deleted = repo.delete_by_output_path(target_path)
+                deleted = repo.delete_by_output_path(target_path)
             if deleted > 0:
                 print(f"✅ 빌드 기록 삭제됨: {target_path}")
                 print("   이제 다시 빌드할 수 있습니다.")
@@ -71,8 +72,10 @@ def cmd_reset_build(path_arg: str) -> None:
                 return
 
             job = jobs[idx]
-            _delete_build_records(conn, job.video_ids)
-            if job.id is not None:
+            if job.id is None:
+                raise ValueError("선택한 빌드 기록에 ID가 없습니다")
+            with repo.transaction():
+                _delete_build_records(conn, job.video_ids)
                 repo.delete(job.id)
             print(f"\n✅ 빌드 기록 삭제됨: {job.title or job.output_path}")
             print("   이제 다시 빌드할 수 있습니다.")

@@ -1,0 +1,158 @@
+"""실제 SQLite에서 저장 경계와 복합 작업의 실패 복구를 확인한다."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from tubearchive.app.cli.status import cmd_reset_build
+from tubearchive.infra.db.repository import (
+    MergeJobRepository,
+    ProjectRepository,
+    TranscodingJobRepository,
+    VideoRepository,
+)
+from tubearchive.infra.db.resume import ResumeManager
+from tubearchive.infra.db.schema import get_connection, init_database
+
+
+@pytest.fixture
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    path = tmp_path / "test.db"
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(path))
+    with closing(init_database(path)) as conn:
+        yield conn
+
+
+@pytest.fixture
+def video_id(db: sqlite3.Connection) -> int:
+    with db:
+        cursor = db.execute(
+            "INSERT INTO videos (original_path, creation_time) VALUES (?, ?)",
+            ("clip.mp4", "2026-01-01T00:00:00"),
+        )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def test_repository_respects_explicit_begin(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    db.execute("BEGIN")
+    projects.create("uncommitted")
+    db.rollback()
+    assert projects.get_by_name("uncommitted") is None
+
+
+def test_failed_project_refresh_does_not_leak_into_next_write(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    project_id = projects.create("concert")
+    merge_id = MergeJobRepository(db).create(Path("concert.mp4"), [], date="2026-01-01")
+    db.execute("""
+        CREATE TRIGGER fail_refresh BEFORE UPDATE ON projects BEGIN
+            SELECT RAISE(ABORT, 'refresh failed');
+        END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="refresh failed"):
+        projects.add_merge_job(project_id, merge_id)
+    projects.create("later")
+    with closing(get_connection()) as reader:
+        assert ProjectRepository(reader).get_merge_job_ids(project_id) == []
+        assert ProjectRepository(reader).get_by_name("later") is not None
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_build_reset_rolls_back_all_records_on_error(
+    db: sqlite3.Connection,
+    video_id: int,
+    tmp_path: Path,
+    interactive: bool,
+) -> None:
+    job_id = TranscodingJobRepository(db).create(video_id)
+    output = (tmp_path / "output.mp4").resolve()
+    merge_id = MergeJobRepository(db).create(output, [video_id])
+    db.execute("""
+        CREATE TRIGGER fail_reset BEFORE DELETE ON merge_jobs BEGIN
+            SELECT RAISE(ABORT, 'reset failed');
+        END
+    """)
+    with (
+        patch("tubearchive.app.cli.main._interactive_select", return_value=0),
+        pytest.raises(sqlite3.IntegrityError, match="reset failed"),
+    ):
+        cmd_reset_build("" if interactive else str(output))
+    assert MergeJobRepository(db).get_by_id(merge_id) is not None
+    assert VideoRepository(db).get_by_id(video_id) is not None
+    assert TranscodingJobRepository(db).get_by_id(job_id) is not None
+
+
+def test_resume_methods_preserve_callers_transaction(db: sqlite3.Connection, video_id: int) -> None:
+    jobs = TranscodingJobRepository(db)
+    job_id = jobs.create(video_id)
+    jobs.update_progress(job_id, 50)
+    manager = ResumeManager(db)
+    db.execute("BEGIN")
+    manager.set_temp_file(job_id, Path("temp.mp4"))
+    manager.reset_job_for_retry(job_id)
+    db.rollback()
+    job = jobs.get_by_id(job_id)
+    assert job is not None
+    assert job.temp_file_path is None
+    assert job.progress_percent == 50
+
+
+def test_commit_failure_releases_transaction(db: sqlite3.Connection) -> None:
+    jobs = TranscodingJobRepository(db)
+    with pytest.raises(sqlite3.IntegrityError), jobs.transaction():
+        db.execute("PRAGMA defer_foreign_keys = ON")
+        jobs.create(999)
+    assert not db.in_transaction
+    assert not jobs.get_by_video_id(999)
+
+
+def test_nested_failure_preserves_previous_and_later_writes(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    merges = MergeJobRepository(db)
+    with closing(get_connection()) as reader:
+        with projects.transaction():
+            first = projects.create("first")
+            with pytest.raises(sqlite3.IntegrityError), merges.transaction():
+                merges.create(Path("discarded.mp4"), [])
+                projects.create("first")
+            last = projects.create("last")
+            assert ProjectRepository(reader).get_all() == []
+        saved = ProjectRepository(reader)
+        assert saved.get_by_id(first) is not None
+        assert saved.get_by_id(last) is not None
+        assert MergeJobRepository(reader).get_all() == []
+
+
+def test_interrupt_rolls_back_group(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    with pytest.raises(KeyboardInterrupt), projects.transaction():
+        projects.create("interrupted")
+        raise KeyboardInterrupt
+    assert not db.in_transaction
+    assert projects.get_all() == []
+
+
+def test_failure_starting_transcode_rolls_back_new_job(
+    db: sqlite3.Connection, video_id: int
+) -> None:
+    db.execute("""
+        CREATE TRIGGER fail_start BEFORE UPDATE ON transcoding_jobs BEGIN
+            SELECT RAISE(ABORT, 'start failed');
+        END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="start failed"):
+        ResumeManager(db).prepare_transcode(video_id, Path("clip.mp4"))
+    assert TranscodingJobRepository(db).get_by_video_id(video_id) == []
+
+
+def test_failed_link_does_not_leave_empty_project(db: sqlite3.Connection) -> None:
+    from tubearchive.app.cli.pipeline.persistence import _link_merge_job_to_project
+
+    _link_merge_job_to_project("missing merge", 999)
+    assert ProjectRepository(db).get_by_name("missing merge") is None
