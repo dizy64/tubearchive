@@ -79,6 +79,14 @@ class Publication:
             self._owned.pop()
             os.close(descriptor)
             raise
+        # 최종 link 도중 pin이 교체됐다면 새 파일을 성공으로 채택하지 않는다.
+        # 양쪽이 여전히 같은 inode일 때만 방금 만든 별칭을 회수 대상으로 등록한다.
+        current = os.stat(pinned, dir_fd=self._staging.directory_fd, follow_symlinks=False)
+        if file_state(current)[:2] != identity[:2]:
+            linked = os.stat(destination.name, dir_fd=descriptor, follow_symlinks=False)
+            if os.path.samestat(current, linked):
+                self._owned[-1] = destination, descriptor, file_state(linked)
+            raise ValueError("audio-master publication source changed")
         self._verify_link(destination, descriptor, identity)
         os.fsync(descriptor)
 

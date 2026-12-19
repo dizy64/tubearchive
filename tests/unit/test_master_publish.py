@@ -252,3 +252,36 @@ def test_link_time_source_replacement_cannot_leave_a_foreign_result(tmp_path, mo
         assert not final.exists()
     assert source.read_bytes() == b"foreign"
     assert not final.exists()
+
+
+@pytest.mark.parametrize("final_name", ["final.mp4", "final.audio-master.json"])
+@pytest.mark.parametrize("replace_destination", [False, True])
+def test_last_link_rolls_back_only_its_alias_if_private_link_changes(
+    tmp_path, monkeypatch, final_name, replace_destination
+):
+    final = tmp_path / final_name
+    link = os.link
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"private replacement")
+    changed = None
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        source = staging.write_text("original", "trusted", encoding="ascii")
+
+        def change_at_link(src, dst, **kwargs):
+            nonlocal changed
+            if dst == final.name:
+                changed = staging.path / src
+                replacement.replace(changed)
+            link(src, dst, **kwargs)
+            if dst == final.name and replace_destination:
+                final.unlink()
+                final.write_bytes(b"separate external result")
+
+        monkeypatch.setattr(os, "link", change_at_link)
+        with pytest.raises(ValueError, match="changed"), Publication(staging) as publication:
+            publication.publish(source, final)
+    assert changed is not None and changed.read_bytes() == b"private replacement"
+    if replace_destination:
+        assert final.read_bytes() == b"separate external result"
+    else:
+        assert not final.exists()
