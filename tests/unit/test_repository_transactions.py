@@ -277,3 +277,56 @@ def test_batch_delete_tolerates_missing_and_duplicate_ids(
     jobs.create(video_id)
     assert jobs.delete_by_video_ids(ids) == 1
     assert VideoRepository(db).delete_by_ids(ids) == 1
+
+
+@pytest.mark.parametrize("by_path", [False, True])
+def test_merge_delete_refreshes_only_linked_project_dates(
+    db: sqlite3.Connection,
+    by_path: bool,
+) -> None:
+    projects = ProjectRepository(db)
+    merges = MergeJobRepository(db)
+    p1, p2, other = [projects.create(name) for name in ("pair", "single", "untouched")]
+    path = Path("clip.mp4")
+    key = merges.create(path, [], date="2026-01-01")
+    later = merges.create(Path("later.mp4"), [], date="2026-01-08")
+    for project_id in (p1, p2):
+        projects.add_merge_job(project_id, key)
+    projects.add_merge_job(p1, later)
+    unchanged = projects.get_by_id(other)
+    if by_path:
+        assert merges.delete_by_output_path(path) == 1
+    else:
+        assert merges.delete(key) == 1
+    first = projects.get_by_id(p1)
+    second = projects.get_by_id(p2)
+    assert first.date_range_start == first.date_range_end == "2026-01-08"
+    assert second.date_range_start is None and second.date_range_end is None
+    assert projects.get_by_id(other) == unchanged
+
+
+def test_merge_delete_rolls_back_if_project_refresh_fails(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    merges = MergeJobRepository(db)
+    pid = projects.create("concert")
+    key = merges.create(Path("output.mp4"), [], date="2026-01-01")
+    projects.add_merge_job(pid, key)
+    db.execute("""
+        CREATE TRIGGER fail_on_change BEFORE UPDATE ON projects BEGIN
+            SELECT RAISE(ABORT, 'refresh failed');
+        END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="refresh failed"):
+        merges.delete(key)
+    assert merges.get_by_id(key) is not None
+    assert projects.get_merge_job_ids(pid) == [key]
+
+
+def test_removing_a_link_after_project_deletion_is_a_noop(db: sqlite3.Connection) -> None:
+    projects = ProjectRepository(db)
+    pid = projects.create("concert")
+    key = MergeJobRepository(db).create(Path("output.mp4"), [])
+    projects.add_merge_job(pid, key)
+    projects.delete(pid)
+    projects.remove_merge_job(pid, key)
+    assert projects.get_merge_job_ids(pid) == []

@@ -17,6 +17,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from warnings import deprecated
 
 from tubearchive.domain.models.job import (
@@ -569,6 +570,27 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
         )
 
 
+def _refresh_project_dates(conn: sqlite3.Connection, project_ids: list[int]) -> None:
+    """연결을 바꾼 트랜잭션 안에서 영향을 받는 프로젝트만 한 번에 갱신한다."""
+    if not project_ids:
+        return
+    placeholders = ",".join("?" * len(project_ids))
+    cursor = conn.execute(
+        f"""UPDATE projects
+            SET (date_range_start, date_range_end) = (
+                SELECT NULLIF(MIN(m.date), ''),
+                       CASE WHEN MIN(m.date) <> '' THEN MAX(m.date) END
+                FROM project_merge_jobs pmj
+                JOIN merge_jobs m ON m.id = pmj.merge_job_id
+                WHERE pmj.project_id = projects.id
+            ), updated_at = ?
+            WHERE id IN ({placeholders})""",
+        (datetime.now().isoformat(), *project_ids),
+    )
+    if cursor.rowcount != len(project_ids):
+        raise RuntimeError("프로젝트 날짜 범위를 갱신하지 못했습니다")
+
+
 class MergeJobRepository(BaseRepository[MergeJob]):
     """``merge_jobs`` 테이블 CRUD 저장소.
 
@@ -756,11 +778,26 @@ class MergeJobRepository(BaseRepository[MergeJob]):
         }
 
     def delete(self, job_id: int) -> int:
-        return super().delete(job_id)
+        return self._delete_jobs("id", job_id)
 
     def delete_by_output_path(self, output_path: Path) -> int:
         """출력 경로로 병합 작업 삭제. 삭제된 행 수 반환."""
-        return self._delete_matching("output_path", [str(output_path)])
+        return self._delete_jobs("output_path", str(output_path))
+
+    @transactional
+    def _delete_jobs(self, column: Literal["id", "output_path"], value: int | str) -> int:
+        # 연결이 CASCADE로 사라지기 전에 날짜를 다시 계산할 프로젝트를 찾는다.
+        rows = self.conn.execute(
+            f"""SELECT DISTINCT pmj.project_id
+                FROM project_merge_jobs pmj
+                JOIN merge_jobs m ON pmj.merge_job_id = m.id
+                WHERE m.{column} = ?""",
+            (value,),
+        )
+        project_ids = [row["project_id"] for row in rows]
+        deleted = self._delete_matching(column, [value])
+        _refresh_project_dates(self.conn, project_ids)
+        return deleted
 
     @staticmethod
     def _row_to_entity(row: sqlite3.Row) -> MergeJob:
@@ -1245,7 +1282,7 @@ class ProjectRepository(BaseRepository[Project]):
             "INSERT OR IGNORE INTO project_merge_jobs (project_id, merge_job_id) VALUES (?, ?)",
             (project_id, merge_job_id),
         )
-        self._refresh_date_range(project_id)
+        _refresh_project_dates(self.conn, [project_id])
 
     @transactional
     def remove_merge_job(self, project_id: int, merge_job_id: int) -> None:
@@ -1253,11 +1290,12 @@ class ProjectRepository(BaseRepository[Project]):
 
         해제 후 날짜 범위를 자동 갱신한다.
         """
-        self.conn.execute(
+        deleted = self.conn.execute(
             "DELETE FROM project_merge_jobs WHERE project_id = ? AND merge_job_id = ?",
             (project_id, merge_job_id),
         )
-        self._refresh_date_range(project_id)
+        if deleted.rowcount:
+            _refresh_project_dates(self.conn, [project_id])
 
     def get_merge_job_ids(self, project_id: int) -> list[int]:
         """프로젝트에 연결된 merge_job ID 목록 조회."""
@@ -1351,30 +1389,6 @@ class ProjectRepository(BaseRepository[Project]):
             if project is None:
                 raise RuntimeError(f"Failed to retrieve newly created project (id={project_id})")
             return project
-
-    def _refresh_date_range(self, project_id: int) -> None:
-        """프로젝트의 날짜 범위를 연결된 merge_jobs에서 재계산."""
-        cursor = self.conn.execute(
-            """SELECT MIN(m.date) as min_date, MAX(m.date) as max_date
-               FROM merge_jobs m
-               JOIN project_merge_jobs pmj ON m.id = pmj.merge_job_id
-               WHERE pmj.project_id = ? AND m.date IS NOT NULL""",
-            (project_id,),
-        )
-        row = cursor.fetchone()
-        now = datetime.now().isoformat()
-        if row and row["min_date"]:
-            self.conn.execute(
-                "UPDATE projects SET date_range_start = ?, date_range_end = ?,"
-                " updated_at = ? WHERE id = ?",
-                (row["min_date"], row["max_date"], now, project_id),
-            )
-        else:
-            self.conn.execute(
-                "UPDATE projects SET date_range_start = NULL,"
-                " date_range_end = NULL, updated_at = ? WHERE id = ?",
-                (now, project_id),
-            )
 
     def _row_to_entity(self, row: sqlite3.Row) -> Project:
         """Row를 Project로 변환."""
