@@ -273,3 +273,26 @@ def test_equal_timestamps_keep_the_same_first_copy(
         for options in (["--check-duplicates"], ["--skip-duplicates", "--dry-run"]):
             invoke(*options, str(source.parent))
             assert f"그룹 1 · {source.resolve()} " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("from_config", [True, False])
+def test_reject_watch_before_two_inputs_can_share_an_output(
+    source: Path,
+    from_config: bool,
+) -> None:
+    folder = str(source.parent)
+    args = ["--watch", folder]
+    if from_config:
+        cfg = source.with_name("settings.toml")
+        cfg.write_text(f"[watch]\npaths = ['{folder}']\n")
+        args = ["--config", str(cfg)]
+    with (
+        patch("tubearchive.app.cli.main._run_watch_mode") as start,
+        patch("tubearchive.app.cli.main.run_hooks"),
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("sys.argv", ["tubearchive", "--skip-duplicates", *args]),
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    start.assert_not_called()
+    assert error.value.code != 0

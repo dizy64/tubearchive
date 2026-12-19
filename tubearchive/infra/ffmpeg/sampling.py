@@ -16,7 +16,7 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,start_time,duration,nb_frames:stream_disposition=attached_pic",
+            "format=duration:stream=codec_type,start_time,duration,avg_frame_rate:stream_disposition=attached_pic",
             "-of",
             "json",
             str(path),
@@ -38,8 +38,11 @@ def sample_video(path: Path) -> tuple[int, list[bytes], tuple[str, ...]]:
     duration = float(video.get("duration", info.get("format", {}).get("duration", "nan")))
     if not math.isfinite(duration) or not 0.001 <= duration < 10**9:
         raise ValueError("영상 길이가 올바르지 않습니다.")
-    frame_count = int(video.get("nb_frames", 0))
-    last = duration * (frame_count - 1) / frame_count if frame_count > 0 else duration
+    # 분할 MP4에는 프레임 수가 없을 수 있다. 저속 영상의 마지막 프레임 뒤로 탐색하지 않는다.
+    numerator, denominator = map(int, video.get("avg_frame_rate", "0/0").split("/"))
+    if numerator < 0 or denominator < 0:
+        raise ValueError("잘못된 영상 프레임 속도입니다.")
+    last = max(0, duration - denominator / numerator) if numerator else duration
     offsets = []
     for stream in info["streams"]:
         if stream.get("codec_type") == "audio":

@@ -329,8 +329,10 @@ def validate_args(
     watch_mode = bool(watch_paths_raw)
     has_preset = bool(getattr(args, "preset", None))
     skip_duplicates = bool(getattr(args, "skip_duplicates", False))
-    if watch_mode and skip_duplicates and args.dry_run:
-        raise ValueError("--skip-duplicates --dry-run 실행 전 감시 경로를 해제하세요.")
+    if watch_mode and skip_duplicates:
+        raise ValueError(
+            "감시 중 출력명이 겹칩니다. --skip-duplicates 실행 전 감시 경로를 해제하세요."
+        )
     if watch_mode and has_preset and args.dry_run:
         raise PresetError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []

@@ -213,3 +213,33 @@ def test_replaced_source_does_not_reuse_old_transcode(
         record = videos.get_by_path(source.resolve())
         assert record and record.phash is None
         assert ResumeManager(conn).find_existing_result(record.id, source.resolve()) is None
+
+
+def test_fragmented_mp4_without_frame_count(e2e_video_dir: Path) -> None:
+    from tubearchive.domain.media.scanner import scan_fingerprint
+
+    path = e2e_video_dir / "slow.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=5:size=320x180:rate=1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-movflags",
+            "+frag_keyframe+empty_moov",
+            path,
+        ],
+        check=True,
+        timeout=30,
+    )
+    assert len(scan_fingerprint(path).hashes) == 5

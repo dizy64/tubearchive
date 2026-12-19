@@ -12,7 +12,6 @@ from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
 
 from tubearchive.app.cli.context import PipelineContext
-from tubearchive.app.cli.duplicates import AllVideosSkippedError
 from tubearchive.app.cli.pipeline import _run_error_hook, run_pipeline
 from tubearchive.app.cli.upload import _upload_after_pipeline
 from tubearchive.app.cli.validators import ValidatedArgs, validate_args
@@ -237,8 +236,6 @@ def _run_watch_mode(
                             notifier=notifier,
                             hooks=effective_hooks,
                         )
-                    except AllVideosSkippedError as exc:
-                        logger.info("%s %s", pending, exc)
                     except Exception as e:
                         logger.error("watch pipeline failed for %s: %s", pending, e)
                         _run_error_hook(
