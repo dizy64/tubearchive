@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
+from collections.abc import Sequence
 from datetime import datetime
+from typing import overload
 
 from tubearchive import __version__
 from tubearchive.app.queries.catalog import CATALOG_STATUS_SENTINEL
@@ -37,14 +40,54 @@ def _split_value(value: str) -> str:
     return _non_blank(value).strip()
 
 
-def create_parser() -> argparse.ArgumentParser:
+class CLIArgumentParser(argparse.ArgumentParser):
+    """Namespace 기본값을 바꾸지 않고 명시된 옵션 이름을 보관한다."""
+
+    provided_options: frozenset[str] = frozenset()
+
+    @overload
+    def parse_known_args(
+        self, args: Sequence[str] | None = None, namespace: None = None
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+
+    @overload
+    def parse_known_args[NamespaceType](
+        self, args: Sequence[str] | None, namespace: NamespaceType
+    ) -> tuple[NamespaceType, list[str]]: ...
+
+    @overload
+    def parse_known_args[NamespaceType](
+        self, *, namespace: NamespaceType
+    ) -> tuple[NamespaceType, list[str]]: ...
+
+    def parse_known_args(
+        self, args: Sequence[str] | None = None, namespace: object = None
+    ) -> tuple[object, list[str]]:
+        argv = list(args) if args is not None else sys.argv[1:]
+        parsed = super().parse_known_args(argv, namespace)
+        provided: set[str] = set()
+        for argument in argv:
+            if argument == "--":
+                break
+            option = argument.split("=", 1)[0]
+            if option in self._option_string_actions:
+                provided.add(option)
+            elif option.startswith("--"):
+                matches = [key for key in self._option_string_actions if key.startswith(option)]
+                if len(matches) == 1:
+                    provided.add(matches[0])
+        self.provided_options = frozenset(provided)
+        return parsed
+
+
+def create_parser() -> CLIArgumentParser:
     """
     CLI 파서 생성.
 
     Returns:
         argparse.ArgumentParser 인스턴스
     """
-    parser = argparse.ArgumentParser(
+    parser = CLIArgumentParser(
         prog="tubearchive",
         description=f"다양한 기기의 4K 영상을 표준화하여 병합합니다. (v{__version__})",
         epilog=(
@@ -253,6 +296,21 @@ def create_parser() -> argparse.ArgumentParser:
         "--normalize-audio",
         action="store_true",
         help="EBU R128 오디오 라우드니스 정규화 활성화 (loudnorm 2-pass)",
+    )
+
+    parser.add_argument(
+        "--audio-master",
+        type=str,
+        default=None,
+        metavar="WAV",
+        help="CLI 전용 RecorderSync PCM 마스터 (--audio-master-manifest와 함께 지정)",
+    )
+    parser.add_argument(
+        "--audio-master-manifest",
+        type=str,
+        default=None,
+        metavar="JSON",
+        help="PCM 마스터 manifest (--audio-master와 함께 지정)",
     )
 
     parser.add_argument(

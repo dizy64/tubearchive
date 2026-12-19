@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import tempfile
 import tomllib
@@ -37,6 +38,8 @@ ENV_UPLOAD_CHUNK_MB = "TUBEARCHIVE_UPLOAD_CHUNK_MB"
 ENV_DENOISE = "TUBEARCHIVE_DENOISE"
 ENV_DENOISE_LEVEL = "TUBEARCHIVE_DENOISE_LEVEL"
 ENV_NORMALIZE_AUDIO = "TUBEARCHIVE_NORMALIZE_AUDIO"
+ENV_AUDIO_MASTER = "TUBEARCHIVE_AUDIO_MASTER"
+ENV_AUDIO_MASTER_MANIFEST = "TUBEARCHIVE_AUDIO_MASTER_MANIFEST"
 ENV_GROUP_SEQUENCES = "TUBEARCHIVE_GROUP_SEQUENCES"
 ENV_FADE_DURATION = "TUBEARCHIVE_FADE_DURATION"
 ENV_BACKUP_REMOTE = "TUBEARCHIVE_BACKUP_REMOTE"
@@ -95,6 +98,8 @@ class GeneralConfig:
     denoise: bool | None = None
     denoise_level: str | None = None
     normalize_audio: bool | None = None
+    audio_master: str | None = None
+    audio_master_manifest: str | None = None
     group_sequences: bool | None = None
     fade_duration: float | None = None
     trim_silence: bool | None = None
@@ -470,6 +475,8 @@ def _parse_general(data: dict[str, object]) -> GeneralConfig:
         denoise=_parse_bool(data, "denoise", section),
         denoise_level=denoise_level,
         normalize_audio=_parse_bool(data, "normalize_audio", section),
+        audio_master=_parse_str(data, "audio_master", section),
+        audio_master_manifest=_parse_str(data, "audio_master_manifest", section),
         group_sequences=_parse_bool(data, "group_sequences", section),
         fade_duration=fade_duration,
         trim_silence=_parse_bool(data, "trim_silence", section),
@@ -761,15 +768,119 @@ def _parse_hooks(data: dict[str, object]) -> HooksConfig:
     )
 
 
-def load_config(path: Path | None = None) -> AppConfig:
+def _master_config_value(raw: dict[str, object], location: str) -> object:
+    value: object = raw
+    for key in location.split("."):
+        if not isinstance(value, dict):
+            raise ValueError(f"--audio-master: invalid config table for {location}")
+        if key not in value:
+            return None
+        value = value[key]
+    return value
+
+
+def _validate_master_config(raw: dict[str, object]) -> None:
+    """master 충돌 설정의 잘못된 값이 기존 관용 파서에서 사라지지 않게 한다."""
+    bool_fields = (
+        "general.normalize_audio",
+        "general.denoise",
+        "general.trim_silence",
+        "general.stabilize",
+        "general.subtitle_burn",
+        "general.group_sequences",
+        "bgm.bgm_loop",
+        "backup.include_originals",
+        "color_grading.auto_lut",
+        "color_grading.auto_white_balance",
+        "notification.enabled",
+        "notification.macos.enabled",
+        "notification.telegram.enabled",
+        "notification.discord.enabled",
+        "notification.slack.enabled",
+    )
+    string_fields = (
+        "general.audio_master",
+        "general.audio_master_manifest",
+        "general.silence_threshold",
+        "general.output_dir",
+        "bgm.bgm_path",
+        "backup.remote",
+        "archive.destination",
+        "template.intro",
+        "template.outro",
+        "general.subtitle_lang",
+    )
+    for location in bool_fields + string_fields:
+        value = _master_config_value(raw, location)
+        if value is None:
+            continue
+        valid = (
+            isinstance(value, bool)
+            if location in bool_fields
+            else (isinstance(value, str) and bool(value.strip()))
+        )
+        if not valid:
+            raise ValueError(f"--audio-master: invalid config value at {location}")
+    parallel = _master_config_value(raw, "general.parallel")
+    if parallel is not None and (type(parallel) is not int or parallel < 1):
+        raise ValueError("--audio-master: invalid config value at general.parallel")
+    enum_fields = {
+        "general.denoise_level": ("light", "medium", "heavy"),
+        "general.stabilize_strength": ("light", "medium", "heavy"),
+        "general.stabilize_crop": ("crop", "expand"),
+        "general.subtitle_model": ("tiny", "base", "small", "medium", "large"),
+        "general.subtitle_format": ("srt", "vtt"),
+        "archive.policy": ("keep", "move", "delete"),
+    }
+    for location, choices in enum_fields.items():
+        value = _master_config_value(raw, location)
+        if value is not None and (not isinstance(value, str) or value not in choices):
+            raise ValueError(f"--audio-master: invalid config value at {location}")
+    for location, minimum, maximum in (
+        ("general.fade_duration", 0.0, math.inf),
+        ("general.silence_min_duration", 0.0, math.inf),
+        ("bgm.bgm_volume", 0.0, 1.0),
+    ):
+        value = _master_config_value(raw, location)
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not minimum <= value <= maximum
+            or (location == "general.silence_min_duration" and value == 0)
+        ):
+            raise ValueError(f"--audio-master: invalid config value at {location}")
+    for event in ("on_transcode", "on_merge", "on_upload", "on_error"):
+        location = f"hooks.{event}"
+        value = _master_config_value(raw, location)
+        if value is not None and not (
+            (isinstance(value, str) and bool(value.strip()))
+            or (
+                isinstance(value, list)
+                and all(isinstance(item, str) and item.strip() for item in value)
+            )
+        ):
+            raise ValueError(f"--audio-master: invalid config value at {location}")
+    paths = _master_config_value(raw, "watch.paths")
+    if paths is not None and not (
+        isinstance(paths, list) and all(isinstance(path, str) and path.strip() for path in paths)
+    ):
+        raise ValueError("--audio-master: invalid config value at watch.paths")
+
+
+def load_config(
+    path: Path | None = None, *, strict_audio_master: bool = False, strict_read: bool = False
+) -> AppConfig:
     """
     TOML 설정 파일 로드.
 
     Args:
         path: 설정 파일 경로 (None이면 기본 경로 사용)
+        strict_audio_master: 명시적 master 요청은 설정값과 상충 옵션을 엄격히 검사한다.
+        strict_read: 파일을 읽거나 파싱하지 못하면 빈 설정으로 계속하지 않는다.
 
     Returns:
-        AppConfig (파일 없음/에러 시 빈 AppConfig)
+        파일이 없으면 빈 AppConfig, 있으면 파싱한 설정
     """
     config_path = path or get_default_config_path()
 
@@ -779,14 +890,27 @@ def load_config(path: Path | None = None) -> AppConfig:
     try:
         with config_path.open("rb") as f:
             raw = tomllib.load(f)
-    except tomllib.TOMLDecodeError as e:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        if strict_audio_master:
+            raise ValueError("--audio-master: invalid config TOML syntax") from e
+        if strict_read:
+            raise ValueError("설정 파일의 TOML 문법 또는 인코딩이 잘못되었습니다.") from e
         logger.warning(f"config: TOML 문법 오류 ({config_path}): {e}")
         return AppConfig()
     except OSError as e:
+        if strict_audio_master:
+            raise ValueError("--audio-master: cannot read config file") from e
+        if strict_read:
+            raise ValueError("설정 파일을 읽을 수 없습니다.") from e
         logger.warning(f"config: 파일 읽기 실패 ({config_path}): {e}")
         return AppConfig()
 
     general_data = raw.get("general", {})
+    config_master = isinstance(general_data, dict) and any(
+        key in general_data for key in ("audio_master", "audio_master_manifest")
+    )
+    if strict_audio_master or config_master:
+        _validate_master_config(raw)
     bgm_data = raw.get("bgm", {})
     youtube_data = raw.get("youtube", {})
     archive_data = raw.get("archive", {})
@@ -920,6 +1044,8 @@ def apply_config_to_env(config: AppConfig, *, overwrite: bool = False) -> None:
     """
     mappings: list[tuple[str, str | None]] = [
         (ENV_OUTPUT_DIR, config.general.output_dir),
+        (ENV_AUDIO_MASTER, config.general.audio_master),
+        (ENV_AUDIO_MASTER_MANIFEST, config.general.audio_master_manifest),
         (ENV_DB_PATH, config.general.db_path),
         (ENV_YOUTUBE_CLIENT_SECRETS, config.youtube.client_secrets),
         (ENV_YOUTUBE_TOKEN, config.youtube.token),
@@ -1055,6 +1181,8 @@ def generate_default_config() -> str:
 # denoise = false                           # TUBEARCHIVE_DENOISE
 # denoise_level = "medium"                  # light/medium/heavy (TUBEARCHIVE_DENOISE_LEVEL)
 # normalize_audio = true                    # EBU R128 loudnorm (TUBEARCHIVE_NORMALIZE_AUDIO)
+# audio_master = "/path/master.wav"          # CLI 전용 PCM master (TUBEARCHIVE_AUDIO_MASTER)
+# audio_master_manifest = "/path/master.recordersync.json" # TUBEARCHIVE_AUDIO_MASTER_MANIFEST
 # group_sequences = true                    # 연속 파일 시퀀스 그룹핑 (TUBEARCHIVE_GROUP_SEQUENCES)
 # fade_duration = 0.5                       # 기본 페이드 시간 (초, TUBEARCHIVE_FADE_DURATION)
 # trim_silence = false                      # 무음 구간 제거 (TUBEARCHIVE_TRIM_SILENCE)
@@ -1166,7 +1294,11 @@ def get_default_output_dir() -> Path | None:
     """
     env_dir = os.environ.get(ENV_OUTPUT_DIR)
     if env_dir:
-        path = Path(env_dir)
+        try:
+            path = Path(env_dir).expanduser()
+        except RuntimeError:
+            logger.warning("%s cannot be expanded", ENV_OUTPUT_DIR)
+            return None
         if path.is_dir():
             return path
         logger.warning("%s=%s is not a valid directory", ENV_OUTPUT_DIR, env_dir)

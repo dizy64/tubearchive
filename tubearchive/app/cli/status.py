@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 from tubearchive.app.queries.catalog import STATUS_ICONS, format_duration
@@ -127,11 +128,11 @@ def cmd_reset_upload(path_arg: str) -> None:
             print("   이제 다시 업로드할 수 있습니다.")
 
 
-def cmd_status() -> None:
+def cmd_status(*, connection: sqlite3.Connection | None = None) -> None:
     """``--status`` 옵션 처리: 전체 작업 현황 출력."""
     from tubearchive.app.cli.main import database_session
 
-    with database_session() as conn:
+    with nullcontext(connection) if connection is not None else database_session() as conn:
         video_repo = VideoRepository(conn)
         transcoding_repo = TranscodingJobRepository(conn)
         merge_repo = MergeJobRepository(conn)
@@ -182,11 +183,11 @@ def cmd_status() -> None:
         )
 
 
-def cmd_status_detail(job_id: int) -> None:
+def cmd_status_detail(job_id: int, *, connection: sqlite3.Connection | None = None) -> None:
     """``--status-detail`` 옵션 처리: 특정 작업의 상세 정보를 출력한다."""
     from tubearchive.app.cli.main import database_session
 
-    with database_session() as conn:
+    with nullcontext(connection) if connection is not None else database_session() as conn:
         job = MergeJobRepository(conn).get_by_id(job_id)
 
         if not job:

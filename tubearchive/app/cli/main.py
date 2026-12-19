@@ -26,6 +26,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from tubearchive.app.cli.audio_master_options import audio_master_requested
+
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
 from tubearchive.app.queries.catalog import (
@@ -294,10 +296,22 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "tui":
         from tubearchive.app.tui import launch_tui
 
+        if any(arg.startswith("--audio-master") for arg in sys.argv[2:]) or audio_master_requested(
+            create_parser().parse_args([])
+        ):
+            create_parser().error("--audio-master is CLI-only and is not supported by tui")
         path_arg = sys.argv[2] if len(sys.argv) > 2 else None
         has_config_flag = len(sys.argv) > 3 and sys.argv[3] == "--config"
         tui_config_path = Path(sys.argv[4]) if has_config_flag else get_default_config_path()
-        tui_config = load_config(tui_config_path)
+        try:
+            tui_config = load_config(tui_config_path, strict_read=True)
+        except ValueError as exc:
+            create_parser().error(str(exc))
+        if (
+            tui_config.general.audio_master is not None
+            or tui_config.general.audio_master_manifest is not None
+        ):
+            create_parser().error("--audio-master is CLI-only and is not supported by tui")
         apply_config_to_env(tui_config)
         launch_tui(initial_path=path_arg, config=tui_config)
         return
@@ -305,15 +319,42 @@ def main() -> None:
     parser = create_parser()
     args = parser.parse_args()
 
-    # --init-config 처리 (가장 먼저, 로깅/설정 로드 전)
-    if args.init_config:
-        cmd_init_config()
-        return
-
     # 설정 파일 로드 및 환경변수 적용
     config_path = Path(args.config) if args.config else get_default_config_path()
-    config = load_config(config_path)
+    master_mode = audio_master_requested(args)
+    try:
+        if master_mode and args.config and not config_path.is_file():
+            raise ValueError("--audio-master: config file does not exist")
+        # TOML을 파싱하지 못하면 파일에서만 지정한 master 요청도 감지할 수 없다.
+        config = load_config(config_path, strict_audio_master=master_mode, strict_read=True)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if (
+        args.init_config
+        and not master_mode
+        and config.general.audio_master is None
+        and config.general.audio_master_manifest is None
+    ):
+        cmd_init_config()
+        return
     apply_config_to_env(config)
+    master_mode = audio_master_requested(args)
+    validated_args: ValidatedArgs | None = None
+    # 조기 명령과 실패 hook도 master 옵션 검증보다 먼저 실행하면 안 된다.
+    if master_mode:
+        try:
+            validated_args = validate_args(
+                args,
+                device_luts=config.color_grading.device_luts or None,
+                device_wb=config.color_grading.device_wb or None,
+                hooks=config.hooks,
+                provided_options=parser.provided_options,
+            )
+        except (ValueError, FileNotFoundError, ValidationError) as exc:
+            message = str(exc)
+            parser.error(
+                message if message.startswith("--audio-master") else f"--audio-master: {message}"
+            )
     setup_logging(args.verbose)
 
     # --notify-test 처리 (서브커맨드 전)
@@ -346,10 +387,15 @@ def main() -> None:
         return
 
     notifier: Notifier | None = None
-    validated_args: ValidatedArgs | None = None
     output_path: Path | None = None
 
     try:
+        if master_mode:
+            from tubearchive.app.cli.audio_master_queries import run_audio_master_query
+
+            if run_audio_master_query(args):
+                return
+
         if args.setup_youtube:
             cmd_setup_youtube()
             return
@@ -446,12 +492,13 @@ def main() -> None:
         # config의 device_luts/device_wb를 validate_args에 전달하여 초기화 시 주입
         cfg_device_luts = config.color_grading.device_luts or None
         cfg_device_wb = config.color_grading.device_wb or None
-        validated_args = validate_args(
-            args,
-            device_luts=cfg_device_luts,
-            device_wb=cfg_device_wb,
-            hooks=config.hooks,
-        )
+        if validated_args is None:
+            validated_args = validate_args(
+                args,
+                device_luts=cfg_device_luts,
+                device_wb=cfg_device_wb,
+                hooks=config.hooks,
+            )
 
         if validated_args.watch:
             _run_watch_mode(
@@ -505,28 +552,25 @@ def main() -> None:
                 hooks=config.hooks,
             )
 
-    except FileNotFoundError as e:
-        _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
-        logger.error(str(e))
-        sys.exit(1)
-    except ValueError as e:
-        _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
-        logger.error(str(e))
-        sys.exit(1)
-    except ValidationError as e:
-        _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
+    except (FileNotFoundError, ValueError, ValidationError) as e:
+        if not master_mode:
+            _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
         logger.error(str(e))
         sys.exit(1)
     except KeyboardInterrupt:
         logger.info("\nInterrupted by user")
         sys.exit(130)
     except Exception as e:
+        if master_mode and isinstance(e, FileExistsError):
+            logger.error(str(e))
+            sys.exit(1)
         # 에러 알림
         if notifier is not None:
             from tubearchive.infra.notification import error_event
 
             notifier.notify(error_event(error_message=str(e), stage="pipeline"))
-        _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
+        if not master_mode:
+            _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)
         logger.exception(f"Unexpected error: {e}")
         sys.exit(1)
 
