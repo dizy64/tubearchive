@@ -247,16 +247,10 @@ def test_file_and_environment_share_the_declared_limits(monkeypatch: pytest.Monk
     assert (volume(), interval(), quality()) == (None, 1.0, None)
 
 
-def test_list_field_round_trips_through_the_environment() -> None:
-    original = config.AppConfig(youtube=config.YouTubeConfig(playlist=["first", "second"]))
-    with patch.dict(os.environ, {}, clear=True):
-        config.apply_config_to_env(original)
-        assert config.get_default_youtube_playlist() == original.youtube.playlist
-
-
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        (["first", "second"], ["first", "second"]),
         ([" first ", "", "second ", "  "], ["first", "second"]),
         (["first, second", "third"], ["first", "second", "third"]),
         (["", "  "], []),
@@ -274,6 +268,7 @@ def test_playlist_uses_the_same_ids_as_upload(
     assert loaded.youtube.playlist == source
     with patch.dict(os.environ, {}, clear=True):
         config.apply_config_to_env(loaded)
+        assert os.environ[config.ENV_YOUTUBE_PLAYLIST] == ",".join(source)
         assert resolve_playlist_ids(None) == expected
         assert config.get_default_youtube_playlist() == expected
         assert resolve_playlist_ids(["explicit"]) == ["explicit"]
