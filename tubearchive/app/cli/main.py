@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 @contextmanager
 def database_session() -> Iterator[sqlite3.Connection]:
-    """기존 CLI처럼 with 진입 시점에 초기화 함수를 조회한다."""
+    """with 진입 시 이 모듈의 init_database를 조회해 테스트에서 교체한 함수도 반영한다."""
     with _database_session(connect=init_database) as conn:
         yield conn
 

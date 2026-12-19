@@ -279,7 +279,8 @@ class FFmpegExecutor:
         # 음수 타임스탬프 방지 (concat 병합 시 PTS 불연속 해결)
         cmd.extend(["-avoid_negative_ts", "make_zero"])
 
-        # apad는 영상 필터 없이도 무한히 이어진다. 무음 생성과 기존 믹싱의 종료 조건은 유지한다.
+        # apad와 anullsrc는 무한히 이어지므로 영상 끝에서 출력을 멈춘다.
+        # amix는 영상 필터를 지정했을 때만 더 짧은 스트림에 맞춰 종료한다.
         if pad_external_audio or (
             (not has_audio or mix_audio) and (filter_complex or video_filter)
         ):

@@ -704,7 +704,7 @@ def _record_merged_jobs(
         try:
             scan.check_sources()
         except OSError, ValueError:
-            # 병합은 끝났으나 원본이 교체됐다. 다음 실행에서 이전 변환본을 재사용하지 않는다.
+            # 원본이 바뀌었거나 확인할 수 없으면 지문 없이 병합만 기록해 변환본 재사용을 막는다.
             _mark_transcoding_jobs_merged(merged_outputs, fingerprints={})
             raise
         fingerprints = {
