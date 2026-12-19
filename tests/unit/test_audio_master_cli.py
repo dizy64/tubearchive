@@ -555,3 +555,113 @@ def test_master_rejects_unknown_home_directory(
     ):
         main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("case", ["table-array", "nul", "huge", "missing", "directory", "empty"])
+def test_bad_explicit_config_cannot_start_an_ordinary_job(case, master_paths, tmp_path):
+    config = tmp_path / "job.toml"
+    header = "[[general]]" if case == "table-array" else "[general]"
+    master = str(master_paths[0]) + ("\0unsafe" if case == "nul" else "")
+    text = (
+        f"{header}\naudio_master={json.dumps(master)}\n"
+        f"audio_master_manifest={json.dumps(str(master_paths[1]))}\n"
+    )
+    if case == "huge":
+        text += "fade_duration=" + "9" * 400
+    if case == "directory":
+        config.mkdir()
+    elif case != "missing":
+        config.write_text(text)
+    with (
+        patch("sys.argv", ["tubearchive", "--config", "" if case == "empty" else str(config)]),
+        patch("tubearchive.app.cli.main.run_pipeline", return_value=Path("out.mp4")) as pipeline,
+        patch("tubearchive.app.cli.main.run_hooks") as hooks,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    pipeline.assert_not_called()
+    hooks.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("--output", ""),
+        ("-o", "  "),
+        ("--output-dir", ""),
+        ("--output", "out.mov"),
+        ("--output", "~tubearchive-nonexistent-home-12345/out.mp4"),
+        ("--output-dir", "~tubearchive-nonexistent-home-12345"),
+        ("--output", "file/out.mp4"),
+    ],
+)
+def test_invalid_master_destination_rejected_even_in_dry_run(
+    master_paths, tmp_path, monkeypatch, option, value
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "file").touch()
+    argv = ["tubearchive", *_arguments(master_paths), "--dry-run", option, value]
+    with (
+        patch("sys.argv", argv),
+        patch("tubearchive.app.cli.main.run_pipeline") as pipeline,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize("flag", ["--json", "--csv"])
+def test_orphan_master_export_is_an_option_error(master_paths, flag):
+    with (
+        patch("sys.argv", ["tubearchive", *_arguments(master_paths), flag]),
+        patch("tubearchive.app.cli.main.run_pipeline") as pipeline,
+        patch("tubearchive.app.cli.main.run_hooks") as hooks,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    pipeline.assert_not_called()
+    hooks.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--config", "job.toml"],
+        [".", "--config=job.toml"],
+        [".", "--config"],
+        ["--config", "absent"],
+    ],
+)
+def test_tui_cannot_ignore_explicit_master_or_missing_config(
+    arguments, tmp_path, master_paths, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "job.toml").write_text(
+        f'[general]\naudio_master="{master_paths[0]}"\naudio_master_manifest="{master_paths[1]}"'
+    )
+    with (
+        patch("sys.argv", ["tubearchive", "tui", *arguments]),
+        patch("tubearchive.app.tui.launch_tui") as launch,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 2
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "arguments", [["--config=job.toml", "clips"], ["clips", "--config", "job.toml"]]
+)
+def test_tui_explicit_ordinary_config_keeps_initial_path(arguments, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "job.toml").write_text("[general]\nparallel = 3")
+    with (
+        patch("sys.argv", ["tubearchive", "tui", *arguments]),
+        patch("tubearchive.app.tui.launch_tui") as launch,
+    ):
+        main()
+    assert launch.call_args.kwargs["initial_path"] == "clips"
+    assert launch.call_args.kwargs["config"].general.parallel == 3

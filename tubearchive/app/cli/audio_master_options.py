@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from tubearchive import config
+from tubearchive.app.queries.catalog import normalize_status_filter
 
 _ALLOWED_OPTIONS = frozenset(
     {
@@ -234,6 +235,14 @@ def validate_audio_master_options(
         raise ValueError("--audio-master conflicts with --parallel")
     if getattr(args, "period", None) is not None and not getattr(args, "stats", False):
         raise ValueError("--audio-master: --period requires --stats")
+    if (getattr(args, "json", False) or getattr(args, "csv", False)) and not (
+        args.catalog
+        or args.search is not None
+        or args.device is not None
+        or normalize_status_filter(args.status) is not None
+        or (args.json and (args.project_list or args.project_detail is not None))
+    ):
+        raise ValueError("--audio-master: --json/--csv requires a compatible query")
     for option in sorted(provided_options - _ALLOWED_OPTIONS):
         raise ValueError(f"--audio-master conflicts with {option}")
     # Python 호출자가 Namespace를 직접 만들 때도 활성 부수효과는 거부한다.

@@ -240,28 +240,40 @@ def validate_args(
         args, provided_options=provided_options, hooks=hooks
     )
 
+    def expand_path(value: str, option: str) -> Path:
+        if audio_master is not None and not value.strip():
+            raise ValueError(f"--audio-master: empty path for {option}")
+        try:
+            return Path(value).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Cannot expand path for {option}") from exc
+
     # targets 검증
     targets: list[Path] = []
     if not args.targets:
         targets = [Path.cwd()]
     else:
         for target in args.targets:
-            path = Path(target).expanduser()
+            path = expand_path(target, "target")
             if not path.exists():
                 raise FileNotFoundError(f"Target not found: {target}")
             targets.append(path)
 
     # output 검증
     output: Path | None = None
-    if args.output:
-        output = Path(args.output).expanduser()
+    if args.output or (audio_master is not None and args.output is not None):
+        output = expand_path(args.output, "--output")
+        if audio_master is not None and (
+            output.suffix.lower() != ".mp4" or not output.parent.is_dir()
+        ):
+            raise ValueError("--audio-master: --output requires an MP4 in an existing directory")
         if not output.parent.exists():
             raise FileNotFoundError(f"Output directory not found: {output.parent}")
 
     # output_dir 검증 (CLI 인자 > 환경 변수 > None)
     output_dir: Path | None = None
-    if args.output_dir:
-        output_dir = Path(args.output_dir).expanduser()
+    if args.output_dir or (audio_master is not None and args.output_dir is not None):
+        output_dir = expand_path(args.output_dir, "--output-dir")
         if not output_dir.is_dir():
             raise FileNotFoundError(f"Output directory not found: {args.output_dir}")
     else:

@@ -18,6 +18,7 @@ import contextlib
 import logging
 import math
 import os
+import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
@@ -817,7 +818,7 @@ def _validate_master_config(raw: dict[str, object]) -> None:
         valid = (
             isinstance(value, bool)
             if location in bool_fields
-            else (isinstance(value, str) and bool(value.strip()))
+            else (isinstance(value, str) and bool(value.strip()) and "\x00" not in value)
         )
         if not valid:
             raise ValueError(f"--audio-master: invalid config value at {location}")
@@ -845,8 +846,7 @@ def _validate_master_config(raw: dict[str, object]) -> None:
         if value is not None and (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or not minimum <= value <= maximum
+            or not minimum <= value <= min(maximum, sys.float_info.max)
             or (location == "general.silence_min_duration" and value == 0)
         ):
             raise ValueError(f"--audio-master: invalid config value at {location}")
@@ -869,7 +869,11 @@ def _validate_master_config(raw: dict[str, object]) -> None:
 
 
 def load_config(
-    path: Path | None = None, *, strict_audio_master: bool = False, strict_read: bool = False
+    path: Path | None = None,
+    *,
+    strict_audio_master: bool = False,
+    strict_read: bool = False,
+    required: bool = False,
 ) -> AppConfig:
     """
     TOML 설정 파일 로드.
@@ -878,6 +882,7 @@ def load_config(
         path: 설정 파일 경로 (None이면 기본 경로 사용)
         strict_audio_master: 명시적 master 요청은 설정값과 상충 옵션을 엄격히 검사한다.
         strict_read: 파일을 읽거나 파싱하지 못하면 빈 설정으로 계속하지 않는다.
+        required: 실행 시 명시한 설정 파일은 생략할 수 없다.
 
     Returns:
         파일이 없으면 빈 AppConfig, 있으면 파싱한 설정
@@ -885,6 +890,8 @@ def load_config(
     config_path = path or get_default_config_path()
 
     if not config_path.is_file():
+        if required or (strict_read and (config_path.exists() or config_path.is_symlink())):
+            raise ValueError("--config: 설정 파일을 찾을 수 없거나 일반 파일이 아닙니다.")
         return AppConfig()
 
     try:
@@ -906,8 +913,12 @@ def load_config(
         return AppConfig()
 
     general_data = raw.get("general", {})
-    config_master = isinstance(general_data, dict) and any(
-        key in general_data for key in ("audio_master", "audio_master_manifest")
+    # [[general]] 오타로 master 요청이 사라져 일반 병합에 진입하지 않게 한다.
+    sections = general_data if isinstance(general_data, list) else [general_data]
+    config_master = any(
+        isinstance(section, dict)
+        and ("audio_master" in section or "audio_master_manifest" in section)
+        for section in sections
     )
     if strict_audio_master or config_master:
         _validate_master_config(raw)

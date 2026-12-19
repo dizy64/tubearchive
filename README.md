@@ -588,6 +588,8 @@ tubearchive --init-config
 tubearchive --config /path/to/config.toml ~/Videos/
 ```
 
+기본 설정 파일이 없으면 기본값을 사용합니다. CLI와 TUI에서 `--config`로 직접 지정한 파일이 없거나 설정 파일의 문법·인코딩이 잘못된 경우에는 처리를 시작하지 않습니다.
+
 설정 파일 예시:
 
 ```toml

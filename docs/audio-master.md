@@ -11,9 +11,9 @@ uv run tubearchive video.mp4 --audio-master master.wav \
   --audio-master-manifest master.recordersync.json --output final.mp4 --dry-run
 ```
 
-`--dry-run`은 경로 존재와 옵션 충돌만 검증한다. PCM 내용, manifest fingerprint, 영상 길이와 인코딩 결과 검증은 처리 단계의 책임이다. media를 읽거나 출력 파일을 만들지 않은 상태의 dry-run 성공을 완성 MP4 검증으로 간주하지 않는다.
+`--dry-run`은 경로 존재, MP4 출력 경로 형식과 옵션 충돌을 검증한다. PCM 내용, manifest fingerprint, 영상 길이와 인코딩 결과 검증은 처리 단계의 책임이다. media를 읽거나 출력 파일을 만들지 않은 상태의 dry-run 성공을 완성 MP4 검증으로 간주하지 않는다.
 
-두 경로는 `TUBEARCHIVE_AUDIO_MASTER`, `TUBEARCHIVE_AUDIO_MASTER_MANIFEST` 환경변수 또는 아래 설정으로 전달할 수 있다. CLI와 TUI는 기존 설정 파일의 문법이나 인코딩이 잘못된 경우 실행을 중단한다. 설정 파일에서만 지정한 마스터를 놓치고 일반 처리를 실행하는 일을 막기 위해서다. 각 경로의 우선순위는 CLI > 환경변수 > config이며 서로 다른 출처에서 한쪽씩 지정해도 최종 쌍을 검증한다.
+두 경로는 `TUBEARCHIVE_AUDIO_MASTER`, `TUBEARCHIVE_AUDIO_MASTER_MANIFEST` 환경변수 또는 아래 설정으로 전달할 수 있다. 기본 설정 파일은 없어도 된다. CLI와 TUI는 `--config`로 지정한 파일이 없거나 설정 파일의 문법·인코딩이 잘못된 경우 실행을 중단한다. 설정 파일에서만 지정한 마스터를 놓치고 일반 처리를 실행하는 일을 막기 위해서다. 각 경로의 우선순위는 CLI > 환경변수 > config이며 서로 다른 출처에서 한쪽씩 지정해도 최종 쌍을 검증한다.
 
 ```toml
 [general]

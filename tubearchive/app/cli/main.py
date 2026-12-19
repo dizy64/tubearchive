@@ -17,6 +17,7 @@
     - ``--setup-youtube`` / ``--youtube-auth``: 인증 관리
 """
 
+import argparse
 import logging
 import sqlite3
 import subprocess
@@ -36,6 +37,7 @@ from tubearchive.app.queries.catalog import (
     normalize_status_filter,
 )
 from tubearchive.config import (
+    AppConfig,
     apply_config_to_env,
     get_default_config_path,
     load_config,
@@ -285,6 +287,16 @@ from tubearchive.app.cli.youtube import (  # noqa: E402
 from tubearchive.domain.models.clip import ClipInfo  # noqa: E402, F401
 
 
+def _read_cli_config(value: str | None, *, master: bool = False) -> tuple[Path, AppConfig]:
+    try:
+        config_path = get_default_config_path() if value is None else Path(value).expanduser()
+    except RuntimeError as exc:
+        raise ValueError("--config: 설정 파일 경로를 확인하세요.") from exc
+    return config_path, load_config(
+        config_path, strict_audio_master=master, strict_read=True, required=value is not None
+    )
+
+
 def main() -> None:
     """CLI 진입점.
 
@@ -300,33 +312,30 @@ def main() -> None:
             create_parser().parse_args([])
         ):
             create_parser().error("--audio-master is CLI-only and is not supported by tui")
-        path_arg = sys.argv[2] if len(sys.argv) > 2 else None
-        has_config_flag = len(sys.argv) > 3 and sys.argv[3] == "--config"
-        tui_config_path = Path(sys.argv[4]) if has_config_flag else get_default_config_path()
+        tui_parser = argparse.ArgumentParser(prog="tubearchive tui", allow_abbrev=False)
+        tui_parser.add_argument("path", nargs="?", help="처음 열 영상 폴더")
+        tui_parser.add_argument("--config", metavar="PATH", help="사용할 설정 파일")
+        tui_args = tui_parser.parse_args(sys.argv[2:])
         try:
-            tui_config = load_config(tui_config_path, strict_read=True)
+            _, tui_config = _read_cli_config(tui_args.config)
         except ValueError as exc:
-            create_parser().error(str(exc))
+            tui_parser.error(str(exc))
         if (
             tui_config.general.audio_master is not None
             or tui_config.general.audio_master_manifest is not None
         ):
             create_parser().error("--audio-master is CLI-only and is not supported by tui")
         apply_config_to_env(tui_config)
-        launch_tui(initial_path=path_arg, config=tui_config)
+        launch_tui(initial_path=tui_args.path, config=tui_config)
         return
 
     parser = create_parser()
     args = parser.parse_args()
 
     # 설정 파일 로드 및 환경변수 적용
-    config_path = Path(args.config) if args.config else get_default_config_path()
     master_mode = audio_master_requested(args)
     try:
-        if master_mode and args.config and not config_path.is_file():
-            raise ValueError("--audio-master: config file does not exist")
-        # TOML을 파싱하지 못하면 파일에서만 지정한 master 요청도 감지할 수 없다.
-        config = load_config(config_path, strict_audio_master=master_mode, strict_read=True)
+        config_path, config = _read_cli_config(args.config, master=master_mode)
     except ValueError as exc:
         parser.error(str(exc))
     if (

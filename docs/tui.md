@@ -13,6 +13,9 @@ tubearchive tui
 # 특정 촬영 폴더를 열어서 시작
 tubearchive tui ~/Videos/Trip2026/
 
+# 기존 설정 파일 지정
+tubearchive tui ~/Videos/Trip2026/ --config /path/to/config.toml
+
 # 개발 환경에서 실행
 uv run tubearchive tui ~/Videos/Trip2026/
 ```
