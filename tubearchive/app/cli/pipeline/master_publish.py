@@ -50,7 +50,10 @@ class Publication:
     def publish(self, source: Path, destination: Path) -> None:
         if destination.parent != self._staging.parent:
             raise ValueError("audio-master publication directory changed")
-        pinned, identity = self._staging.pin_for_publication(source)
+        with self._staging.pin_for_publication(source) as (reference, identity):
+            self._link(reference, destination, identity)
+
+    def _link(self, reference: str, destination: Path, identity: FileState) -> None:
         # staging 정리 후 commit이나 rollback을 할 때도 같은 부모 디렉터리를 사용한다.
         descriptor = os.dup(self._staging.parent_fd)
         try:
@@ -67,26 +70,13 @@ class Publication:
         # Keep the directory fd for link AND rollback, even if its pathname is swapped.
         self._owned.append((destination, descriptor, identity))
         try:
-            os.link(
-                pinned,
-                destination.name,
-                src_dir_fd=self._staging.directory_fd,
-                dst_dir_fd=descriptor,
-                follow_symlinks=False,
-            )
+            # Linux에서는 /proc/self/fd를 역참조해야 하므로 linkat에 대상 폴더 fd를 준다.
+            os.link(reference, destination.name, dst_dir_fd=descriptor, follow_symlinks=True)
         except FileExistsError:
             # A competing same-inode link belongs to its creator, not this failed call.
             self._owned.pop()
             os.close(descriptor)
             raise
-        # 최종 link 도중 pin이 교체됐다면 새 파일을 성공으로 채택하지 않는다.
-        # 양쪽이 여전히 같은 inode일 때만 방금 만든 별칭을 회수 대상으로 등록한다.
-        current = os.stat(pinned, dir_fd=self._staging.directory_fd, follow_symlinks=False)
-        if file_state(current)[:2] != identity[:2]:
-            linked = os.stat(destination.name, dir_fd=descriptor, follow_symlinks=False)
-            if os.path.samestat(current, linked):
-                self._owned[-1] = destination, descriptor, file_state(linked)
-            raise ValueError("audio-master publication source changed")
         self._verify_link(destination, descriptor, identity)
         os.fsync(descriptor)
 

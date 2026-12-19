@@ -242,7 +242,7 @@ def test_link_time_source_replacement_cannot_leave_a_foreign_result(tmp_path, mo
         source = staging.write_text(name, "trusted", encoding="ascii")
 
         def change_source(src, dst, **kwargs):
-            if src == name:
+            if dst == final.name:
                 replacement.replace(source)
             link(src, dst, **kwargs)
 
@@ -256,22 +256,21 @@ def test_link_time_source_replacement_cannot_leave_a_foreign_result(tmp_path, mo
 
 @pytest.mark.parametrize("final_name", ["final.mp4", "final.audio-master.json"])
 @pytest.mark.parametrize("replace_destination", [False, True])
-def test_last_link_rolls_back_only_its_alias_if_private_link_changes(
+def test_last_link_rolls_back_only_its_alias_if_private_file_changes(
     tmp_path, monkeypatch, final_name, replace_destination
 ):
     final = tmp_path / final_name
     link = os.link
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"private replacement")
-    changed = None
+    moved = tmp_path / "saved"
     with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
         source = staging.write_text("original", "trusted", encoding="ascii")
 
         def change_at_link(src, dst, **kwargs):
-            nonlocal changed
             if dst == final.name:
-                changed = staging.path / src
-                replacement.replace(changed)
+                source.rename(moved)
+                replacement.replace(source)
             link(src, dst, **kwargs)
             if dst == final.name and replace_destination:
                 final.unlink()
@@ -280,8 +279,80 @@ def test_last_link_rolls_back_only_its_alias_if_private_link_changes(
         monkeypatch.setattr(os, "link", change_at_link)
         with pytest.raises(ValueError, match="changed"), Publication(staging) as publication:
             publication.publish(source, final)
-    assert changed is not None and changed.read_bytes() == b"private replacement"
+    assert source.read_bytes() == b"private replacement"
+    assert moved.read_bytes() == b"trusted"
     if replace_destination:
         assert final.read_bytes() == b"separate external result"
     else:
         assert not final.exists()
+
+
+@pytest.mark.parametrize("final_name", ["final.mp4", "final.audio-master.json"])
+def test_external_hardlinks_after_publication_are_not_adopted(tmp_path, monkeypatch, final_name):
+    final = tmp_path / final_name
+    link = os.link
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        source = staging.write_text("original", "trusted", encoding="ascii")
+
+        def replace_after_link(src, dst, **kwargs):
+            link(src, dst, **kwargs)
+            if dst == final.name:
+                final.unlink()
+                final.write_bytes(b"external")
+                source.unlink()
+                link(final, source)
+
+        monkeypatch.setattr(os, "link", replace_after_link)
+        with pytest.raises(ValueError, match="changed"), Publication(staging) as publication:
+            publication.publish(source, final)
+    assert source.read_bytes() == b"external"
+    assert final.read_bytes() == b"external" and source.samefile(final)
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_renamed_source_links_only_the_verified_inode(tmp_path, monkeypatch, interrupt):
+    link = os.link
+    final = tmp_path / "final.mp4"
+    moved = tmp_path / "saved"
+    observed = []
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        source = staging.write_text("candidate.mp4", "trusted", encoding="ascii")
+
+        def rename_before_link(src, dst, **kwargs):
+            if dst == final.name:
+                source.rename(moved)
+                source.write_bytes(b"external")
+            link(src, dst, **kwargs)
+            if dst == final.name:
+                observed.append(final.read_bytes())
+                if interrupt:
+                    raise KeyboardInterrupt
+
+        monkeypatch.setattr(os, "link", rename_before_link)
+        error = KeyboardInterrupt if interrupt else ValueError
+        with pytest.raises(error), Publication(staging) as publication:
+            publication.publish(source, final)
+    assert source.read_bytes() == b"external"
+    assert observed == [b"trusted"]
+    assert not final.exists()
+    assert moved.read_bytes() == b"trusted"
+
+
+def test_unavailable_file_reference_cannot_fall_back_to_filename(tmp_path, monkeypatch, stage):
+    staging, source = stage(tmp_path)
+    final = tmp_path / "final.mp4"
+    original = os.stat
+
+    def unavailable(path, *args, **kwargs):
+        if str(path).startswith(("/.vol/", "/proc/self/fd/")):
+            raise FileNotFoundError("no stable file reference")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unavailable)
+    with (
+        pytest.raises(FileNotFoundError, match="stable file reference"),
+        Publication(staging) as tx,
+    ):
+        tx.publish(source, final)
+    assert not final.exists()
+    assert source.read_bytes() == b"new"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -118,8 +119,9 @@ class MasterStaging:
                 os.close(descriptor)
         self.assert_location()
 
-    def pin_for_publication(self, source: Path) -> tuple[str, FileState]:
-        """생성 완료 시 기록한 파일을 같은 작업 폴더에서 다시 확인하고 동기화한다."""
+    @contextmanager
+    def pin_for_publication(self, source: Path) -> Iterator[tuple[str, FileState]]:
+        """연결이 끝날 때까지 검증한 파일을 열어 두고 같은 파일의 참조만 허용한다."""
         self.assert_location()
         expected = self._files.get(source.name)
         if source.parent != self.path or expected is None:
@@ -131,29 +133,25 @@ class MasterStaging:
             if not stat.S_ISREG(current.st_mode) or file_state(current) != expected:
                 raise ValueError("audio-master publication source changed")
             os.fsync(descriptor)
+            # link 직전 이름이 바뀔 수 있다. 검증한 inode가 아닌 경로로 폴백하지 않는다.
+            if sys.platform == "darwin":
+                reference = f"/.vol/{current.st_dev}/{current.st_ino}"
+            elif sys.platform == "linux":
+                reference = f"/proc/self/fd/{descriptor}"
+            else:
+                raise OSError("audio-master needs file identity links on macOS or Linux")
+            if not os.path.samestat(Path(reference).stat(), current):
+                raise ValueError("audio-master publication source reference changed")
+            try:
+                yield reference, expected
+                entry = os.stat(source.name, dir_fd=self.directory_fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise ValueError("audio-master publication source changed") from exc
+            if file_state(entry) != expected:
+                raise ValueError("audio-master publication source changed")
+            self.assert_location()
         finally:
             os.close(descriptor)
-        # 원래 이름이 link 직전에 바뀌더라도 검증되지 않은 파일이 최종 경로에
-        # 연결되지 않도록 private 폴더 안에서 별도 이름에 고정하고 다시 검사한다.
-        name = ".publish-" + secrets.token_hex(16)
-        self._declare_output(name)
-        self._files[name] = expected
-        try:
-            os.link(
-                source.name,
-                name,
-                src_dir_fd=self.directory_fd,
-                dst_dir_fd=self.directory_fd,
-                follow_symlinks=False,
-            )
-        except FileExistsError:
-            del self._files[name]
-            raise
-        pinned = os.stat(name, dir_fd=self.directory_fd, follow_symlinks=False)
-        if not stat.S_ISREG(pinned.st_mode) or file_state(pinned) != expected:
-            raise ValueError("audio-master publication source changed")
-        self.assert_location()
-        return name, expected
 
     def remove(self, name: str) -> None:
         """조립 clip/첫 후보는 완료 뒤 캡처한 동일 파일일 때만 회수한다."""
