@@ -41,6 +41,7 @@ from tubearchive.infra.ffmpeg.effects import (
     create_vidstab_transform_filter,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
+from tubearchive.infra.ffmpeg.parsers import is_vidstab_fileformat_unsupported
 from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR, EncodingProfile, get_fallback_profile
 from tubearchive.shared.progress import ProgressInfo
 
@@ -126,12 +127,6 @@ def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | N
         return None
 
     return str(resolved)
-
-
-def _is_vidstab_fileformat_unsupported(error: FFmpegError) -> bool:
-    """vidstabdetect의 fileformat 옵션 미지원 오류인지 판별한다."""
-    err_text = f"{error}\n{error.stderr or ''}".lower()
-    return "fileformat" in err_text and "option not found" in err_text
 
 
 class Transcoder:
@@ -378,7 +373,7 @@ class Transcoder:
         try:
             self.executor.run_analysis(cmd)
         except FFmpegError as e:
-            if not _is_vidstab_fileformat_unsupported(e):
+            if not is_vidstab_fileformat_unsupported(str(e), e.stderr):
                 raise
 
             # FFmpeg/vidstab 버전에 따라 fileformat 옵션이 없을 수 있으므로

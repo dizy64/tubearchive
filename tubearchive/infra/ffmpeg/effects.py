@@ -17,15 +17,25 @@
 
 from __future__ import annotations
 
-import json
-import math
-import re
-from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
 from tubearchive.infra.ffmpeg.constants import WB_DEVICE_DEFAULTS, WB_PRESETS  # noqa: F401
+
+# 기존 effects import를 사용하는 호출자도 동일한 결과 타입과 파서를 받는다.
+from tubearchive.infra.ffmpeg.parsers import (
+    LoudnormAnalysis as LoudnormAnalysis,
+)
+from tubearchive.infra.ffmpeg.parsers import (
+    SilenceSegment as SilenceSegment,
+)
+from tubearchive.infra.ffmpeg.parsers import (
+    parse_loudnorm_stats as parse_loudnorm_stats,
+)
+from tubearchive.infra.ffmpeg.parsers import (
+    parse_silence_segments as parse_silence_segments,
+)
 
 # HDR 색공간 식별자 (FFmpeg color_transfer 값)
 HDR_TRANSFER_HLG = "arib-std-b67"
@@ -436,17 +446,6 @@ def create_silence_remove_filter(
     )
 
 
-@dataclass(frozen=True)
-class LoudnormAnalysis:
-    """EBU R128 loudnorm 1st pass 분석 결과."""
-
-    input_i: float
-    input_tp: float
-    input_lra: float
-    input_thresh: float
-    target_offset: float
-
-
 def create_loudnorm_analysis_filter(
     target_i: float = LOUDNORM_TARGET_I,
     target_tp: float = LOUDNORM_TARGET_TP,
@@ -472,112 +471,6 @@ def create_loudnorm_filter(
         f":offset={analysis.target_offset}"
         f":linear=true"
     )
-
-
-_LOUDNORM_JSON_PATTERN = re.compile(
-    r"\[Parsed_loudnorm.*?\].*?(\{.*?\})",
-    re.DOTALL,
-)
-
-# 무음 구간 감지를 위한 정규표현식 패턴
-_SILENCE_START_PATTERN = re.compile(r"silence_start:\s*([0-9.]+)")
-_SILENCE_END_PATTERN = re.compile(r"silence_end:\s*([0-9.]+)")
-
-
-@dataclass(frozen=True)
-class SilenceSegment:
-    """무음 구간 정보."""
-
-    start: float
-    """무음 구간 시작 시간 (초)."""
-    end: float
-    """무음 구간 종료 시간 (초)."""
-    duration: float
-    """무음 구간 길이 (초)."""
-
-
-def parse_loudnorm_stats(ffmpeg_output: str) -> LoudnormAnalysis:
-    """FFmpeg stderr에서 loudnorm JSON 블록을 추출하여 파싱한다.
-
-    Args:
-        ffmpeg_output: FFmpeg 프로세스의 stderr 전체 출력
-
-    Returns:
-        LoudnormAnalysis 분석 결과
-
-    Raises:
-        ValueError: JSON 블록을 찾을 수 없거나 파싱 실패
-    """
-    match = _LOUDNORM_JSON_PATTERN.search(ffmpeg_output)
-    if not match:
-        raise ValueError("loudnorm JSON block not found in FFmpeg output")
-
-    try:
-        data = json.loads(match.group(1))
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Failed to parse loudnorm JSON: {e}") from e
-
-    try:
-        analysis = LoudnormAnalysis(
-            input_i=float(data["input_i"]),
-            input_tp=float(data["input_tp"]),
-            input_lra=float(data["input_lra"]),
-            input_thresh=float(data["input_thresh"]),
-            target_offset=float(data["target_offset"]),
-        )
-    except (KeyError, ValueError) as e:
-        raise ValueError(f"Invalid loudnorm analysis data: {e}") from e
-
-    # 무음/혼합(오디오+무음) 오디오는 측정값에 inf/-inf 또는 NaN을 만들 수 있다.
-    # 완전 무음이면 input_i/input_tp가 -inf, 오디오+무음 혼합이면 input_i/tp는
-    # 유한해도 target_offset이 inf가 될 수 있다. 어느 값이든 비유한이면 2nd pass
-    # loudnorm 필터가 유효 범위([-99, 0]/[-99, 99])를 벗어나 실패하므로 차단한다.
-    if not all(
-        math.isfinite(value)
-        for value in (
-            analysis.input_i,
-            analysis.input_tp,
-            analysis.input_lra,
-            analysis.input_thresh,
-            analysis.target_offset,
-        )
-    ):
-        raise ValueError(
-            "Detected silent or degenerate audio (non-finite loudnorm measurements), "
-            "skipping loudnorm normalization"
-        )
-
-    return analysis
-
-
-def parse_silence_segments(ffmpeg_output: str) -> list[SilenceSegment]:
-    """FFmpeg stderr에서 silencedetect 로그를 파싱하여 무음 구간 리스트를 반환한다.
-
-    Args:
-        ffmpeg_output: FFmpeg 프로세스의 stderr 전체 출력
-
-    Returns:
-        무음 구간 리스트 (SilenceSegment)
-    """
-    segments: list[SilenceSegment] = []
-    current_start: float | None = None
-
-    for line in ffmpeg_output.split("\n"):
-        # silence_start 매칭
-        start_match = _SILENCE_START_PATTERN.search(line)
-        if start_match:
-            current_start = float(start_match.group(1))
-            continue
-
-        # silence_end 매칭
-        end_match = _SILENCE_END_PATTERN.search(line)
-        if end_match and current_start is not None:
-            end = float(end_match.group(1))
-            duration = end - current_start
-            segments.append(SilenceSegment(start=current_start, end=end, duration=duration))
-            current_start = None
-
-    return segments
 
 
 def create_bgm_filter(
