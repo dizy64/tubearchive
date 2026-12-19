@@ -57,15 +57,18 @@ class ResumeManager:
         self.job_repo.mark_processing(job_id, output_path)
         return job_id
 
-    def save_progress(self, job_id: int, progress: int) -> None:
+    def save_progress(
+        self, job_id: int, progress: int, *, expected_path: Path | None = None
+    ) -> None:
         """
         진행률 저장.
 
         Args:
             job_id: 작업 ID
             progress: 진행률 (0-100)
+            expected_path: 이번 실행에서 사용하는 변환 경로
         """
-        self.job_repo.update_progress(job_id, progress)
+        self.job_repo.update_progress(job_id, progress, expected_path=expected_path)
 
     def set_temp_file(self, job_id: int, temp_path: Path) -> None:
         """

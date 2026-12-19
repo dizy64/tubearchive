@@ -202,7 +202,7 @@ class Transcoder:
             except sqlite3.Error:
                 logger.error("Could not record failure for transcoding job %s", job_id)
             raise
-        self.job_repo.mark_completed(job_id, output_path)
+        self.job_repo.mark_completed(job_id, output_path, require_current=True)
 
     def _build_transcode_cmd(
         self,
@@ -275,6 +275,7 @@ class Transcoder:
         cmd: list[str],
         duration: float,
         job_id: int,
+        output_path: Path,
         progress_info_callback: Callable[[ProgressInfo], None] | None,
     ) -> None:
         """FFmpeg를 실행하고 진행률을 DB와 UI에 동시 보고한다.
@@ -286,12 +287,13 @@ class Transcoder:
             cmd: FFmpeg 명령어 인자 리스트.
             duration: 영상 총 길이 (초). 진행률 퍼센트 계산에 사용.
             job_id: ``transcoding_jobs`` 테이블의 작업 ID (진행률 저장용).
+            output_path: 현재 실행의 변환 경로.
             progress_info_callback: UI 진행률 업데이트 콜백 (선택).
         """
         if progress_info_callback:
 
             def on_progress_info(info: ProgressInfo) -> None:
-                self.resume_mgr.save_progress(job_id, info.percent)
+                self.resume_mgr.save_progress(job_id, info.percent, expected_path=output_path)
                 progress_info_callback(info)
 
             self.executor.run(cmd, duration, progress_info_callback=on_progress_info)
@@ -299,7 +301,9 @@ class Transcoder:
             self.executor.run(
                 cmd,
                 duration,
-                lambda percent: self.resume_mgr.save_progress(job_id, percent),
+                lambda percent: self.resume_mgr.save_progress(
+                    job_id, percent, expected_path=output_path
+                ),
             )
 
     # ---------- 공개 API ----------
@@ -624,7 +628,11 @@ class Transcoder:
                             external_audio_duration,
                         )
                         self._run_transcode(
-                            cmd, metadata.duration_seconds, job_id, progress_info_callback
+                            cmd,
+                            metadata.duration_seconds,
+                            job_id,
+                            output_path,
+                            progress_info_callback,
                         )
                     except FFmpegError as exc:
                         if retries_left:

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from tubearchive.domain.models.video import VideoFile, VideoMetadata
 
 
 @pytest.fixture
@@ -54,8 +56,6 @@ class TestTranscoderMetadataReuse:
 
     @pytest.fixture
     def video_file(self, tmp_path: Path) -> MagicMock:
-        from tubearchive.domain.models.video import VideoFile
-
         vf = MagicMock(spec=VideoFile)
         vf.path = tmp_path / "test_video.mp4"
         return vf
@@ -237,8 +237,6 @@ class TestTranscoderVidstab:
     @pytest.fixture
     def video_file(self, tmp_path: Path) -> MagicMock:
         """VideoFile mock."""
-        from tubearchive.domain.models.video import VideoFile
-
         vf = MagicMock(spec=VideoFile)
         vf.path = tmp_path / "test_video.mp4"
         return vf
@@ -1091,28 +1089,9 @@ class TestTranscoderFallback:
         mock_transcoder.job_repo.mark_completed.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("failure", "error"),
-    [
-        ("missing_lut", FileNotFoundError),
-        ("invalid_lut", ValueError),
-        ("retry_filter", FileNotFoundError),
-        ("command", ValueError),
-        ("interrupt", KeyboardInterrupt),
-    ],
-)
-def test_job_state_after_transcode_error(
-    tmp_path: Path,
-    failure: str,
-    error: type[BaseException],
-) -> None:
-    """필터 구성과 재시도 오류는 실패로 남기고 사용자 중단만 재개한다."""
+@pytest.fixture
+def source_clip(tmp_path: Path) -> tuple[VideoFile, VideoMetadata]:
     from datetime import datetime
-
-    from tubearchive.domain.media.transcoder import Transcoder
-    from tubearchive.domain.models.job import JobStatus
-    from tubearchive.domain.models.video import VideoFile, VideoMetadata
-    from tubearchive.infra.ffmpeg.executor import FFmpegError
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"original")
@@ -1131,6 +1110,32 @@ def test_job_state_after_transcode_error(
         color_transfer=None,
         color_primaries=None,
     )
+    return video, metadata
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("missing_lut", FileNotFoundError),
+        ("invalid_lut", ValueError),
+        ("file_bytes", FileNotFoundError),
+        ("retry_filter", FileNotFoundError),
+        ("command", ValueError),
+        ("interrupt", KeyboardInterrupt),
+    ],
+)
+def test_job_state_after_transcode_error(
+    tmp_path: Path,
+    source_clip: tuple[VideoFile, VideoMetadata],
+    failure: str,
+    error: type[BaseException],
+) -> None:
+    """필터 구성과 재시도 오류는 실패로 남기고 사용자 중단만 재개한다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    video, metadata = source_clip
     lut = tmp_path / ("unsupported.txt" if failure == "invalid_lut" else "valid.cube")
     lut.touch()
     db = tmp_path / "job.db"
@@ -1138,6 +1143,7 @@ def test_job_state_after_transcode_error(
         patch("tubearchive.domain.media.transcoder.FFmpegExecutor") as executor,
         Transcoder(db, tmp_path) as transcoder,
     ):
+        video_id = transcoder.register_video(video, metadata)
         if failure == "missing_lut":
             lut.unlink()
         elif failure == "retry_filter":
@@ -1147,6 +1153,10 @@ def test_job_state_after_transcode_error(
                 raise FFmpegError("No such filter: drawtext")
 
             executor.return_value.run.side_effect = fail_drawtext
+        elif failure == "file_bytes":
+            executor.return_value.build_transcode_command.side_effect = FileNotFoundError(
+                "bad_\udc80.cube"
+            )
         elif failure == "command":
             executor.return_value.build_transcode_command.side_effect = ValueError("bad command")
         elif failure == "interrupt":
@@ -1167,14 +1177,56 @@ def test_job_state_after_transcode_error(
         patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
         Transcoder(db, tmp_path) as check,
     ):
-        (job,) = check.job_repo.get_by_video_id(1)
+        (job,) = check.job_repo.get_by_video_id(video_id)
         if failure == "interrupt":
             assert job.status == JobStatus.PROCESSING
             assert job.error_message is None
-            assert check.resume_mgr.get_or_create_job(1) == job.id
+            assert check.resume_mgr.get_or_create_job(video_id) == job.id
         else:
             assert job.status == JobStatus.FAILED
-            assert job.error_message == str(caught.value)
+            if failure == "file_bytes":
+                assert job.error_message == r"bad_\udc80.cube"
+            else:
+                assert job.error_message == str(caught.value)
             assert job.completed_at is not None
-            assert check.resume_mgr.get_or_create_job(1) != job.id
-    assert source.read_bytes() == b"original"
+            assert check.resume_mgr.get_or_create_job(video_id) != job.id
+    assert video.path.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("newer_failed", [True, False])
+def test_stale_transcode_cannot_update_resumed_job(
+    tmp_path: Path,
+    source_clip: tuple[VideoFile, VideoMetadata],
+    newer_failed: bool,
+) -> None:
+    """첫 변환의 진행이나 완료가 다른 디렉터리에서 재개한 작업을 덮지 않는다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    video, metadata = source_clip
+    db = tmp_path / "shared.db"
+    new_output = tmp_path / "new" / "transcoded_1.mp4"
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+        Transcoder(db, tmp_path / "first") as first,
+        Transcoder(db, new_output.parent) as newer,
+    ):
+        video_id = first.register_video(video, metadata)
+
+        def supersede(cmd: list[str], duration: float, progress: Callable[[int], None]) -> None:
+            job_id = newer.resume_mgr.prepare_transcode(video_id, new_output)
+            newer.resume_mgr.save_progress(job_id, 20)
+            if newer_failed:
+                newer.job_repo.mark_failed(job_id, "invalid LUT", expected_path=new_output)
+            progress(85)
+
+        first.executor.run.side_effect = supersede
+        with pytest.raises(RuntimeError, match="superseded"):
+            first.transcode_video(video, metadata=metadata)
+        with pytest.raises(RuntimeError, match="No completed transcode"):
+            _ = first.completed_job_id
+        (job,) = newer.job_repo.get_by_video_id(video_id)
+        assert job.status == (JobStatus.FAILED if newer_failed else JobStatus.PROCESSING)
+        assert job.temp_file_path == new_output
+        assert job.progress_percent == 20
+        assert job.error_message == ("invalid LUT" if newer_failed else None)
