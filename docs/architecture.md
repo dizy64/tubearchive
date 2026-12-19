@@ -55,9 +55,10 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `TranscodeResult`: 단일 트랜스코딩 결과 (frozen dataclass)
 - `ClipInfo`: NamedTuple (name, duration, device, shot_time) — 클립 메타데이터
 - `_can_skip_transcoding()`: 모든 입력이 PROFILE_SDR과 정합하면 트랜스코딩 스킵 판정. `tuple[bool, str, dict[Path, VideoMetadata]]` 반환 — skip여부, 이유, metadata_cache
-  - 스킵 조건: HEVC p010le, 29.97fps, 3840×2160, BT.709, AAC 48kHz, 단일 오디오 트랙, 균질 SAR, 필터 없음(LUT/vidstab/denoise/template 등 비활성)
+  - 모든 입력이 HEVC 10비트 4:2:0, 29.97fps, 3840×2160, BT.709 SDR, 제한 범위(`color_range=tv`) 등 출력 조건에 맞고 필터와 템플릿이 비활성일 때만 재인코딩을 생략한다. SAR은 모두 `1:1`이거나 모두 미보고 상태여야 하며, 오디오가 있으면 단일 AAC 48kHz 트랙이어야 한다.
+  - 전체 범위(`pc`)나 범위를 확인할 수 없는 입력이 하나라도 있으면 모든 클립을 재인코딩한다. 입력 범위는 FFmpeg가 프레임에서 읽고, `scale`의 `out_range=tv`로 화소값을 변환한다. FFmpeg 6.0에서 해상도와 픽셀 포맷이 그대로인 경우 `-color_range tv`만 지정하면 태그만 바뀔 수 있다.
   - 비스킵도 cache 반환 → non-skip 경로에서 ffprobe 재호출 생략
-- `_run_skip_transcoding()`: 스킵 경로 — stream-copy concat 직행, DB에 COMPLETED 즉시 기록
+- `_run_skip_transcoding()`은 원본 경로를 DB에 `COMPLETED`로 기록하고 복사 병합을 진행한다. 병합이 중단된 뒤 재인코딩이 필요해지면 이 원본 경로는 변환 결과로 재사용하지 않는다.
 - `_apply_post_merge_loudnorm()`: 병합된 영상 전체에 EBU R128 loudnorm 2-pass 적용. `-c:v copy`로 비디오 stream copy + 오디오만 AAC 재인코딩. 오디오 없음·분석 실패 시 원본 경로 그대로 반환(graceful)
 - `_link_merge_job_to_project()`: 병합 결과를 프로젝트에 연결 (없으면 자동 생성, 날짜 범위 갱신)
 - `_get_or_create_project_playlist()`: 프로젝트 플레이리스트 자동 생성/재사용
@@ -194,9 +195,9 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `--thumbnail-at`으로 커스텀 시점, `--thumbnail-quality`로 품질 조절
 
 **infra/ffmpeg/profiles.py**: 메타데이터 기반 프로파일
-- `PROFILE_SDR`: BT.709 (기본, concat 호환성용). 트랜스코딩 스킵 판정의 기준 프로파일 — `hevc` 코덱, `p010le`/`yuv420p10le`(10-bit 4:2:0), `29.97fps(30000/1001)`, `3840×2160`, `aac 48kHz`와 일치하면 스킵 가능
+- `PROFILE_SDR`은 BT.709 제한 범위(`tv`)를 사용한다. 재인코딩 생략 판정에서 `p010le`과 `yuv420p10le` 모두 10비트 4:2:0으로 인정한다.
 - `PROFILE_HDR_HLG/PQ`: BT.2020 (현재 미사용, SDR 통일)
-- 모든 프로파일: `p010le`, `29.97fps`, `50Mbps`
+- VideoToolbox는 `p010le`, libx265 폴백은 `yuv420p10le`로 인코딩한다. 두 경로 모두 `30000/1001`fps, `50Mbps`를 사용한다.
 
 **domain/media/archiver.py**: 원본 파일 아카이브 관리
 - `ArchivePolicy`: 아카이브 정책 열거형 (KEEP/MOVE/DELETE)
@@ -247,6 +248,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 **domain/media/detector.py**: 영상 메타데이터 감지
 - `detect_metadata()`: ffprobe 서브프로세스 → `VideoMetadata` 반환 (해상도/코덱/fps/픽셀포맷/색공간/길이/비트레이트 + 오디오 스트림 정보)
   - 오디오 필드: `audio_codec`, `audio_sample_rate`, `audio_channels` (첫 번째 스트림), `audio_stream_count` (전체 개수)
+  - 영상 스트림의 `color_range`를 읽고, 필드가 없으면 `None`으로 유지한다.
   - SAR: `0:1` 또는 미감지 시 `None`으로 정규화
 - exiftool을 통한 GPS 좌표 파싱 (ISO6709 / lat-lon 태그 형식 지원)
 - 기기 모델 감지: iPhone/GoPro/DJI는 ffprobe 태그로, Nikon·Canon·Sony 등은 exiftool MakerNote로 추출
