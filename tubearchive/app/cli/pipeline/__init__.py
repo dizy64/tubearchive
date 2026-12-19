@@ -648,7 +648,7 @@ def _merge_videos(
         [r.output_path for r in results],
         output_path,
         overwrite=overwrite,
-        source_sizes={v.path: v.size_bytes for v in assembly.video_files},
+        originals={v.path: v for v in assembly.video_files},
     )
     logger.info(f"Final output: {final_path}")
     context.check_cancelled()
