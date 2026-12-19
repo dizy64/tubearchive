@@ -542,7 +542,7 @@ class ConfigDefaults[T]:
             return self.fallback
         try:
             return self.parse(raw)
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             logger.warning("%s 값 오류, 기본값 사용", self.env_key)
             return self.fallback
 
@@ -688,14 +688,14 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
     yt = doc["youtube"]
 
     if config.youtube.upload_privacy is not None:
-        yt["upload_privacy"] = config.youtube.upload_privacy  # type: ignore[index]
-    elif "upload_privacy" in yt:  # type: ignore[operator]
-        del yt["upload_privacy"]  # type: ignore[union-attr]
+        yt["upload_privacy"] = config.youtube.upload_privacy
+    elif "upload_privacy" in yt:
+        del yt["upload_privacy"]
 
     arr = tomlkit.array()
     for pid in config.youtube.playlist:
         arr.append(pid)
-    yt["playlist"] = arr  # type: ignore[index]
+    yt["playlist"] = arr
 
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".config_", suffix=".toml")
     try:

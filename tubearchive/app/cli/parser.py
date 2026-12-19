@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable
 from datetime import datetime
 from typing import overload
 
@@ -47,12 +47,12 @@ class CLIArgumentParser(argparse.ArgumentParser):
 
     @overload
     def parse_known_args(
-        self, args: Sequence[str] | None = None, namespace: None = None
+        self, args: Iterable[str] | None = None, namespace: None = None
     ) -> tuple[argparse.Namespace, list[str]]: ...
 
     @overload
     def parse_known_args[NamespaceType](
-        self, args: Sequence[str] | None, namespace: NamespaceType
+        self, args: Iterable[str] | None, namespace: NamespaceType
     ) -> tuple[NamespaceType, list[str]]: ...
 
     @overload
@@ -61,7 +61,7 @@ class CLIArgumentParser(argparse.ArgumentParser):
     ) -> tuple[NamespaceType, list[str]]: ...
 
     def parse_known_args(
-        self, args: Sequence[str] | None = None, namespace: object = None
+        self, args: Iterable[str] | None = None, namespace: object = None
     ) -> tuple[object, list[str]]:
         argv = list(args) if args is not None else sys.argv[1:]
         parsed = super().parse_known_args(argv, namespace)

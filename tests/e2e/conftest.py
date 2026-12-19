@@ -353,7 +353,7 @@ def has_vidstab_filter() -> bool:
             timeout=10,
         )
         return "vidstab" in result.stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except FileNotFoundError, subprocess.TimeoutExpired:
         return False
 
 

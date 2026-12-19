@@ -93,11 +93,10 @@ class Archiver:
                     self._record_history(video_id, "move", original_path, destination_path)
                     stats.moved += 1
                     logger.info("이동 완료: %s → %s", original_path, destination_path)
-                elif self.policy == ArchivePolicy.DELETE:
-                    if self._delete_file(original_path):
-                        self._record_history(video_id, "delete", original_path, None)
-                        stats.deleted += 1
-                        logger.info("삭제 완료: %s", original_path)
+                elif self.policy == ArchivePolicy.DELETE and self._delete_file(original_path):
+                    self._record_history(video_id, "delete", original_path, None)
+                    stats.deleted += 1
+                    logger.info("삭제 완료: %s", original_path)
             except Exception:
                 logger.exception("아카이브 실패: %s", original_path)
                 stats.failed += 1

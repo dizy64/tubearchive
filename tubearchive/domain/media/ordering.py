@@ -178,7 +178,7 @@ def interactive_reorder(
     while True:
         try:
             user_input = input_fn("순서 편집> ").strip()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError, KeyboardInterrupt:
             print("\n편집 취소, 원본 순서 유지")
             return list(videos)
 
@@ -248,7 +248,7 @@ def _default_input(prompt: str) -> str:
         )
         if result.returncode == 0:
             return result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         pass
 
     return input().strip()

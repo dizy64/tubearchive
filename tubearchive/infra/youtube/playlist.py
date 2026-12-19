@@ -232,6 +232,6 @@ def select_playlist_interactive(
             print(f"  1~{len(playlists)} 또는 0을 입력하세요.")
         except ValueError:
             print("  숫자를 입력하세요.")
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt, EOFError:
             print("\n취소됨")
             return []
