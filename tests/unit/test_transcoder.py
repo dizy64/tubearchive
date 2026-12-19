@@ -1027,3 +1027,33 @@ class TestTranscoderFallback:
 
         mock_transcoder.job_repo.mark_completed.assert_not_called()
         mock_transcoder.job_repo.mark_failed.assert_called_once_with(1, str(retry_error))
+
+    def test_last_attempt_preserves_ffmpeg_error_even_if_drawtext_retry_is_available(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+    ) -> None:
+        """폴백 프로파일도 하드웨어 인코더인 경우 마지막 오류를 다른 예외로 바꾸지 않는다."""
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+        from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR
+
+        last = FFmpegError("No such filter: drawtext")
+        mock_transcoder.executor.run.side_effect = [
+            FFmpegError("first encoder failed"),
+            FFmpegError("second encoder failed"),
+            last,
+        ]
+        with (
+            patch(
+                "tubearchive.domain.media.transcoder.get_fallback_profile", return_value=PROFILE_SDR
+            ),
+            pytest.raises(FFmpegError) as raised,
+        ):
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, watermark_text="2026.03.03"
+            )
+        assert raised.value is last
+        assert mock_transcoder.executor.run.call_count == 3
+        mock_transcoder.job_repo.mark_failed.assert_called_once_with(1, str(last))
+        mock_transcoder.job_repo.mark_completed.assert_not_called()

@@ -353,6 +353,7 @@ class TestResumeManager:
         job_repo.mark_completed(old, old_output)
         new = job_repo.create(sample_video_id)
         job_repo.update_status(new, later)
+        assert not resume_mgr.is_video_processed(sample_video_id)
         assert resume_mgr.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
         next_id = resume_mgr.get_or_create_job(sample_video_id)
         if later == JobStatus.PROCESSING:

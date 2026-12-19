@@ -15,6 +15,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from warnings import deprecated
 
 from tubearchive.domain.models.job import (
     BackupHistory,
@@ -424,9 +425,10 @@ class TranscodingJobRepository:
             )
         return cursor.rowcount
 
+    @deprecated("병합한 작업 ID와 경로를 mark_merged_results()에 전달하세요.", category=None)
     def mark_merged_by_video_ids(self, video_ids: list[int]) -> int:
         """
-        여러 영상의 completed 트랜스코딩 작업을 merged로 일괄 업데이트.
+        이전 호출 호환용. 같은 영상의 모든 완료 기록을 바꾸므로 병합에 사용하지 않는다.
 
         Args:
             video_ids: 영상 ID 목록

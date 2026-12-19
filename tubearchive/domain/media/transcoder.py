@@ -597,8 +597,9 @@ class Transcoder:
             watermark_enabled = bool(watermark_text)
             filters = _build_filters(transform, watermark_enabled)
             profile = PROFILE_SDR
-            # 워터마크 제거와 인코더 전환은 각각 한 번만 가능하다.
-            for attempt in range(3):
+            # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
+            retries_left = 2
+            while True:
                 try:
                     cmd = self._build_transcode_cmd(
                         video_file,
@@ -618,22 +619,23 @@ class Transcoder:
                         cmd, metadata.duration_seconds, job_id, progress_info_callback
                     )
                 except FFmpegError as exc:
-                    if watermark_enabled and is_missing_drawtext_filter(str(exc), exc.stderr):
-                        logger.warning("drawtext unavailable, retrying without watermark")
-                        watermark_enabled = False
-                        filters = _build_filters(transform, False)
-                    elif "videotoolbox" in profile.video_codec.lower() and attempt < 2:
-                        logger.warning("VideoToolbox failed, trying libx265 fallback")
-                        profile = get_fallback_profile()
-                    else:
-                        self.job_repo.mark_failed(job_id, str(exc))
-                        raise
-                else:
-                    self.job_repo.mark_completed(job_id, output_path)
-                    logger.info("Transcoding completed with %s: %s", profile.name, output_path)
-                    self._completed_job_id = job_id
-                    return output_path, video_id, silence_segments
-        raise AssertionError("Transcoding retry limit exhausted")
+                    if retries_left:
+                        retries_left -= 1
+                        if watermark_enabled and is_missing_drawtext_filter(str(exc), exc.stderr):
+                            logger.warning("drawtext unavailable, retrying without watermark")
+                            watermark_enabled = False
+                            filters = _build_filters(transform, False)
+                            continue
+                        if "videotoolbox" in profile.video_codec.lower():
+                            logger.warning("VideoToolbox failed, trying libx265 fallback")
+                            profile = get_fallback_profile()
+                            continue
+                    self.job_repo.mark_failed(job_id, str(exc))
+                    raise
+                self.job_repo.mark_completed(job_id, output_path)
+                logger.info("Transcoding completed with %s: %s", profile.name, output_path)
+                self._completed_job_id = job_id
+                return output_path, video_id, silence_segments
 
     def close(self) -> None:
         """리소스 정리."""

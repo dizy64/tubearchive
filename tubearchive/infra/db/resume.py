@@ -7,6 +7,7 @@
 import logging
 import sqlite3
 from pathlib import Path
+from warnings import deprecated
 
 from tubearchive.domain.models.job import JobStatus, TranscodingJob
 from tubearchive.infra.db.repository import TranscodingJobRepository
@@ -120,8 +121,9 @@ class ResumeManager:
         )
         self.conn.commit()
 
+    @deprecated("변환본을 재사용할 수 있는지는 find_existing_result()로 확인하세요.", category=None)
     def is_video_processed(self, video_id: int) -> bool:
-        """최신 작업이 병합 전 변환 완료 상태인지 확인한다."""
+        """이전 호출 호환용. 최신 작업의 상태만 확인하며 변환본의 존재를 보장하지 않는다."""
         job = self.job_repo.get_latest_by_video_id(video_id)
         return job is not None and job.status == JobStatus.COMPLETED
 
