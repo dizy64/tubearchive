@@ -627,7 +627,7 @@ tubearchive --config /path/to/config.toml ~/Videos/
 # client_secrets = "~/.tubearchive/client_secrets.json"
 # token = "~/.tubearchive/youtube_token.json"
 # playlist = ["PLxxxxxxxx"]
-# upload_chunk_mb = "single"            # 단일 요청 또는 1–512 MiB
+# upload_chunk_mb = "single"            # 단일 요청 또는 1 MiB 이상
 # upload_privacy = "unlisted"           # public/unlisted/private
 
 [hooks]
@@ -864,7 +864,7 @@ tubearchive --split-duration 1h --upload ~/Videos/
 | `--upload-title TITLE` | 직접 입력한 제목을 그대로 사용 (분할 시 파트 번호 추가) | 파일명 또는 디렉토리명 |
 | `--set-thumbnail PATH` | 업로드 썸네일 이미지 경로 (jpg/jpeg/png) | - |
 | `--upload-privacy` | 공개 설정 (public/unlisted/private) | unlisted |
-| `--upload-chunk` | 단일 요청(`single`) 또는 청크 크기(1–512 MiB) | `single` |
+| `--upload-chunk` | 단일 요청(`single`) 또는 청크 크기(1 MiB 이상) | `single` |
 | `--playlist ID` | 업로드 후 플레이리스트에 추가 (여러 번 사용 가능) | - |
 | `--list-playlists` | 내 플레이리스트 목록 조회 | - |
 
@@ -872,7 +872,7 @@ tubearchive --split-duration 1h --upload ~/Videos/
 
 #### 전송 방식 선택
 
-기본값은 단일 요청(`single`)입니다. 정상 전송 시 세션을 만든 뒤 영상 본문을 한 번의 요청으로 스트리밍합니다. 파일 전체를 메모리에 올리지 않습니다. 청크마다 서버의 수신 확인을 받으려면 `tubearchive --upload-only video.mp4 --upload-chunk 512`처럼 크기를 지정하세요. 두 방식 모두 영상 한 편으로 게시됩니다.
+기본값은 단일 요청(`single`)입니다. 정상 전송 시 세션을 만든 뒤 영상 본문을 한 번의 요청으로 스트리밍합니다. 파일 전체를 메모리에 올리지 않습니다. 청크마다 서버의 수신 확인을 받으려면 `tubearchive --upload-only video.mp4 --upload-chunk 1024`처럼 MiB 단위로 1 이상의 정수를 지정하세요. 청크 크기가 파일 크기 이상이면 본문을 한 번에 전송합니다. 두 방식 모두 영상 한 편으로 게시됩니다.
 
 CLI 옵션, 환경변수, 설정 파일 순으로 우선합니다. 기존 설정에 청크 크기를 지정했다면 그대로 적용됩니다. 이번 업로드만 단일 요청으로 보내려면 `--upload-chunk single`을 지정하세요.
 
@@ -960,7 +960,7 @@ tubearchive ~/Videos/ --upload
 | `TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS` | OAuth 클라이언트 시크릿 경로 | `~/.tubearchive/client_secrets.json` |
 | `TUBEARCHIVE_YOUTUBE_TOKEN` | OAuth 토큰 저장 경로 | `~/.tubearchive/youtube_token.json` |
 | `TUBEARCHIVE_YOUTUBE_PLAYLIST` | 기본 플레이리스트 ID (쉼표로 여러 개 지정) | - |
-| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 단일 요청(`single`) 또는 청크 크기(1–512 MiB) | `single` |
+| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 단일 요청(`single`) 또는 청크 크기(1 MiB 이상) | `single` |
 
 ```bash
 # 환경 변수 설정 (~/.zshrc 또는 ~/.bashrc에 추가)

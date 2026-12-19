@@ -25,14 +25,14 @@ def test_chunk_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv(ENV_UPLOAD_CHUNK_MB, raising=False)
     assert get_chunk_size() == -1
     config = tmp_path / "config.toml"
-    config.write_text("[youtube]\nupload_chunk_mb = 512\n")
+    config.write_text("[youtube]\nupload_chunk_mb = 10240\n")
     with patch.dict("os.environ"):
         apply_config_to_env(load_config(config))
-        assert get_chunk_size() == 512 * 1024**2
+        assert get_chunk_size() == 10240 * 1024**2
         assert get_chunk_size(64) == 64 * 1024**2
-        os.environ[ENV_UPLOAD_CHUNK_MB] = "256"
+        os.environ[ENV_UPLOAD_CHUNK_MB] = "1024"
         apply_config_to_env(load_config(config))
-        assert get_chunk_size() == 256 * 1024**2
+        assert get_chunk_size() == 1024 * 1024**2
         args = create_parser().parse_args(["--upload-chunk", "single"])
         assert get_chunk_size(args.upload_chunk) == -1
 
@@ -45,7 +45,7 @@ def test_upload_chunk_schema(
 
     config = tmp_path / "config.toml"
     config.write_text(f"youtube.upload_chunk_mb = {json.dumps(value)}")
-    expected = value if value in ("single", 256, 512) else None
+    expected = value if value in ("single", 256, 512, 513) else None
     assert load_config(config).youtube.upload_chunk_mb == expected
     monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, str(value))
     read = ConfigDefaults[UploadChunk | None].bind(YouTubeConfig, "upload_chunk_mb")
@@ -157,7 +157,13 @@ def test_repeated_disconnect_is_bounded(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("single", 1_234_567), ("1", 1024**2), ("512", 512 * 1024**2), ("513", 512 * 1024**2)],
+    [
+        ("single", 1_234_567),
+        ("1", 1024**2),
+        ("512", 512 * 1024**2),
+        ("513", 513 * 1024**2),
+        ("0", 1024**2),
+    ],
 )
 def test_media_without_callback(tmp_path: Path, value: str, expected: int) -> None:
     video = tmp_path / "video.mp4"
@@ -171,6 +177,34 @@ def test_media_without_callback(tmp_path: Path, value: str, expected: int) -> No
     assert media.resumable()
     assert media.chunksize() == expected
     assert media.stream().closed
+
+
+@pytest.mark.parametrize("chunk_mb", [1024, 10240])
+def test_large_chunk_request_ranges(tmp_path: Path, chunk_mb: int) -> None:
+    """실제 Google 클라이언트가 파일 끝까지만 요청하는지 본문 전송 없이 확인한다."""
+    video = tmp_path / "video.mp4"
+    gib = 1024**3
+    size = gib + 123
+    with video.open("wb") as stream:
+        stream.truncate(size)
+    ranges = []
+
+    def respond(uri, method, body=None, headers=None, **kwargs):
+        if method == "POST":
+            return Response({"status": 200, "location": "https://example.invalid/session"}), b""
+        assert method == "PUT"
+        ranges.append(headers["Content-Range"])
+        if len(ranges) == 1 and chunk_mb == 1024:
+            return Response({"status": 308, "range": f"bytes=0-{gib - 1}"}), b""
+        return Response({"status": 200}), b'{"id": "video-id"}'
+
+    service = build("youtube", "v3", http=SimpleNamespace(request=respond), static_discovery=True)
+    args = create_parser().parse_args(["--upload-chunk", str(chunk_mb)])
+    YouTubeUploader(service, chunk_mb=args.upload_chunk).upload(video, "공연")
+    if chunk_mb == 1024:
+        assert ranges == [f"bytes 0-{gib - 1}/{size}", f"bytes {gib}-{size - 1}/{size}"]
+    else:
+        assert ranges == [f"bytes 0-{size - 1}/{size}"]
 
 
 def test_single_incomplete_response_cannot_loop_forever(tmp_path: Path) -> None:

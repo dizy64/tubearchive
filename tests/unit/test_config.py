@@ -965,12 +965,12 @@ general = "not a table"
 
         assert config.general == GeneralConfig()
 
-    def test_upload_chunk_mb_out_of_range(self, tmp_path: Path) -> None:
-        """upload_chunk_mb 범위 초과 → 경고 + None."""
+    def test_upload_chunk_mb_negative(self, tmp_path: Path) -> None:
+        """음수 청크 크기는 무시한다."""
         config_file = tmp_path / "config.toml"
         config_file.write_text("""\
 [youtube]
-upload_chunk_mb = 999
+upload_chunk_mb = -1
 """)
         config = load_config(config_file)
 
@@ -988,8 +988,8 @@ upload_chunk_mb = 0
         assert config.youtube.upload_chunk_mb is None
 
     def test_upload_chunk_mb_boundary_valid(self, tmp_path: Path) -> None:
-        """upload_chunk_mb 경계값 1, 512와 기존 256 정상."""
-        for val in (1, 256, 512):
+        """최솟값부터 이전 상한보다 큰 청크까지 허용한다."""
+        for val in (1, 256, 512, 999, 10240):
             config_file = tmp_path / "config.toml"
             config_file.write_text(f"""\
 [youtube]

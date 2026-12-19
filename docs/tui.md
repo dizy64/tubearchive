@@ -32,7 +32,7 @@ uv run tubearchive tui ~/Videos/Trip2026/
 
 ## YouTube 전송 방식
 
-기본값은 단일 요청(`single`)입니다. 청크 단위로 보내려면 `TUBEARCHIVE_UPLOAD_CHUNK_MB=512 tubearchive tui`로 시작하거나 설정 파일의 `[youtube]` 아래에 `upload_chunk_mb = 512`를 지정하세요. 1–512 MiB 중 선택할 수 있습니다. 단일 요청 진행률은 파일을 읽은 위치 기준이고, 영상 ID를 받은 뒤에만 완료로 표시합니다. YouTube 탭의 업로드 로그에서 전송 방식과 소요 시간, 평균 Mbps를 확인할 수 있습니다.
+기본값은 단일 요청(`single`)입니다. 청크 단위로 보내려면 `TUBEARCHIVE_UPLOAD_CHUNK_MB=512 tubearchive tui`로 시작하거나 설정 파일의 `[youtube]` 아래에 `upload_chunk_mb = 512`를 지정하세요. 청크 크기는 MiB 단위로 1 이상의 정수를 지정할 수 있습니다. 단일 요청 진행률은 파일을 읽은 위치 기준이고, 영상 ID를 받은 뒤에만 완료로 표시합니다. YouTube 탭의 업로드 로그에서 전송 방식과 소요 시간, 평균 Mbps를 확인할 수 있습니다.
 
 ## 단축키
 

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
-from tubearchive.config import ENV_UPLOAD_CHUNK_MB, MAX_CHUNK_MB, MIN_CHUNK_MB, UploadChunk
+from tubearchive.config import ENV_UPLOAD_CHUNK_MB, MIN_CHUNK_MB, UploadChunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ YOUTUBE_MAX_DURATION_HOURS = 12
 YOUTUBE_MAX_FILE_SIZE_BYTES = YOUTUBE_MAX_FILE_SIZE_GB * 1024 * 1024 * 1024
 YOUTUBE_MAX_DURATION_SECONDS = YOUTUBE_MAX_DURATION_HOURS * 60 * 60
 
-# 숫자 범위는 TubeArchive의 설정 정책이다. -1은 내부에서만 쓰는 단일 요청 표시다.
+# -1은 내부에서만 쓰는 단일 요청 표시다.
 SINGLE_REQUEST = -1
 
 # YouTube 카테고리 ID (https://developers.google.com/youtube/v3/docs/videoCategories)
@@ -110,13 +110,9 @@ def get_chunk_size(chunk_mb: UploadChunk | None = None) -> int:
             logger.warning("%s 값 오류, 기본값 single 사용", ENV_UPLOAD_CHUNK_MB)
             return SINGLE_REQUEST
 
-    # 범위 제한
     if chunk_mb < MIN_CHUNK_MB:
         logger.warning(f"Chunk size {chunk_mb} MiB too small, using {MIN_CHUNK_MB} MiB")
         chunk_mb = MIN_CHUNK_MB
-    elif chunk_mb > MAX_CHUNK_MB:
-        logger.warning(f"Chunk size {chunk_mb} MiB too large, using {MAX_CHUNK_MB} MiB")
-        chunk_mb = MAX_CHUNK_MB
 
     return chunk_mb * 1024 * 1024
 

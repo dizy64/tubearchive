@@ -216,7 +216,6 @@ class BGMConfig:
 
 type UploadChunk = int | Literal["single"]
 MIN_CHUNK_MB = 1
-MAX_CHUNK_MB = 512
 
 
 @dataclass(frozen=True)
@@ -228,7 +227,6 @@ class YouTubeConfig:
         None,
         ENV_UPLOAD_CHUNK_MB,
         minimum=MIN_CHUNK_MB,
-        maximum=MAX_CHUNK_MB,
         int_keywords=("single",),
     )
     upload_privacy: str | None = _setting(None, choices=("public", "unlisted", "private"))

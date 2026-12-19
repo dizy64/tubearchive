@@ -17,7 +17,6 @@ from tubearchive.config import (
     ENV_OUTPUT_DIR,
     ENV_PARALLEL,
     ENV_YOUTUBE_PLAYLIST,
-    MAX_CHUNK_MB,
     MIN_CHUNK_MB,
     UploadChunk,
 )
@@ -46,7 +45,7 @@ def _upload_chunk(value: str) -> UploadChunk:
         return int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(
-            f"{MIN_CHUNK_MB}-{MAX_CHUNK_MB} 사이의 정수 또는 single을 입력하세요."
+            f"{MIN_CHUNK_MB} 이상의 정수 또는 single을 입력하세요."
         ) from exc
 
 
@@ -247,7 +246,7 @@ def create_parser() -> CLIArgumentParser:
         type=_upload_chunk,
         default=None,
         metavar="MiB|single",
-        help=f"단일 요청(single) 또는 청크 크기({MIN_CHUNK_MB}-{MAX_CHUNK_MB} MiB), "
+        help=f"단일 요청(single) 또는 청크 크기(MiB 단위, {MIN_CHUNK_MB} 이상의 정수), "
         "환경변수: TUBEARCHIVE_UPLOAD_CHUNK_MB, 기본: single",
     )
 
