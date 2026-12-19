@@ -217,7 +217,8 @@ class FFmpegExecutor:
             audio_map = "0:a:0" if has_audio else "1:a:0"
 
         # 필터 및 스트림 매핑
-        if external_audio_path is not None and external_audio_mode == "mix" and has_audio:
+        mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
+        if mix_audio:
             base_video_filter = filter_complex or video_filter or "null"
             mixed_audio_chain = (
                 "[camera_a][external_a]amix=inputs=2:duration=first:"
@@ -254,7 +255,7 @@ class FFmpegExecutor:
 
         # 오디오 필터는 실제 오디오가 있을 때만 적용 (무음에는 불필요)
         effective_audio_filter = audio_filter
-        if external_audio_path is not None and external_audio_mode != "mix":
+        if external_audio_path is not None and not mix_audio:
             external_filters: list[str] = []
             if external_audio_tempo != 1.0:
                 external_filters.append(f"atempo={external_audio_tempo:g}")
@@ -266,7 +267,7 @@ class FFmpegExecutor:
         if (
             effective_audio_filter
             and (has_audio or external_audio_path is not None)
-            and external_audio_mode != "mix"
+            and not mix_audio
         ):
             cmd.extend(["-af", effective_audio_filter])
 
