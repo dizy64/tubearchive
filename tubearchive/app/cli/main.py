@@ -22,8 +22,8 @@ import logging
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -45,27 +45,19 @@ from tubearchive.config import (
     load_config,
 )
 from tubearchive.domain.media.hooks import HookContext, HookEvent, run_hooks
+from tubearchive.infra.db import database_session as _database_session
 from tubearchive.infra.db.repository import (
     MergeJobRepository,  # noqa: F401  # mock surface: pipeline.save_merge_job_to_db patches main.MergeJobRepository
 )
-from tubearchive.infra.db.schema import init_database as _init_database
+from tubearchive.infra.db.schema import init_database
 from tubearchive.shared.validators import ValidationError
 
 logger = logging.getLogger(__name__)
 
 
-# 호환성: 기존 테스트/모킹 코드에서 `tubearchive.app.cli.main.init_database`를 패치한다.
-init_database = _init_database
-
-
-@contextmanager
-def database_session() -> Iterator[sqlite3.Connection]:
-    """DB 연결을 열고 사용 후 반드시 close 한다."""
-    conn = init_database()
-    try:
-        yield conn
-    finally:
-        conn.close()
+def database_session() -> AbstractContextManager[sqlite3.Connection]:
+    """CLI의 기존 init_database 교체 지점은 유지하고 연결 관리는 DB 계층에 맡긴다."""
+    return _database_session(connect=init_database)
 
 
 def safe_input(prompt: str) -> str:
