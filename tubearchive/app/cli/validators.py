@@ -193,6 +193,29 @@ def direct_upload_if_single(args: ValidatedArgs) -> bool:
     )
 
 
+def _validate_watch_outputs(args: ValidatedArgs) -> None:
+    """감시 이벤트는 한 파일씩 처리하므로 원본 직접 전송 여부로 출력 위치를 판단한다."""
+    if args.detect_silence:
+        return
+
+    direct = direct_upload_if_single(args)
+    if not direct or args.split_duration or args.split_size:
+        directory = args.output.parent if args.output else args.output_dir or Path.cwd()
+        _check_watch_destination(args.watch_paths, directory)
+    if direct:
+        return
+
+    if args.timelapse_speed and args.output and args.output_dir:
+        _check_watch_destination(args.watch_paths, args.output_dir)
+    archive = args.archive_originals
+    if archive is None and get_default_archive_policy() == "move":
+        archive = get_default_archive_destination()
+    if archive is not None:
+        _check_watch_destination(args.watch_paths, archive)
+    if args.upload and args.output is not None:
+        raise ValueError("감시 업로드에서는 파일별로 출력하므로 --output-dir을 사용하세요.")
+
+
 def _resolve_set_thumbnail_path(
     set_thumbnail_arg: str | Path | None,
 ) -> Path | None:
@@ -649,19 +672,6 @@ def validate_args(
     timelapse_audio: bool = getattr(args, "timelapse_audio", False)
     timelapse_resolution: str | None = getattr(args, "timelapse_resolution", None)
 
-    if watch_mode and (split_duration or split_size or codec is not None):
-        _check_watch_destination(watch_paths, output.parent if output else output_dir or Path.cwd())
-        if codec is not None:
-            if timelapse_speed and output and output_dir:
-                _check_watch_destination(watch_paths, output_dir)
-            archive = archive_originals
-            if archive is None and get_default_archive_policy() == "move":
-                archive = get_default_archive_destination()
-            if archive is not None:
-                _check_watch_destination(watch_paths, archive)
-            if args.upload and output is not None:
-                raise ValueError("감시 업로드에서는 파일별로 출력하므로 --output-dir을 사용하세요.")
-
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)
     lut_path: Path | None = None
@@ -868,4 +878,6 @@ def validate_args(
         raise PresetError(
             "감시 중 원본 직접 업로드에는 프리셋이 적용되지 않습니다. --upload를 해제하세요."
         )
+    if watch_mode:
+        _validate_watch_outputs(validated)
     return validated

@@ -153,19 +153,40 @@ def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> N
     assert not direct_upload_if_single(args)
 
 
+@pytest.mark.parametrize(
+    ("codec", "options"),
+    [
+        ("hevc", ["--upload"]),
+        ("av1", ["--upload"]),
+        (None, ["--upload", "--external-audio", "rec.wav"]),
+        (None, ["--upload", "--template-intro", "intro.mp4"]),
+        (None, []),
+    ],
+)
 def test_watch_does_not_enqueue_converted_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str | None, options: list[str]
 ) -> None:
+    monkeypatch.chdir(tmp_path)
+    if codec is not None:
+        monkeypatch.setenv("TUBEARCHIVE_CODEC", codec)
     watch = tmp_path / "incoming"
     watch.mkdir()
-    monkeypatch.setenv("TUBEARCHIVE_CODEC", "av1")
+    (tmp_path / "rec.wav").touch()
+    (tmp_path / "intro.mp4").touch()
+    options = ["--watch", str(watch), *options]
     parse = create_parser().parse_args
     with pytest.raises(ValueError, match="감시 폴더 밖"):
-        validate_args(parse(["--watch", str(watch), "--upload", "--output-dir", str(watch)]))
-    validated = validate_args(
-        parse(["--watch", str(watch), "--upload", "--output-dir", str(tmp_path)])
+        validate_args(parse([*options, "--output-dir", str(watch)]))
+    validated = validate_args(parse([*options, "--output-dir", str(tmp_path)]))
+    assert validated.codec == codec
+    assert not direct_upload_if_single(validated)
+
+
+def test_watch_direct_upload_needs_no_separate_output(tmp_path: Path) -> None:
+    args = create_parser().parse_args(
+        ["--watch", str(tmp_path), "--upload", "--output-dir", str(tmp_path)]
     )
-    assert validated.codec == "av1"
+    assert direct_upload_if_single(validate_args(args))
 
 
 def test_invalid_codec_does_not_allow_original_upload(
@@ -246,13 +267,19 @@ def test_array_of_tables_cannot_mask_codec(tmp_path: Path) -> None:
         load_config(config)
 
 
-def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path) -> None:
+@pytest.mark.parametrize("option", ["--codec", "--external-audio", "--template-outro"])
+def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path, option: str) -> None:
     from tubearchive.app.cli.watch import _run_watch_pipeline
 
     watch = tmp_path / "incoming"
     watch.mkdir()
+    value = "vp9"
+    if option != "--codec":
+        extra = tmp_path / ("rec.wav" if option == "--external-audio" else "outro.mp4")
+        extra.touch()
+        value = str(extra)
     parsed = create_parser().parse_args(
-        ["--watch", str(watch), "--upload", "--codec", "vp9", "--output-dir", str(tmp_path)]
+        ["--watch", str(watch), "--upload", option, value, "--output-dir", str(tmp_path)]
     )
     with patch("tubearchive.app.cli.watch.run_pipeline", return_value=Path()) as run:
         for name in ("a.mp4", "가" * 83 + ".mp4"):
@@ -273,17 +300,24 @@ def test_watch_upload_rejects_fixed_output_before_monitoring(tmp_path: Path) -> 
         validate_args(parsed)
 
 
-def test_single_codec_upload_dry_run_reports_no_reuse(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("option", ["--codec", "--external-audio"])
+def test_single_converted_upload_dry_run_reports_no_reuse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str
 ) -> None:
     from tubearchive.app.cli.pipeline import _cmd_dry_run
 
     source = tmp_path / "one.mp4"
     source.touch()
+    value = "av1"
+    if option == "--external-audio":
+        audio = tmp_path / "rec.wav"
+        audio.touch()
+        value = str(audio)
     args = validate_args(
-        create_parser().parse_args([str(source), "--dry-run", "--upload", "--codec", "av1"])
+        create_parser().parse_args([str(source), "--dry-run", "--upload", option, value])
     )
     _cmd_dry_run(args)
     plan = capsys.readouterr().out
-    assert "Video codec: av1" in plan
+    if option == "--codec":
+        assert "Video codec: av1" in plan
     assert "Resume enabled: False" in plan

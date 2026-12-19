@@ -15,7 +15,7 @@ from uuid import uuid4
 from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.pipeline import _run_error_hook, run_pipeline
 from tubearchive.app.cli.upload import _upload_after_pipeline
-from tubearchive.app.cli.validators import ValidatedArgs, validate_args
+from tubearchive.app.cli.validators import ValidatedArgs, direct_upload_if_single, validate_args
 from tubearchive.config import HooksConfig, apply_config_to_env, load_config
 from tubearchive.shared.validators import VIDEO_EXTENSIONS, validate_output_path
 
@@ -100,7 +100,11 @@ def _run_watch_pipeline(
 ) -> None:
     """watch 이벤트가 들어온 단일 파일에 대해 파이프라인 1회 실행."""
     output = validated_args.output
-    if validated_args.upload and validated_args.codec:
+    if (
+        validated_args.upload
+        and not validated_args.detect_silence
+        and not direct_upload_if_single(validated_args)
+    ):
         # 전송에 실패한 결과를 다음 감시 이벤트가 덮어쓰지 않도록 한다.
         directory = validated_args.output_dir or Path.cwd()
         # UTF-8에서 문자당 최대 4바이트와 후처리용 접미사 공간을 남긴다.

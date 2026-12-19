@@ -583,7 +583,7 @@ def _scan_inputs(
 
 def _resume_disabled(args: ValidatedArgs, count: int) -> bool:
     # 같은 경로에 새 영상이 들어와도 이전 완료본이 전송되지 않도록 한다.
-    return args.no_resume or (args.upload and args.codec is not None and count == 1)
+    return args.no_resume or (args.upload and count == 1 and not direct_upload_if_single(args))
 
 
 def _run_transcoding(
