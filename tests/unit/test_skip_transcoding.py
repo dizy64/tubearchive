@@ -628,3 +628,56 @@ def test_stream_copy_rejected_completion_rolls_back_registration(
         assert TranscodingJobRepository(observer).count() == 0
         assert VideoRepository(observer).count() == 0
         assert video.path.is_file()
+
+
+@pytest.mark.parametrize("vfr_first", [False, True])
+def test_mixed_frame_rate_modes_block_copy_in_either_order(tmp_path: Path, vfr_first: bool) -> None:
+    files = [_make_video_file(tmp_path, name) for name in ("a.mp4", "b.mp4")]
+    metadata = [_profile_sdr_metadata(is_vfr=vfr) for vfr in (vfr_first, not vfr_first)]
+    with patch("tubearchive.app.cli.pipeline.transcode.detect_metadata", side_effect=metadata):
+        can_skip, _, cache = _can_skip_transcoding(
+            files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
+        )
+
+    assert not can_skip
+    assert [cache[v.path] for v in files] == metadata
+
+
+def test_long_audio_directory_does_not_trigger_candidate_search_for_template(
+    tmp_path: Path,
+) -> None:
+    from tubearchive.app.cli.pipeline import transcode
+    from tubearchive.app.cli.validators import ValidatedArgs
+    from tubearchive.domain.media.audio_sync import ExternalAudioSegment
+
+    intro = _make_video_file(tmp_path, "intro.mp4")
+    body = _make_video_file(tmp_path, "body.mp4")
+    segment = ExternalAudioSegment(tmp_path / "concert.wav", 12.0, 30.0, 0.95)
+    args = ValidatedArgs(
+        targets=[body.path],
+        output=None,
+        output_dir=None,
+        no_resume=False,
+        keep_temp=False,
+        dry_run=False,
+        external_audio_scope="long",
+        external_audio_dir=tmp_path,
+        sync_audio_clap=True,
+    )
+    opts = transcode._build_transcode_options(args, {}, {body.path: segment})
+    with patch.object(transcode, "Transcoder") as factory:
+        encode = factory.return_value.__enter__.return_value.transcode_video
+        encode.return_value = (tmp_path / "out.mp4", 1, [])
+        transcode._transcode_sequential(
+            [intro, body],
+            tmp_path,
+            opts,
+            metadata_cache={v.path: _profile_sdr_metadata() for v in (intro, body)},
+        )
+    template_args, body_args = [call.kwargs for call in encode.call_args_list]
+    assert template_args["external_audio_path"] is None
+    assert template_args["external_audio_dir"] is None
+    assert template_args["sync_audio_clap"] is False
+    assert body_args["external_audio_path"] == segment.path
+    assert body_args["external_audio_start"] == segment.start_seconds
+    assert body_args["sync_audio_clap"] is False

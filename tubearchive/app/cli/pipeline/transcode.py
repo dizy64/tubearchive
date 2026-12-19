@@ -134,22 +134,19 @@ def _build_transcode_options(
 ) -> TranscodeOptions:
     """``ValidatedArgs`` 와 사전 계산된 fade_map/외부 오디오 세그먼트로 트랜스코딩 옵션을 구성한다.
 
-    ``external_audio_scope == "long"`` 인 경우 단일 외부 오디오 경로(``external_audio_path``)는
-    클립별 ``external_audio_segments`` 로 대체되므로 ``None`` 으로 전달한다.
+    긴 녹음은 사전 분석한 구간만 사용한다. 구간이 없는 인트로·아웃트로에서
+    단일 WAV를 다시 찾거나 클랩 싱크를 적용하지 않는다.
     """
+    long_audio = validated_args.external_audio_scope == "long"
     return TranscodeOptions(
         no_resume=validated_args.no_resume,
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
-        external_audio_path=(
-            None
-            if validated_args.external_audio_scope == "long"
-            else validated_args.external_audio_path
-        ),
-        external_audio_dir=validated_args.external_audio_dir,
+        external_audio_path=None if long_audio else validated_args.external_audio_path,
+        external_audio_dir=None if long_audio else validated_args.external_audio_dir,
         external_audio_scope=validated_args.external_audio_scope,
         external_audio_segments=external_audio_segments,
-        sync_audio_clap=validated_args.sync_audio_clap,
+        sync_audio_clap=validated_args.sync_audio_clap and not long_audio,
         external_audio_drift_correction=validated_args.external_audio_drift_correction,
         external_audio_offset=validated_args.external_audio_offset,
         external_audio_mode=validated_args.external_audio_mode,
@@ -568,6 +565,7 @@ def _can_skip_transcoding(
         "audio_stream_count",
         "has_audio",
         "is_portrait",
+        "is_vfr",
     )
     # 메타데이터 단계까지 probe가 진행되면, 스킵 자격이 없더라도 일반 트랜스코딩
     # 경로(_transcode_parallel/sequential)에서 캐시를 재사용할 수 있도록 늘 동봉한다.
