@@ -92,7 +92,10 @@ def test_run_pipeline_context_none_is_backward_compat(tmp_path: Path) -> None:
         )
 
 
-def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_job", [False, True])
+def test_run_pipeline_notifier_called_on_merge(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, missing_job: bool
+) -> None:
     """context.notifier가 있으면 병합 완료 시 notify()가 호출된다."""
     from tubearchive.app.cli.pipeline import run_pipeline
 
@@ -131,6 +134,13 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
             silence_segments=[],
         )
         mock_tc.return_value = [fake_result]
+        if missing_job:
+            other = MagicMock()
+            other.path = tmp_path / "other.mov"
+            mock_scan.return_value.append(other)
+            mock_tc.return_value.append(
+                TranscodeResult(tmp_path / "other_tc.mp4", 42, fake_result.clip_info)
+            )
 
         merged = tmp_path / "out.mp4"
         merged.touch()
@@ -144,6 +154,8 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         args.keep_temp = False
         args.dry_run = False
         args.audio_master = None
+        args.external_audio_path = None
+        args.external_audio_dir = None
         args.detect_silence = False
         args.upload = False
         args.template_intro = None
@@ -175,6 +187,11 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
 
         run_pipeline(args, context=ctx)
         mark_merged.assert_called_once_with([(93, fake_result.output_path)])
+        messages = [msg for msg in caplog.messages if "missing job_id" in msg]
+        if missing_job:
+            assert len(messages) == 1 and "video_id=42" in messages[0]
+        else:
+            assert not messages
 
     mock_notifier.notify.assert_called()
 
