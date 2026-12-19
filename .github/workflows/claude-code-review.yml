@@ -7,7 +7,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  id-token: write
 
 concurrency:
   # 새 커밋이 올라오면 이전 HEAD의 리뷰를 취소해 총평이 최신 HEAD 기준으로만 갱신되게 한다.
@@ -23,6 +22,8 @@ jobs:
     env:
       # 저장소 변수 CLAUDE_MODEL이 있으면 그 모델을, 없으면 Opus 5.5를 사용한다. 새 모델은 워크플로 수정 없이 변수만 바꿔 적용한다.
       CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL || 'claude-opus-5-5' }}
+      # Claude가 실행하는 셸 명령의 환경에서 Claude 토큰을 지워, 프롬프트 주입이 토큰을 코멘트로 옮기지 못하게 한다.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
     steps:
       - name: Check Claude token
         env:
@@ -41,6 +42,8 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Claude GitHub App 토큰은 코드·워크플로 쓰기 권한까지 가지므로, 위 permissions로 제한한 워크플로 토큰을 쓴다. 코멘트 작성자는 github-actions[bot]이다.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
