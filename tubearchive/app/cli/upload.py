@@ -697,8 +697,8 @@ def _upload_after_pipeline(
             details = f"{target}\n공개 범위 {args.upload_privacy}"
             if project_name and merge_job_id is not None:
                 details += (
-                    f"\n프로젝트 재생목록 '{project_name}'에 추가합니다."
-                    " 목록이 없으면 영상 전송 전에 같은 공개 범위로 생성합니다."
+                    f"\n프로젝트 '{project_name}'에 연결된 경우 해당 재생목록에 추가합니다."
+                    " 목록이 없으면 영상 전송 전에 같은 공개 범위로 생성할 수 있습니다."
                 )
             answer = context.prompt(f"YouTube에 업로드할까요? (y/N)\n{details}")
             if answer.lower() not in ("y", "yes"):

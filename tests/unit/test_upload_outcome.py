@@ -411,7 +411,7 @@ def test_tui_confirmation_precedes_playlist_and_upload(video: Path, send: MagicM
         )
     message = prompt.call_args.args[0]
     assert video.name in message and "private" in message
-    assert "Concert" in message and "생성" in message
+    assert "Concert" in message and "연결된 경우" in message and "생성" in message
     playlists.assert_not_called()
     send.assert_not_called()
 
