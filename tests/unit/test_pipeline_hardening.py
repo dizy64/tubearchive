@@ -219,7 +219,9 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
     assert final_path.read_bytes() == b"burned"
 
 
-@pytest.mark.parametrize("source_state", ["unchanged", "replaced", "interrupted", "unstamped"])
+@pytest.mark.parametrize(
+    "source_state", ["unchanged", "replaced", "interrupted", "offline", "unstamped"]
+)
 def test_backup_copies_only_the_scanned_original(tmp_path: Path, source_state: str) -> None:
     from tubearchive.app.cli import pipeline
     from tubearchive.app.cli.duplicates import DuplicateScan, _stamp
@@ -256,11 +258,13 @@ def test_backup_copies_only_the_scanned_original(tmp_path: Path, source_state: s
             source.write_bytes(b"unrelated replacement")
         return BackupResult(source=path, remote="remote:video", success=True)
 
+    io_error = OSError(5, "I/O error", source)
+
     def stamp(path: Path) -> tuple[int, int, int, int]:
         nonlocal interrupted
-        if interrupted:
+        if interrupted or source_state == "offline":
             interrupted = False
-            raise OSError("temporary disconnect")
+            raise io_error
         return _stamp(path)
 
     interrupted = source_state == "interrupted"
@@ -278,8 +282,13 @@ def test_backup_copies_only_the_scanned_original(tmp_path: Path, source_state: s
         merger.return_value.merge.return_value = output
         executor.return_value.copy.side_effect = copy
         if source_state != "unchanged":
-            with pytest.raises(ValueError, match="원본"):
-                pipeline.run_pipeline(args)
+            if source_state in {"interrupted", "offline"}:
+                with pytest.raises(OSError) as error:
+                    pipeline.run_pipeline(args)
+                assert error.value is io_error
+            else:
+                with pytest.raises(ValueError, match="원본이 변경"):
+                    pipeline.run_pipeline(args)
             executor.return_value.copy.assert_called_once_with(output)
             archive.assert_not_called()
         else:

@@ -42,22 +42,23 @@ class DuplicateScan:
     retained: list[VideoFile] = field(default_factory=list)
     fingerprints: dict[Path, str] = field(default_factory=dict)
     stamps: dict[Path, tuple[int, int, int, int]] = field(default_factory=dict)
-    _unverified: Path | None = field(default=None, init=False)
+    _source_error: OSError | ValueError | None = field(default=None, init=False)
 
     def check_source(self, path: Path) -> None:
         """현재 파일이 스캔 당시의 원본인지 확인한다."""
         try:
             if _stamp(path) != self.stamps.get(path):
                 raise ValueError(f"중복 확인 중 원본이 변경됐습니다. {path}")
-        except OSError, ValueError:
-            # 백업에서 빠진 원본은 접근이 복구돼도 이번 실행에서 이동·삭제하면 안 된다.
-            self._unverified = path
+        except (OSError, ValueError) as exc:
+            # 일시적인 접근 실패도 최종 검증까지 유지해 미백업 원본 보관을 막고 원인을 전달한다.
+            if self._source_error is None:
+                self._source_error = exc
             raise
 
     def check_sources(self) -> None:
         """스캔 중 또는 처리 중 원본이 바뀌면 오래된 지문을 확정하지 않는다."""
-        if self._unverified is not None:
-            raise ValueError(f"백업 전 원본을 확인할 수 없었습니다. {self._unverified}")
+        if self._source_error is not None:
+            raise self._source_error
         for path in self.stamps:
             self.check_source(path)
 
