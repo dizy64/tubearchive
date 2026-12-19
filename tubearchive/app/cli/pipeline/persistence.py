@@ -140,11 +140,11 @@ def _link_merge_job_to_project(project_name: str, merge_job_id: int) -> None:
 
         with database_session() as conn:
             repo = ProjectRepository(conn)
-            project = repo.get_or_create(project_name)
-            if project.id is None:
-                logger.warning("Project created but has no ID")
-                return
-            repo.add_merge_job(project.id, merge_job_id)
+            with repo.transaction():
+                project = repo.get_or_create(project_name)
+                if project.id is None:
+                    raise RuntimeError("Project created but has no ID")
+                repo.add_merge_job(project.id, merge_job_id)
             logger.info(f"Merge job {merge_job_id} linked to project '{project_name}'")
             print(f"\n📁 프로젝트 '{project_name}'에 병합 결과 연결됨")
     except Exception as e:

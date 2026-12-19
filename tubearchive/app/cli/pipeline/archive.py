@@ -96,7 +96,7 @@ def _run_backup(
 
             backup_repo = BackupHistoryRepository(conn)
             for source_path, source_type, result in results:
-                backup_repo.insert_history(
+                backup_repo.create(
                     merge_job_id=merge_job_id,
                     source_path=source_path,
                     remote=remote,

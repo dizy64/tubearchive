@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from tubearchive.app.queries.catalog import STATUS_ICONS, format_duration
+from tubearchive.domain.models.job import JobStatus
 from tubearchive.infra.db.repository import (
     MergeJobRepository,
     TranscodingJobRepository,
@@ -38,17 +39,21 @@ def cmd_reset_build(path_arg: str) -> None:
         if path_arg:
             target_path = Path(path_arg).resolve()
 
-            merge_job = repo.get_by_output_path(target_path)
-            if merge_job:
-                _delete_build_records(conn, merge_job.video_ids)
+            with repo.transaction():
+                merge_job = repo.get_by_output_path(target_path)
+                if merge_job:
+                    _delete_build_records(conn, merge_job.video_ids)
 
-            deleted = repo.delete_by_output_path(target_path)
+                deleted = repo.delete_by_output_path(target_path)
+                if merge_job is not None and deleted == 0:
+                    raise RuntimeError("빌드 기록을 삭제하지 못했습니다")
             if deleted > 0:
                 print(f"✅ 빌드 기록 삭제됨: {target_path}")
                 print("   이제 다시 빌드할 수 있습니다.")
             else:
                 print(f"⚠️ 해당 경로의 기록이 없습니다: {target_path}")
         else:
+            listed_version = repo.data_version()
             jobs = repo.get_all()
             if not jobs:
                 print("📋 빌드 기록이 없습니다.")
@@ -71,9 +76,16 @@ def cmd_reset_build(path_arg: str) -> None:
                 return
 
             job = jobs[idx]
-            _delete_build_records(conn, job.video_ids)
-            if job.id is not None:
-                repo.delete(job.id)
+            if job.id is None:
+                raise ValueError("선택한 빌드 기록에 ID가 없습니다")
+            with repo.transaction():
+                # 병합 기록이 같더라도 선택 도중 같은 영상의 새 변환이 시작될 수 있다.
+                if repo.data_version() != listed_version or repo.get_by_id(job.id) != job:
+                    print("목록을 연 뒤 DB가 변경되었습니다. 목록을 다시 확인해 주세요.")
+                    return
+                _delete_build_records(conn, job.video_ids)
+                if repo.delete(job.id) != 1:
+                    raise RuntimeError("빌드 기록을 삭제하지 못했습니다")
             print(f"\n✅ 빌드 기록 삭제됨: {job.title or job.output_path}")
             print("   이제 다시 빌드할 수 있습니다.")
 
@@ -144,10 +156,10 @@ def cmd_status(*, connection: sqlite3.Connection | None = None) -> None:
         if processing_jobs:
             print("🔄 진행 중인 트랜스코딩:")
             print("-" * 70)
-            for tc_row in processing_jobs:
-                path = Path(tc_row["original_path"]).name
-                status = "⏳ 대기" if tc_row["status"] == "pending" else "🔄 진행"
-                progress = tc_row["progress_percent"] or 0
+            for active in processing_jobs:
+                path = active.original_path.name
+                status = "⏳ 대기" if active.status == JobStatus.PENDING else "🔄 진행"
+                progress = active.progress_percent or 0
                 print(f"  {status} [{progress:3d}%] {path}")
             print()
 
@@ -173,8 +185,8 @@ def cmd_status(*, connection: sqlite3.Connection | None = None) -> None:
         else:
             print("📁 병합 작업 없음\n")
 
-        video_count = video_repo.count_all()
-        total_jobs = merge_repo.count_all()
+        video_count = video_repo.count()
+        total_jobs = merge_repo.count()
         uploaded_count = merge_repo.count_uploaded()
 
         print(
@@ -250,9 +262,9 @@ def cmd_fix_device_models() -> None:
         skipped_missing = 0
         skipped_no_model = 0
 
-        for row in rows:
-            video_id: int = row["id"]
-            path = Path(row["original_path"])
+        for video in rows:
+            video_id = video.id
+            path = video.original_path
 
             if not path.exists():
                 skipped_missing += 1

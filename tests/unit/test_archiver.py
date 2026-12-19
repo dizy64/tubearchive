@@ -83,7 +83,7 @@ def test_archive_files_keep_policy(mock_repo, temp_files: list[Path]):
         assert path.exists()
 
     # Repository 호출 없음
-    mock_repo.insert_history.assert_not_called()
+    mock_repo.create.assert_not_called()
 
 
 def test_archive_files_move_policy(mock_repo, temp_files: list[Path], tmp_path: Path):
@@ -112,7 +112,7 @@ def test_archive_files_move_policy(mock_repo, temp_files: list[Path], tmp_path: 
         assert moved_path.exists()
 
     # Repository에 이력 기록됨
-    assert mock_repo.insert_history.call_count == 3
+    assert mock_repo.create.call_count == 3
 
 
 def test_archive_files_delete_policy(mock_repo, temp_files: list[Path]):
@@ -133,7 +133,7 @@ def test_archive_files_delete_policy(mock_repo, temp_files: list[Path]):
         assert not path.exists()
 
     # Repository에 이력 기록됨
-    assert mock_repo.insert_history.call_count == 3
+    assert mock_repo.create.call_count == 3
 
 
 # --- _move_file 테스트 ---
@@ -202,8 +202,8 @@ def test_record_history_called_on_move(mock_repo, tmp_path: Path):
 
     archiver.archive_files([(1, source)])
 
-    mock_repo.insert_history.assert_called_once()
-    call_args = mock_repo.insert_history.call_args
+    mock_repo.create.assert_called_once()
+    call_args = mock_repo.create.call_args
     assert call_args[0][0] == 1  # video_id
     assert call_args[0][1] == "move"  # operation
 
@@ -220,8 +220,8 @@ def test_record_history_called_on_delete(mock_repo, tmp_path: Path):
 
     archiver.archive_files([(1, source)])
 
-    mock_repo.insert_history.assert_called_once()
-    call_args = mock_repo.insert_history.call_args
+    mock_repo.create.assert_called_once()
+    call_args = mock_repo.create.call_args
     assert call_args[0][0] == 1  # video_id
     assert call_args[0][1] == "delete"  # operation
     assert call_args[0][3] is None  # destination_path
@@ -246,7 +246,7 @@ def test_archive_files_handles_missing_file(mock_repo, tmp_path: Path):
     assert stats.failed == 0
 
     # DB 이력도 기록하지 않음
-    mock_repo.insert_history.assert_not_called()
+    mock_repo.create.assert_not_called()
 
 
 def test_archive_files_empty_list(mock_repo):
@@ -260,7 +260,7 @@ def test_archive_files_empty_list(mock_repo):
 
     assert stats.deleted == 0
     assert stats.failed == 0
-    mock_repo.insert_history.assert_not_called()
+    mock_repo.create.assert_not_called()
 
 
 def test_archive_files_move_failure_increments_failed(mock_repo, tmp_path: Path):
@@ -279,4 +279,4 @@ def test_archive_files_move_failure_increments_failed(mock_repo, tmp_path: Path)
 
     assert stats.moved == 0
     assert stats.failed == 1
-    mock_repo.insert_history.assert_not_called()
+    mock_repo.create.assert_not_called()

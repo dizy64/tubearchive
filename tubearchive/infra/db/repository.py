@@ -7,6 +7,8 @@ SQLite DB 위의 영상·트랜스코딩·병합·분할·프로젝트 작업 �
     - :class:`TranscodingJobRepository`: 트랜스코딩 작업 상태·진행률
     - :class:`MergeJobRepository`: 병합 작업 이력·YouTube 업로드 정보
     - :class:`SplitJobRepository`: 영상 분할 작업 이력
+    - :class:`ArchiveHistoryRepository`: 원본 이동·삭제 이력
+    - :class:`BackupHistoryRepository`: 백업 이력
     - :class:`ProjectRepository`: 프로젝트 관리 (다대다 merge_job 관계)
 """
 
@@ -15,6 +17,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from warnings import deprecated
 
 from tubearchive.domain.models.job import (
@@ -27,22 +30,30 @@ from tubearchive.domain.models.job import (
     SplitJob,
     TranscodingJob,
 )
+from tubearchive.domain.models.records import (
+    ActiveTranscodingJob,
+    ArchiveHistory,
+    ArchiveHistoryWithVideo,
+    VideoRecord,
+    VideoReference,
+)
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
+from tubearchive.infra.db.base import BaseRepository, transactional
 
 logger = logging.getLogger(__name__)
 
 
-class VideoRepository:
+class VideoRepository(BaseRepository[VideoRecord]):
     """``videos`` 테이블 CRUD 저장소.
 
     원본 영상 파일의 경로·생성 시간·메타데이터를 저장하고 조회한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "videos"
+    _order_by = "creation_time"
 
-    def insert(self, video: VideoFile, metadata: VideoMetadata) -> int:
+    @transactional
+    def create(self, video: VideoFile, metadata: VideoMetadata) -> int:
         """
         영상 정보 삽입.
 
@@ -84,36 +95,33 @@ class VideoRepository:
                 metadata_json,
             ),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
-    def get_by_id(self, video_id: int) -> sqlite3.Row | None:
-        """ID로 영상 조회."""
-        cursor = self.conn.execute(
-            "SELECT * FROM videos WHERE id = ?",
-            (video_id,),
-        )
-        result: sqlite3.Row | None = cursor.fetchone()
-        return result
+    insert = create
 
-    def get_by_path(self, path: Path) -> sqlite3.Row | None:
+    def get_by_id(self, video_id: int) -> VideoRecord | None:
+        return super().get_by_id(video_id)
+
+    def get_by_path(self, path: Path) -> VideoRecord | None:
         """경로로 영상 조회."""
         cursor = self.conn.execute(
             "SELECT * FROM videos WHERE original_path = ?",
             (str(path),),
         )
-        result: sqlite3.Row | None = cursor.fetchone()
-        return result
+        row = cursor.fetchone()
+        return self._row_to_entity(row) if row is not None else None
 
-    def get_all(self) -> list[sqlite3.Row]:
-        """모든 영상 조회."""
-        cursor = self.conn.execute("SELECT * FROM videos ORDER BY creation_time")
-        return cursor.fetchall()
-
-    def count_all(self) -> int:
-        """등록된 전체 영상 수를 반환한다."""
-        cursor = self.conn.execute("SELECT COUNT(*) as cnt FROM videos")
-        return int(cursor.fetchone()["cnt"])
+    def _row_to_entity(self, row: sqlite3.Row) -> VideoRecord:
+        return VideoRecord(
+            id=row["id"],
+            original_path=Path(row["original_path"]),
+            creation_time=row["creation_time"],
+            duration_seconds=row["duration_seconds"],
+            device_model=row["device_model"],
+            is_portrait=bool(row["is_portrait"]) if row["is_portrait"] is not None else None,
+            metadata_json=row["metadata_json"],
+            created_at=row["created_at"],
+        )
 
     def get_stats(self, period: str | None = None) -> dict[str, object]:
         """영상 통계를 집계한다.
@@ -150,7 +158,7 @@ class VideoRepository:
             "devices": [(r["device"], int(r["cnt"])) for r in device_rows],
         }
 
-    def get_missing_device_model(self, include_heuristic: bool = False) -> list[sqlite3.Row]:
+    def get_missing_device_model(self, include_heuristic: bool = False) -> list[VideoReference]:
         """device_model이 비어 있거나 재감지가 필요한 영상 목록을 반환한다.
 
         Args:
@@ -171,15 +179,15 @@ class VideoRepository:
                 " WHERE device_model IS NULL OR device_model = ''"
                 " ORDER BY id"
             )
-        return cursor.fetchall()
+        return [VideoReference(row["id"], Path(row["original_path"])) for row in cursor]
 
+    @transactional
     def update_device_model(self, video_id: int, device_model: str) -> None:
         """영상의 device_model을 갱신한다."""
         self.conn.execute(
             "UPDATE videos SET device_model = ? WHERE id = ?",
             (device_model, video_id),
         )
-        self.conn.commit()
 
     def delete_by_ids(self, video_ids: list[int]) -> int:
         """여러 영상을 ID 목록으로 일괄 삭제한다.
@@ -190,27 +198,19 @@ class VideoRepository:
         Returns:
             삭제된 행 수
         """
-        if not video_ids:
-            return 0
-        placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"DELETE FROM videos WHERE id IN ({placeholders})",
-            video_ids,
-        )
-        self.conn.commit()
-        return cursor.rowcount
+        return self._delete_matching("id", video_ids)
 
 
-class TranscodingJobRepository:
+class TranscodingJobRepository(BaseRepository[TranscodingJob]):
     """``transcoding_jobs`` 테이블 CRUD 저장소.
 
     작업 생성·상태 변경·진행률 갱신·Resume 가능 작업 조회를 제공한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "transcoding_jobs"
+    _order_by = "created_at DESC, id DESC"
 
+    @transactional
     def create(self, video_id: int) -> int:
         """
         작업 생성.
@@ -225,19 +225,10 @@ class TranscodingJobRepository:
             "INSERT INTO transcoding_jobs (video_id) VALUES (?)",
             (video_id,),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> TranscodingJob | None:
-        """ID로 작업 조회."""
-        cursor = self.conn.execute(
-            "SELECT * FROM transcoding_jobs WHERE id = ?",
-            (job_id,),
-        )
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return self._row_to_job(row)
+        return super().get_by_id(job_id)
 
     def get_by_video_id(self, video_id: int) -> list[TranscodingJob]:
         """영상의 작업을 최신순으로 조회한다. 같은 초에 생성된 작업은 큰 ID가 먼저다."""
@@ -245,7 +236,7 @@ class TranscodingJobRepository:
             "SELECT * FROM transcoding_jobs WHERE video_id = ? ORDER BY created_at DESC, id DESC",
             (video_id,),
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
 
     def get_latest_by_video_id(self, video_id: int) -> TranscodingJob | None:
         """상태를 거르기 전에 최신 작업을 정해 이전 실행으로 되돌아가지 않는다."""
@@ -254,7 +245,7 @@ class TranscodingJobRepository:
             "ORDER BY created_at DESC, id DESC LIMIT 1",
             (video_id,),
         ).fetchone()
-        return self._row_to_job(row) if row is not None else None
+        return self._row_to_entity(row) if row is not None else None
 
     def get_incomplete_jobs(self) -> list[TranscodingJob]:
         """미완료(processing) 작업 조회."""
@@ -262,7 +253,7 @@ class TranscodingJobRepository:
             "SELECT * FROM transcoding_jobs WHERE status = ? ORDER BY started_at",
             (JobStatus.PROCESSING.value,),
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
 
     def get_resumable(self) -> list[TranscodingJob]:
         """Resume 가능한 작업 조회 (processing 상태이고 temp_file_path 존재)."""
@@ -274,29 +265,62 @@ class TranscodingJobRepository:
             """,
             (JobStatus.PROCESSING.value,),
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
 
+    @transactional
+    def set_temp_file(self, job_id: int, temp_path: Path) -> None:
+        """
+        임시 파일 경로 설정.
+
+        Args:
+            job_id: 작업 ID
+            temp_path: 임시 파일 경로
+        """
+        self.conn.execute(
+            "UPDATE transcoding_jobs SET temp_file_path = ? WHERE id = ?",
+            (str(temp_path), job_id),
+        )
+
+    @transactional
     def mark_processing(self, job_id: int, output_path: Path) -> None:
         """재개 시 이전 경로를 참조하지 않도록 작업 시작과 임시 경로를 함께 저장한다."""
-        with self.conn:
-            cursor = self.conn.execute(
-                """
-                UPDATE transcoding_jobs
-                SET status = ?, started_at = ?, temp_file_path = ?, progress_percent = 0
-                WHERE id = ? AND status IN (?, ?)
-                """,
-                (
-                    JobStatus.PROCESSING.value,
-                    datetime.now().isoformat(),
-                    str(output_path),
-                    job_id,
-                    JobStatus.PENDING.value,
-                    JobStatus.PROCESSING.value,
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise RuntimeError(f"Cannot start missing or finished transcoding job {job_id}")
+        cursor = self.conn.execute(
+            """
+            UPDATE transcoding_jobs
+            SET status = ?, started_at = ?, temp_file_path = ?, progress_percent = 0
+            WHERE id = ? AND status IN (?, ?)
+            """,
+            (
+                JobStatus.PROCESSING.value,
+                datetime.now().isoformat(),
+                str(output_path),
+                job_id,
+                JobStatus.PENDING.value,
+                JobStatus.PROCESSING.value,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError(f"Cannot start missing or finished transcoding job {job_id}")
 
+    @transactional
+    def reset_job_for_retry(self, job_id: int) -> None:
+        """
+        재시도를 위해 작업 초기화.
+
+        Args:
+            job_id: 작업 ID
+        """
+        self.conn.execute(
+            """
+            UPDATE transcoding_jobs
+            SET status = ?, progress_percent = 0,
+                error_message = NULL, started_at = NULL, completed_at = NULL
+            WHERE id = ?
+            """,
+            (JobStatus.PENDING.value, job_id),
+        )
+
+    @transactional
     def update_status(self, job_id: int, status: JobStatus) -> None:
         """상태 업데이트."""
         now = datetime.now().isoformat()
@@ -316,8 +340,8 @@ class TranscodingJobRepository:
                 "UPDATE transcoding_jobs SET status = ? WHERE id = ?",
                 (status.value, job_id),
             )
-        self.conn.commit()
 
+    @transactional
     def update_progress(
         self, job_id: int, progress: int, *, expected_path: Path | None = None
     ) -> None:
@@ -330,34 +354,34 @@ class TranscodingJobRepository:
             """,
             (progress, job_id, path, JobStatus.PROCESSING.value, path),
         )
-        self.conn.commit()
 
+    @transactional
     def mark_completed(
         self, job_id: int, output_path: Path, *, require_current: bool = False
     ) -> None:
         """인코딩 결과는 해당 경로에서 처리 중일 때만 확정한다. 원본 복사는 바로 완료한다."""
         path = str(output_path)
-        with self.conn:
-            cursor = self.conn.execute(
-                """
-                UPDATE transcoding_jobs
-                SET status = ?, progress_percent = 100,
-                    temp_file_path = ?, completed_at = ?
-                WHERE id = ? AND (? = 0 OR (status = ? AND temp_file_path = ?))
-                """,
-                (
-                    JobStatus.COMPLETED.value,
-                    path,
-                    datetime.now().isoformat(),
-                    job_id,
-                    require_current,
-                    JobStatus.PROCESSING.value,
-                    path,
-                ),
-            )
-            if require_current and cursor.rowcount != 1:
-                raise RuntimeError(f"Transcoding job {job_id} was superseded or removed")
+        cursor = self.conn.execute(
+            """
+            UPDATE transcoding_jobs
+            SET status = ?, progress_percent = 100,
+                temp_file_path = ?, completed_at = ?
+            WHERE id = ? AND (? = 0 OR (status = ? AND temp_file_path = ?))
+            """,
+            (
+                JobStatus.COMPLETED.value,
+                path,
+                datetime.now().isoformat(),
+                job_id,
+                require_current,
+                JobStatus.PROCESSING.value,
+                path,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError(f"Transcoding job {job_id} was superseded or removed")
 
+    @transactional
     def mark_failed(
         self, job_id: int, error_message: str, *, expected_path: Path | None = None
     ) -> None:
@@ -381,15 +405,14 @@ class TranscodingJobRepository:
                 path,
             ),
         )
-        self.conn.commit()
 
+    @transactional
     def mark_merged(self, job_id: int) -> None:
         """병합 완료 후 상태 업데이트 (임시 파일 정리됨)."""
         self.conn.execute(
             "UPDATE transcoding_jobs SET status = ? WHERE id = ?",
             (JobStatus.MERGED.value, job_id),
         )
-        self.conn.commit()
 
     def delete_by_video_ids(self, video_ids: list[int]) -> int:
         """여러 영상의 트랜스코딩 작업을 video_id 목록으로 일괄 삭제한다.
@@ -400,17 +423,9 @@ class TranscodingJobRepository:
         Returns:
             삭제된 행 수
         """
-        if not video_ids:
-            return 0
-        placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"DELETE FROM transcoding_jobs WHERE video_id IN ({placeholders})",
-            video_ids,
-        )
-        self.conn.commit()
-        return cursor.rowcount
+        return self._delete_matching("video_id", video_ids)
 
-    def get_active_with_paths(self, limit: int = 10) -> list[sqlite3.Row]:
+    def get_active_with_paths(self, limit: int = 10) -> list[ActiveTranscodingJob]:
         """진행 중(pending/processing) 트랜스코딩 작업과 원본 영상 경로를 함께 조회한다.
 
         ``cmd_status`` 등 현황 표시에 사용된다. ``videos`` 테이블과 JOIN하여
@@ -420,7 +435,7 @@ class TranscodingJobRepository:
             limit: 최대 조회 건수 (기본 10)
 
         Returns:
-            ``(id, status, progress_percent, original_path)`` 컬럼을 가진 Row 목록
+            작업 ID, 상태, 진행률과 원본 경로를 담은 목록
         """
         cursor = self.conn.execute(
             """
@@ -433,13 +448,21 @@ class TranscodingJobRepository:
             """,
             (limit,),
         )
-        return cursor.fetchall()
+        return [
+            ActiveTranscodingJob(
+                id=row["id"],
+                status=JobStatus(row["status"]),
+                progress_percent=row["progress_percent"],
+                original_path=Path(row["original_path"]),
+            )
+            for row in cursor
+        ]
 
     def mark_merged_results(self, results: list[tuple[int, Path]]) -> int:
         """같은 작업 ID의 경로가 다른 실행에서 바뀌었으면 해당 완료본을 건드리지 않는다."""
         if not results:
             return 0
-        with self.conn:
+        with self.transaction():
             cursor = self.conn.executemany(
                 "UPDATE transcoding_jobs SET status = ? "
                 "WHERE id = ? AND temp_file_path = ? AND status = ?",
@@ -464,12 +487,12 @@ class TranscodingJobRepository:
         if not video_ids:
             return 0
         placeholders = ",".join("?" * len(video_ids))
-        cursor = self.conn.execute(
-            f"UPDATE transcoding_jobs SET status = ? "
-            f"WHERE video_id IN ({placeholders}) AND status = ?",
-            [JobStatus.MERGED.value, *video_ids, JobStatus.COMPLETED.value],
-        )
-        self.conn.commit()
+        with self.transaction():
+            cursor = self.conn.execute(
+                f"UPDATE transcoding_jobs SET status = ? "
+                f"WHERE video_id IN ({placeholders}) AND status = ?",
+                [JobStatus.MERGED.value, *video_ids, JobStatus.COMPLETED.value],
+            )
         return cursor.rowcount
 
     def get_stats(self, period: str | None = None) -> dict[str, object]:
@@ -532,7 +555,7 @@ class TranscodingJobRepository:
             "avg_encoding_speed": avg_speed,
         }
 
-    def _row_to_job(self, row: sqlite3.Row) -> TranscodingJob:
+    def _row_to_entity(self, row: sqlite3.Row) -> TranscodingJob:
         """Row를 TranscodingJob으로 변환."""
         return TranscodingJob(
             id=row["id"],
@@ -548,16 +571,37 @@ class TranscodingJobRepository:
         )
 
 
-class MergeJobRepository:
+def _refresh_project_dates(conn: sqlite3.Connection, project_ids: list[int]) -> None:
+    """연결을 바꾼 트랜잭션 안에서 영향을 받는 프로젝트만 한 번에 갱신한다."""
+    if not project_ids:
+        return
+    placeholders = ",".join("?" * len(project_ids))
+    cursor = conn.execute(
+        f"""UPDATE projects
+            SET (date_range_start, date_range_end) = (
+                SELECT NULLIF(MIN(m.date), ''),
+                       CASE WHEN MIN(m.date) <> '' THEN MAX(m.date) END
+                FROM project_merge_jobs pmj
+                JOIN merge_jobs m ON m.id = pmj.merge_job_id
+                WHERE pmj.project_id = projects.id
+            ), updated_at = ?
+            WHERE id IN ({placeholders})""",
+        (datetime.now().isoformat(), *project_ids),
+    )
+    if cursor.rowcount != len(project_ids):
+        raise RuntimeError("프로젝트 날짜 범위를 갱신하지 못했습니다")
+
+
+class MergeJobRepository(BaseRepository[MergeJob]):
     """``merge_jobs`` 테이블 CRUD 저장소.
 
     병합 이력·YouTube 업로드 상태·요약 마크다운을 저장하고 조회한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "merge_jobs"
+    _order_by = "created_at DESC"
 
+    @transactional
     def create(
         self,
         output_path: Path,
@@ -604,19 +648,10 @@ class MergeJobRepository:
                 summary_markdown,
             ),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> MergeJob | None:
-        """ID로 작업 조회."""
-        cursor = self.conn.execute(
-            "SELECT * FROM merge_jobs WHERE id = ?",
-            (job_id,),
-        )
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return self._row_to_job(row)
+        return super().get_by_id(job_id)
 
     def get_latest(self) -> MergeJob | None:
         """최신 작업 조회."""
@@ -624,43 +659,38 @@ class MergeJobRepository:
         row = cursor.fetchone()
         if row is None:
             return None
-        return self._row_to_job(row)
+        return self._row_to_entity(row)
 
+    @transactional
     def update_status(self, job_id: int, status: JobStatus) -> None:
         """상태 업데이트."""
         self.conn.execute(
             "UPDATE merge_jobs SET status = ? WHERE id = ?",
             (status.value, job_id),
         )
-        self.conn.commit()
 
+    @transactional
     def update_youtube_id(self, job_id: int, youtube_id: str) -> None:
         """YouTube ID 업데이트 및 상태를 completed로 변경."""
         self.conn.execute(
             "UPDATE merge_jobs SET youtube_id = ?, status = ? WHERE id = ?",
             (youtube_id, JobStatus.COMPLETED.value, job_id),
         )
-        self.conn.commit()
 
+    @transactional
     def clear_youtube_id(self, job_id: int) -> None:
         """YouTube ID 초기화 (다시 업로드 가능하도록)."""
         self.conn.execute(
             "UPDATE merge_jobs SET youtube_id = NULL WHERE id = ?",
             (job_id,),
         )
-        self.conn.commit()
-
-    def get_all(self) -> list[MergeJob]:
-        """모든 병합 작업 조회."""
-        cursor = self.conn.execute("SELECT * FROM merge_jobs ORDER BY created_at DESC")
-        return [self._row_to_job(row) for row in cursor.fetchall()]
 
     def get_uploaded(self) -> list[MergeJob]:
         """업로드 완료된 작업만 조회."""
         cursor = self.conn.execute(
             "SELECT * FROM merge_jobs WHERE youtube_id IS NOT NULL ORDER BY created_at DESC"
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
 
     def get_by_output_path(self, output_path: Path) -> MergeJob | None:
         """출력 파일 경로로 병합 작업을 조회한다.
@@ -681,7 +711,7 @@ class MergeJobRepository:
         row = cursor.fetchone()
         if row is None:
             return None
-        return self._row_to_job(row)
+        return self._row_to_entity(row)
 
     def get_recent(self, limit: int = 10) -> list[MergeJob]:
         """최근 병합 작업을 지정 개수만큼 조회한다.
@@ -696,12 +726,7 @@ class MergeJobRepository:
             "SELECT * FROM merge_jobs ORDER BY created_at DESC LIMIT ?",
             (limit,),
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
-
-    def count_all(self) -> int:
-        """전체 병합 작업 수를 반환한다."""
-        cursor = self.conn.execute("SELECT COUNT(*) as cnt FROM merge_jobs")
-        return int(cursor.fetchone()["cnt"])
+        return [self._row_to_entity(row) for row in cursor]
 
     def count_uploaded(self) -> int:
         """YouTube 업로드 완료된 병합 작업 수를 반환한다."""
@@ -753,22 +778,35 @@ class MergeJobRepository:
             "total_duration": float(row["total_dur"]),
         }
 
-    def delete(self, job_id: int) -> None:
-        """병합 작업 삭제."""
-        self.conn.execute("DELETE FROM merge_jobs WHERE id = ?", (job_id,))
-        self.conn.commit()
+    def data_version(self) -> int:
+        """같은 연결에서 두 시점 사이에 다른 연결의 커밋이 있었는지 비교할 값."""
+        return int(self.conn.execute("PRAGMA data_version").fetchone()[0])
+
+    def delete(self, job_id: int) -> int:
+        return self._delete_jobs("id", job_id)
 
     def delete_by_output_path(self, output_path: Path) -> int:
         """출력 경로로 병합 작업 삭제. 삭제된 행 수 반환."""
-        cursor = self.conn.execute(
-            "DELETE FROM merge_jobs WHERE output_path = ?",
-            (str(output_path),),
+        return self._delete_jobs("output_path", str(output_path))
+
+    @transactional
+    def _delete_jobs(self, column: Literal["id", "output_path"], value: int | str) -> int:
+        # 연결이 CASCADE로 사라지기 전에 날짜를 다시 계산할 프로젝트를 찾는다.
+        rows = self.conn.execute(
+            f"""SELECT DISTINCT pmj.project_id
+                FROM project_merge_jobs pmj
+                JOIN projects p ON p.id = pmj.project_id
+                JOIN merge_jobs m ON pmj.merge_job_id = m.id
+                WHERE m.{column} = ?""",
+            (value,),
         )
-        self.conn.commit()
-        return cursor.rowcount
+        project_ids = [row["project_id"] for row in rows]
+        deleted = self._delete_matching(column, [value])
+        _refresh_project_dates(self.conn, project_ids)
+        return deleted
 
     @staticmethod
-    def _row_to_job(row: sqlite3.Row) -> MergeJob:
+    def _row_to_entity(row: sqlite3.Row) -> MergeJob:
         """Row를 MergeJob으로 변환."""
         return MergeJob(
             id=row["id"],
@@ -786,15 +824,15 @@ class MergeJobRepository:
         )
 
 
-class SplitJobRepository:
+class SplitJobRepository(BaseRepository[SplitJob]):
     """영상 분할 작업 리포지토리.
 
     ``split_jobs`` 테이블을 관리한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self.conn = conn
+    _table = "split_jobs"
 
+    @transactional
     def create(
         self,
         merge_job_id: int,
@@ -822,16 +860,10 @@ class SplitJobRepository:
                VALUES (?, ?, ?, ?, ?)""",
             (merge_job_id, split_criterion, split_value, output_json, status.value),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, job_id: int) -> SplitJob | None:
-        """ID로 분할 작업 조회."""
-        cursor = self.conn.execute("SELECT * FROM split_jobs WHERE id = ?", (job_id,))
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return self._row_to_job(row)
+        return super().get_by_id(job_id)
 
     def get_by_merge_job_id(self, merge_job_id: int) -> list[SplitJob]:
         """merge_job_id로 분할 작업 목록 조회."""
@@ -839,16 +871,17 @@ class SplitJobRepository:
             "SELECT * FROM split_jobs WHERE merge_job_id = ? ORDER BY id",
             (merge_job_id,),
         )
-        return [self._row_to_job(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
 
+    @transactional
     def update_status(self, job_id: int, status: JobStatus) -> None:
         """분할 작업 상태 업데이트."""
         self.conn.execute(
             "UPDATE split_jobs SET status = ? WHERE id = ?",
             (status.value, job_id),
         )
-        self.conn.commit()
 
+    @transactional
     def append_youtube_id(self, job_id: int, youtube_id: str) -> None:
         """분할 작업에 YouTube 영상 ID를 추가한다.
 
@@ -872,14 +905,11 @@ class SplitJobRepository:
             "UPDATE split_jobs SET youtube_ids = ? WHERE id = ?",
             (json.dumps(ids), job_id),
         )
-        self.conn.commit()
 
-    def delete(self, job_id: int) -> None:
-        """분할 작업 삭제."""
-        self.conn.execute("DELETE FROM split_jobs WHERE id = ?", (job_id,))
-        self.conn.commit()
+    def delete(self, job_id: int) -> int:
+        return super().delete(job_id)
 
-    def _row_to_job(self, row: sqlite3.Row) -> SplitJob:
+    def _row_to_entity(self, row: sqlite3.Row) -> SplitJob:
         """Row를 SplitJob으로 변환."""
         try:
             output_files = [Path(p) for p in json.loads(row["output_files"])]
@@ -903,17 +933,17 @@ class SplitJobRepository:
         )
 
 
-class ArchiveHistoryRepository:
+class ArchiveHistoryRepository(BaseRepository[ArchiveHistory]):
     """``archive_history`` 테이블 CRUD 저장소.
 
     원본 파일의 이동/삭제 이력을 조회·기록한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "archive_history"
+    _order_by = "archived_at DESC"
 
-    def insert_history(
+    @transactional
+    def create(
         self,
         video_id: int,
         operation: str,
@@ -943,17 +973,18 @@ class ArchiveHistoryRepository:
                 str(destination_path) if destination_path else None,
             ),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
-    def get_history_by_video(self, video_id: int) -> list[sqlite3.Row]:
+    insert_history = create
+
+    def get_by_video_id(self, video_id: int) -> list[ArchiveHistory]:
         """특정 영상의 아카이브 이력 조회.
 
         Args:
             video_id: 영상 ID
 
         Returns:
-            아카이브 이력 Row 목록
+            아카이브 이력 목록
         """
         cursor = self.conn.execute(
             """
@@ -963,16 +994,18 @@ class ArchiveHistoryRepository:
             """,
             (video_id,),
         )
-        return cursor.fetchall()
+        return [self._row_to_entity(row) for row in cursor]
 
-    def get_all_history(self, limit: int = 100) -> list[sqlite3.Row]:
+    get_history_by_video = get_by_video_id
+
+    def get_all_history(self, limit: int = 100) -> list[ArchiveHistoryWithVideo]:
         """전체 아카이브 이력 조회.
 
         Args:
             limit: 최대 조회 건수 (기본 100)
 
         Returns:
-            아카이브 이력 Row 목록
+            아카이브 이력 목록
         """
         cursor = self.conn.execute(
             """
@@ -984,7 +1017,27 @@ class ArchiveHistoryRepository:
             """,
             (limit,),
         )
-        return cursor.fetchall()
+        return [
+            ArchiveHistoryWithVideo(
+                *self._history_fields(row),
+                video_original_path=Path(path) if (path := row["video_original_path"]) else None,
+            )
+            for row in cursor
+        ]
+
+    @staticmethod
+    def _history_fields(row: sqlite3.Row) -> tuple[int, int, str, Path, Path | None, str | None]:
+        return (
+            row["id"],
+            row["video_id"],
+            row["operation"],
+            Path(row["original_path"]),
+            Path(row["destination_path"]) if row["destination_path"] else None,
+            row["archived_at"],
+        )
+
+    def _row_to_entity(self, row: sqlite3.Row) -> ArchiveHistory:
+        return ArchiveHistory(*self._history_fields(row))
 
     def count_by_operation(self, operation: str) -> int:
         """특정 작업 타입의 이력 개수 조회.
@@ -1034,14 +1087,14 @@ class ArchiveHistoryRepository:
         }
 
 
-class BackupHistoryRepository:
+class BackupHistoryRepository(BaseRepository[BackupHistory]):
     """``backup_history`` 테이블 CRUD 저장소."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "backup_history"
+    _order_by = "backed_up_at DESC"
 
-    def insert_history(
+    @transactional
+    def create(
         self,
         merge_job_id: int,
         source_path: Path,
@@ -1078,16 +1131,19 @@ class BackupHistoryRepository:
                 error_message,
             ),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
-    def get_by_merge_job(self, merge_job_id: int) -> list[BackupHistory]:
+    insert_history = create
+
+    def get_by_merge_job_id(self, merge_job_id: int) -> list[BackupHistory]:
         """병합 작업 기준 백업 이력 조회."""
         cursor = self.conn.execute(
             "SELECT * FROM backup_history WHERE merge_job_id = ? ORDER BY backed_up_at DESC",
             (merge_job_id,),
         )
-        return [self._row_to_history(row) for row in cursor.fetchall()]
+        return [self._row_to_entity(row) for row in cursor]
+
+    get_by_merge_job = get_by_merge_job_id
 
     def get_stats(self, period: str | None = None) -> dict[str, int]:
         """백업 통계를 반환."""
@@ -1110,7 +1166,7 @@ class BackupHistoryRepository:
             "failed": int(row["failed"]),
         }
 
-    def _row_to_history(self, row: sqlite3.Row) -> BackupHistory:
+    def _row_to_entity(self, row: sqlite3.Row) -> BackupHistory:
         """Row를 BackupHistory로 변환."""
         return BackupHistory(
             id=row["id"],
@@ -1124,16 +1180,16 @@ class BackupHistoryRepository:
         )
 
 
-class ProjectRepository:
+class ProjectRepository(BaseRepository[Project]):
     """``projects`` 및 ``project_merge_jobs`` 테이블 CRUD 저장소.
 
     프로젝트 생성·조회·수정·삭제와 프로젝트-merge_job 다대다 관계를 관리한다.
     """
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        """초기화."""
-        self.conn = conn
+    _table = "projects"
+    _order_by = "updated_at DESC"
 
+    @transactional
     def create(
         self,
         name: str,
@@ -1154,16 +1210,10 @@ class ProjectRepository:
                VALUES (?, ?, ?, ?)""",
             (name, description, now, now),
         )
-        self.conn.commit()
-        return cursor.lastrowid or 0
+        return self._created_id(cursor)
 
     def get_by_id(self, project_id: int) -> Project | None:
-        """ID로 프로젝트 조회."""
-        cursor = self.conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,))
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return self._row_to_project(row)
+        return super().get_by_id(project_id)
 
     def get_by_name(self, name: str) -> Project | None:
         """이름으로 프로젝트 조회."""
@@ -1171,12 +1221,7 @@ class ProjectRepository:
         row = cursor.fetchone()
         if row is None:
             return None
-        return self._row_to_project(row)
-
-    def get_all(self) -> list[Project]:
-        """모든 프로젝트 조회 (최신순)."""
-        cursor = self.conn.execute("SELECT * FROM projects ORDER BY updated_at DESC")
-        return [self._row_to_project(row) for row in cursor.fetchall()]
+        return self._row_to_entity(row)
 
     def get_all_with_stats(self) -> list[tuple[Project, ProjectSummary]]:
         """모든 프로젝트를 집계 통계와 함께 조회한다 (단일 쿼리).
@@ -1204,7 +1249,7 @@ class ProjectRepository:
         )
         results: list[tuple[Project, ProjectSummary]] = []
         for row in cursor.fetchall():
-            project = self._row_to_project(row)
+            project = self._row_to_entity(row)
             summary = ProjectSummary(
                 total_count=int(row["total_count"]),
                 total_duration_seconds=float(row["total_duration_seconds"]),
@@ -1214,6 +1259,7 @@ class ProjectRepository:
             results.append((project, summary))
         return results
 
+    @transactional
     def update_description(self, project_id: int, description: str) -> None:
         """프로젝트 설명 업데이트."""
         now = datetime.now().isoformat()
@@ -1221,8 +1267,8 @@ class ProjectRepository:
             "UPDATE projects SET description = ?, updated_at = ? WHERE id = ?",
             (description, now, project_id),
         )
-        self.conn.commit()
 
+    @transactional
     def update_playlist_id(self, project_id: int, playlist_id: str) -> None:
         """프로젝트에 YouTube 플레이리스트 ID 저장."""
         now = datetime.now().isoformat()
@@ -1230,13 +1276,11 @@ class ProjectRepository:
             "UPDATE projects SET playlist_id = ?, updated_at = ? WHERE id = ?",
             (playlist_id, now, project_id),
         )
-        self.conn.commit()
 
-    def delete(self, project_id: int) -> None:
-        """프로젝트 삭제 (CASCADE로 project_merge_jobs도 삭제)."""
-        self.conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-        self.conn.commit()
+    def delete(self, project_id: int) -> int:
+        return super().delete(project_id)
 
+    @transactional
     def add_merge_job(self, project_id: int, merge_job_id: int) -> None:
         """프로젝트에 merge_job 연결.
 
@@ -1247,22 +1291,38 @@ class ProjectRepository:
             project_id: 프로젝트 ID
             merge_job_id: merge_job ID
         """
-        self.conn.execute(
+        inserted = self.conn.execute(
             "INSERT OR IGNORE INTO project_merge_jobs (project_id, merge_job_id) VALUES (?, ?)",
             (project_id, merge_job_id),
         )
-        self._refresh_date_range(project_id)
+        if not inserted.rowcount and not self._has_merge_job(project_id, merge_job_id):
+            raise RuntimeError("프로젝트에 병합 기록을 연결하지 못했습니다")
+        _refresh_project_dates(self.conn, [project_id])
 
+    @transactional
     def remove_merge_job(self, project_id: int, merge_job_id: int) -> None:
         """프로젝트에서 merge_job 연결 해제.
 
         해제 후 날짜 범위를 자동 갱신한다.
         """
-        self.conn.execute(
+        deleted = self.conn.execute(
             "DELETE FROM project_merge_jobs WHERE project_id = ? AND merge_job_id = ?",
             (project_id, merge_job_id),
         )
-        self._refresh_date_range(project_id)
+        if not deleted.rowcount:
+            if self._has_merge_job(project_id, merge_job_id):
+                raise RuntimeError("프로젝트의 병합 기록 연결을 해제하지 못했습니다")
+            return
+        # 가져오기 중 이름 충돌로 프로젝트 없이 연결만 남았을 수 있다.
+        if self.conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+            _refresh_project_dates(self.conn, [project_id])
+
+    def _has_merge_job(self, project_id: int, merge_job_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM project_merge_jobs WHERE project_id = ? AND merge_job_id = ?",
+            (project_id, merge_job_id),
+        ).fetchone()
+        return row is not None
 
     def get_merge_job_ids(self, project_id: int) -> list[int]:
         """프로젝트에 연결된 merge_job ID 목록 조회."""
@@ -1271,7 +1331,7 @@ class ProjectRepository:
             " WHERE project_id = ? ORDER BY merge_job_id",
             (project_id,),
         )
-        return [row["merge_job_id"] for row in cursor.fetchall()]
+        return [row["merge_job_id"] for row in cursor]
 
     def get_merge_jobs(self, project_id: int) -> list[MergeJob]:
         """프로젝트에 연결된 merge_job 목록 조회 (날짜순)."""
@@ -1282,7 +1342,7 @@ class ProjectRepository:
                ORDER BY m.date, m.created_at""",
             (project_id,),
         )
-        return [MergeJobRepository._row_to_job(row) for row in cursor.fetchall()]
+        return [MergeJobRepository._row_to_entity(row) for row in cursor]
 
     def get_project_ids_for_merge_job(self, merge_job_id: int) -> list[int]:
         """특정 merge_job이 속한 프로젝트 ID 목록 조회."""
@@ -1290,7 +1350,7 @@ class ProjectRepository:
             "SELECT project_id FROM project_merge_jobs WHERE merge_job_id = ?",
             (merge_job_id,),
         )
-        return [row["project_id"] for row in cursor.fetchall()]
+        return [row["project_id"] for row in cursor]
 
     def get_detail(self, project_id: int) -> ProjectDetail | None:
         """프로젝트 상세 정보 조회.
@@ -1331,15 +1391,10 @@ class ProjectRepository:
             date_groups=date_groups,
         )
 
-    def count_all(self) -> int:
-        """전체 프로젝트 수를 반환한다."""
-        cursor = self.conn.execute("SELECT COUNT(*) as cnt FROM projects")
-        return int(cursor.fetchone()["cnt"])
-
     def get_or_create(self, name: str, description: str | None = None) -> Project:
         """이름으로 프로젝트를 조회하거나 없으면 생성한다.
 
-        TOCTOU 방어: 동시 생성 시 IntegrityError를 잡아 기존 레코드를 반환한다.
+        동시 생성을 피하기 위해 쓰기 트랜잭션 안에서 이름을 다시 확인한다.
 
         Args:
             name: 프로젝트 이름
@@ -1351,46 +1406,18 @@ class ProjectRepository:
         existing = self.get_by_name(name)
         if existing is not None:
             return existing
-        try:
-            project_id = self.create(name, description)
-        except sqlite3.IntegrityError:
-            # 동시 생성으로 UNIQUE 제약 위반 시 기존 레코드 반환
+        with self.transaction():
+            # 처음 조회한 직후 다른 연결에서 같은 이름을 생성했을 수 있다.
             existing = self.get_by_name(name)
             if existing is not None:
                 return existing
-            raise
-        project = self.get_by_id(project_id)
-        if project is None:
-            msg = f"Failed to retrieve newly created project (id={project_id})"
-            raise RuntimeError(msg)
-        return project
+            project_id = self.create(name, description)
+            project = self.get_by_id(project_id)
+            if project is None:
+                raise RuntimeError(f"Failed to retrieve newly created project (id={project_id})")
+            return project
 
-    def _refresh_date_range(self, project_id: int) -> None:
-        """프로젝트의 날짜 범위를 연결된 merge_jobs에서 재계산."""
-        cursor = self.conn.execute(
-            """SELECT MIN(m.date) as min_date, MAX(m.date) as max_date
-               FROM merge_jobs m
-               JOIN project_merge_jobs pmj ON m.id = pmj.merge_job_id
-               WHERE pmj.project_id = ? AND m.date IS NOT NULL""",
-            (project_id,),
-        )
-        row = cursor.fetchone()
-        now = datetime.now().isoformat()
-        if row and row["min_date"]:
-            self.conn.execute(
-                "UPDATE projects SET date_range_start = ?, date_range_end = ?,"
-                " updated_at = ? WHERE id = ?",
-                (row["min_date"], row["max_date"], now, project_id),
-            )
-        else:
-            self.conn.execute(
-                "UPDATE projects SET date_range_start = NULL,"
-                " date_range_end = NULL, updated_at = ? WHERE id = ?",
-                (now, project_id),
-            )
-        self.conn.commit()
-
-    def _row_to_project(self, row: sqlite3.Row) -> Project:
+    def _row_to_entity(self, row: sqlite3.Row) -> Project:
         """Row를 Project로 변환."""
         return Project(
             id=row["id"],

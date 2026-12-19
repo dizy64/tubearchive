@@ -557,3 +557,74 @@ def test_no_resume_reaches_every_transcoder(tmp_path: Path, mode: str) -> None:
         else:
             transcode._transcode_sequential([video], tmp_path, opts, metadata_cache=metadata)
     factory.assert_called_once_with(temp_dir=tmp_path, no_resume=True)
+
+
+def test_stream_copy_claim_and_completion_are_atomic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """원본 복사 기록의 조회와 완료 사이에 다른 연결이 같은 작업을 재개할 수 없다."""
+    import sqlite3
+    from contextlib import closing
+
+    from tubearchive.domain.models.job import JobStatus
+    from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
+    from tubearchive.infra.db.resume import ResumeManager
+    from tubearchive.infra.db.schema import init_database
+
+    path = tmp_path / "copy.db"
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(path))
+    video = _make_video_file(tmp_path)
+    metadata = _profile_sdr_metadata()
+    with closing(init_database(path)) as other:
+        video_id = VideoRepository(other).insert(video, metadata)
+        repo = TranscodingJobRepository(other)
+        key = repo.create(video_id)
+        other.execute("PRAGMA busy_timeout=0")
+        original = ResumeManager.get_or_create_job
+
+        def compete(manager: ResumeManager, current_video_id: int) -> int:
+            claimed = original(manager, current_video_id)
+            assert claimed == key
+            with pytest.raises(sqlite3.OperationalError) as busy:
+                repo.mark_processing(key, tmp_path / "other.mp4")
+            assert busy.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            return claimed
+
+        with (
+            patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+            patch.object(ResumeManager, "get_or_create_job", compete),
+        ):
+            (result,) = _run_skip_transcoding([video], tmp_path, {video.path: metadata})
+        assert result.job_id == key
+        job = repo.get_by_id(key)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert job.temp_file_path == video.path
+        assert ResumeManager(other).get_or_create_job(video_id) != key
+
+
+def test_stream_copy_rejected_completion_rolls_back_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
+    from tubearchive.infra.db.schema import init_database
+
+    path = tmp_path / "copy.db"
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(path))
+    video = _make_video_file(tmp_path)
+    with closing(init_database(path)) as observer:
+        observer.execute("""
+            CREATE TRIGGER refuse_completion BEFORE UPDATE ON transcoding_jobs
+            WHEN NEW.status = 'completed'
+            BEGIN SELECT RAISE(IGNORE); END
+        """)
+        with (
+            patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
+            pytest.raises(RuntimeError, match="Transcoding job"),
+        ):
+            _run_skip_transcoding([video], tmp_path, {video.path: _profile_sdr_metadata()})
+        assert TranscodingJobRepository(observer).count() == 0
+        assert VideoRepository(observer).count() == 0
+        assert video.path.is_file()

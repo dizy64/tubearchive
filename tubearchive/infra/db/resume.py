@@ -52,10 +52,11 @@ class ResumeManager:
 
     def prepare_transcode(self, video_id: int, output_path: Path) -> int:
         """완료되지 않은 클립은 첫 프레임부터 다시 인코딩한다."""
-        job_id = self.get_or_create_job(video_id)
-        # FFmpeg는 매번 새 파일을 쓴다. 진행률로 seek하면 앞부분이 영구히 누락된다.
-        self.job_repo.mark_processing(job_id, output_path)
-        return job_id
+        with self.job_repo.transaction():
+            job_id = self.get_or_create_job(video_id)
+            # FFmpeg는 매번 새 파일을 쓴다. 진행률로 seek하면 앞부분이 영구히 누락된다.
+            self.job_repo.mark_processing(job_id, output_path)
+            return job_id
 
     def save_progress(
         self, job_id: int, progress: int, *, expected_path: Path | None = None
@@ -78,11 +79,7 @@ class ResumeManager:
             job_id: 작업 ID
             temp_path: 임시 파일 경로
         """
-        self.conn.execute(
-            "UPDATE transcoding_jobs SET temp_file_path = ? WHERE id = ?",
-            (str(temp_path), job_id),
-        )
-        self.conn.commit()
+        self.job_repo.set_temp_file(job_id, temp_path)
 
     def get_resumable_jobs(self) -> list[TranscodingJob]:
         """
@@ -114,16 +111,7 @@ class ResumeManager:
         Args:
             job_id: 작업 ID
         """
-        self.conn.execute(
-            """
-            UPDATE transcoding_jobs
-            SET status = ?, progress_percent = 0,
-                error_message = NULL, started_at = NULL, completed_at = NULL
-            WHERE id = ?
-            """,
-            (JobStatus.PENDING.value, job_id),
-        )
-        self.conn.commit()
+        self.job_repo.reset_job_for_retry(job_id)
 
     @deprecated("변환본을 재사용할 수 있는지는 find_existing_result()로 확인하세요.", category=None)
     def is_video_processed(self, video_id: int) -> bool:

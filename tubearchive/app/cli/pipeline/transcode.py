@@ -786,9 +786,10 @@ def _run_skip_transcoding(
                 ),
             )
             metadata = metadata_cache.get(video_file.path) or detect_metadata(video_file.path)
-            video_id = transcoder.register_video(video_file, metadata)
-            job_id = transcoder.resume_mgr.get_or_create_job(video_id)
-            transcoder.job_repo.mark_completed(job_id, video_file.path)
+            with transcoder.job_repo.transaction():
+                video_id = transcoder.register_video(video_file, metadata)
+                job_id = transcoder.resume_mgr.get_or_create_job(video_id)
+                transcoder.job_repo.mark_completed(job_id, video_file.path)
             clip_info = _collect_clip_info(video_file, metadata)
             results.append(
                 TranscodeResult(

@@ -160,4 +160,4 @@ class Archiver:
         destination_path: Path | None,
     ) -> None:
         """아카이브 이력을 Repository를 통해 DB에 기록한다."""
-        self.repo.insert_history(video_id, operation, original_path, destination_path)
+        self.repo.create(video_id, operation, original_path, destination_path)

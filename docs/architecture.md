@@ -323,6 +323,26 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - **DB 접근 규칙**: app/cli/main.py에서 직접 SQL을 실행하지 않고 반드시 Repository 메서드를 사용
 - DB 연결은 `database_session()` context manager로 자동 정리
 
+**저장소의 조회와 트랜잭션**
+
+일곱 저장소는 `BaseRepository`를 상속한다. 조회는 `get_by_id()`, `get_all()`, `count()`로 통일하고 `create()`는 새 ID, `delete()`는 삭제한 행 수를 반환한다. 각 저장소가 고정된 테이블명과 정렬 순서를 정의하고 `_row_to_entity()`에서 행을 도메인 객체로 변환한다. 원본을 옮긴 뒤에도 `VideoRecord`와 `ArchiveHistory`를 조회할 수 있다. 새 코드는 `video.id`, `video.original_path`처럼 속성으로 접근한다.
+
+기존 `insert()`와 `insert_history()`는 `create()`로, `count_all()`은 `count()`로 호출할 수 있다. 아카이브의 `get_history_by_video()`와 백업의 `get_by_merge_job()`도 각각 `get_by_video_id()`, `get_by_merge_job_id()`로 옮겼다. 기존 메서드 이름과 열 이름 조회는 계속 지원한다. `get_all_history(limit=100)`은 영상의 등록 경로를 함께 조회하며, `get_all()`은 전체 이력을 반환한다.
+
+단일 쓰기는 메서드가 성공하면 확정한다. 여러 쓰기를 묶을 때는 같은 연결로 저장소를 생성하고 `transaction()` 안에서 호출한다. 아래 예에서 병합 기록 연결이나 프로젝트 날짜 갱신이 실패하면 이번에 만든 프로젝트도 취소된다.
+
+```python
+with database_session() as conn:
+    projects = ProjectRepository(conn)
+    with projects.transaction():
+        project_id = projects.create(project_name)
+        projects.add_merge_job(project_id, merge_job_id)
+```
+
+가장 바깥 쓰기는 `BEGIN IMMEDIATE`로 시작한다. 이미 트랜잭션이 열려 있으면 저장점(`SAVEPOINT`)을 사용해 중첩 호출이 바깥 변경을 확정하지 않도록 한다. `database_session()`은 연결을 닫고, `transaction()`은 커밋과 롤백을 담당한다. 대화형 입력이나 인코딩, 업로드 중에는 쓰기 잠금을 유지하지 않는다. 파일 이동과 외부 서비스 동작은 SQLite의 롤백 범위에 포함되지 않는다.
+
+빌드 기록을 초기화할 때 영상과 변환 기록, 병합 기록의 삭제는 함께 처리한다. 병합 기록을 삭제하면 해당 프로젝트에 남은 병합 기록의 날짜 범위도 같은 트랜잭션에서 다시 계산한다. 대화형 목록을 연 뒤 다른 연결에서 DB를 변경하면 새로 시작된 변환 기록을 보호하기 위해 초기화를 중단한다. 이 경우 목록을 다시 열어 선택한다. 삭제 대상이 일부라도 남으면 초기화 전체를 취소한다.
+
 **infra/youtube/**: YouTube 업로드 모듈
 - `auth.py`: OAuth 2.0 인증 (토큰 저장/갱신, 브라우저 인증 플로우)
 - `uploader.py`: Resumable upload (청크 단위, 재시도 로직)

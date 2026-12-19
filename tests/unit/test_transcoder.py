@@ -36,7 +36,7 @@ def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
             status=JobStatus.PENDING, progress_percent=0
         )
         transcoder.video_repo.get_by_path.return_value = None
-        transcoder.video_repo.insert.return_value = 1
+        transcoder.video_repo.create.return_value = 1
         yield transcoder
 
 
@@ -836,7 +836,7 @@ class TestTranscoderFallback:
         mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
             id=83, status=JobStatus.COMPLETED, temp_file_path=existing_path
         )
-        mock_transcoder.video_repo.get_by_path.return_value = {"id": 1}
+        mock_transcoder.video_repo.get_by_path.return_value = MagicMock(id=1)
         result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
         assert result == (existing_path, 1, None)
         assert mock_transcoder.completed_job_id == 83
