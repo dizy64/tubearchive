@@ -91,3 +91,9 @@
 # poll_interval = 1.0                      # 파일 안정성 대기(초)
 # stability_checks = 2                      # 동일 크기 반복 횟수
 # log_path = "/Users/you/.tubearchive/watch.log" # watch 모드 로그 파일
+
+# CLI 프리셋 예시. 아래 네 줄의 주석을 해제한 뒤 --preset travel로 선택합니다.
+# [presets.travel]
+# normalize_audio = true
+# stabilize = true
+# thumbnail = true

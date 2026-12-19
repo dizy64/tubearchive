@@ -577,7 +577,7 @@ tubearchive ~/Videos/  # 4개 파일 동시 처리
 
 ### 설정 파일 (config.toml)
 
-설정은 **CLI 옵션 > 환경변수 > config.toml > 기본값** 순서로 적용합니다. [기본 설정 예시](tubearchive/default_config.toml)에서 사용할 항목의 주석을 해제하세요.
+설정은 **명시한 CLI 옵션 > 선택한 프리셋 > 환경변수 > TOML 기본 설정 > 내장 기본값** 순서로 적용합니다. 프리셋을 선택하지 않으면 기존 우선순위를 유지합니다. [기본 설정 예시](tubearchive/default_config.toml)에서 사용할 항목의 주석을 해제하세요.
 
 ```bash
 # 기본 설정 파일 생성
@@ -638,7 +638,53 @@ tubearchive --config /path/to/config.toml ~/Videos/
 # on_error = "/path/to/error_hook.sh"
 ```
 
-에러 정책: 파일 없음 → 빈 config, TOML 문법 오류 → warning + 빈 config, 타입 오류 → 해당 필드 무시
+### CLI 프리셋
+
+자주 쓰는 옵션을 `~/.tubearchive/config.toml` 또는 `--config`로 지정한 파일에 묶어 두세요.
+
+```toml
+[presets.travel]
+normalize_audio = true
+stabilize = true
+stabilize_strength = "medium"
+auto_lut = true
+thumbnail = true
+
+[presets.vlog]
+normalize_audio = true
+denoise = true
+bgm_path = "~/Music/vlog_bgm.mp3"
+bgm_volume = 0.15
+
+[presets.drone]
+stabilize = true
+stabilize_strength = "heavy"
+timelapse = "5x"
+timelapse_resolution = "1080p"
+```
+
+```bash
+tubearchive --preset-list
+tubearchive --preset-show travel
+tubearchive --preset travel,drone --dry-run ~/Videos/
+tubearchive --preset vlog --bgm-volume 0.3 ~/Videos/
+```
+
+여러 이름을 쉼표로 구분하거나 `--preset`을 반복할 수 있습니다. `travel,drone`은 썸네일 생성을 유지하면서 손떨림 보정 강도를 `heavy`로 바꿉니다. 같은 키는 뒤에 나온 값이 우선하며 `false`와 `0`도 적용합니다. `--no-auto-lut` 같은 명시적인 CLI 옵션은 프리셋보다 우선합니다. 이름을 모르면 `--preset-list`로 확인하세요.
+
+| 묶음 | 지원하는 키 |
+| --- | --- |
+| 처리와 연결 | `parallel`, `group_sequences`, `fade_duration` |
+| 오디오 | `normalize_audio`, `denoise`, `denoise_level`, `bgm_path`, `bgm_volume`, `bgm_loop` |
+| 영상 | `stabilize`, `stabilize_strength`, `stabilize_crop`, `video_denoise`, `video_denoise_level`, `auto_lut`, `auto_white_balance` |
+| 부가 출력 | `thumbnail`, `thumbnail_quality`, `timelapse`, `timelapse_audio`, `timelapse_resolution` |
+
+- 잡음 제거 수준이나 보정 강도·크롭 옵션은 해당 효과를 켭니다. 같은 프리셋에서 효과를 명시적으로 끄면 꺼진 상태가 우선합니다.
+- CLI는 TOML의 프리셋을 읽고 TUI는 `~/.tubearchive/presets/`의 JSON 파일을 사용합니다. 이름이 같아도 서로 덮어쓰거나 대신 불러오지 않습니다.
+- 조회 명령은 `--config`와 함께 쓸 수 있습니다. 사용하려는 프리셋에 지원하지 않는 키나 잘못된 값이 있으면 처리를 시작하지 않습니다. 업로드, 원본 이동, 백업, 알림, 훅은 프리셋에 넣을 수 없습니다. 일반 설정과 명시적인 명령행 옵션은 계속 적용됩니다. 입력 경로 누락 같은 일반 오류는 기존 명령처럼 `--dry-run`에서도 설정된 `on_error` 훅을 실행합니다.
+- 출력 경로와 재개 정책은 직접 옵션을 지정할 때와 같습니다. 원본이 있는 경로를 출력에 쓰지 마세요. 중단된 작업에서 효과나 음원을 바꿨다면 새 출력 경로와 `--no-resume`을 사용하세요.
+- 단일 파일을 그대로 보내는 `--upload` 경로에서는 프리셋을 적용할 수 없어 전송 전에 중단합니다. 영상을 먼저 처리한 뒤 결과 파일에 `--upload-only`를 사용하세요. 감시는 한 번에 한 파일을 처리하므로 이 조합을 시작 전에 거부합니다. 감시 중 프리셋 정의를 변경했다면 감시를 재시작하세요.
+- PCM 마스터 모드나 무음 분석 전용 명령과는 함께 사용할 수 없습니다. `--dry-run`으로 확인할 때는 감시 경로를 해제하세요.
 
 ### 훅 사용
 
