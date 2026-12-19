@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
-from tubearchive.config import ENV_UPLOAD_CHUNK_MB, MIN_CHUNK_MB, UploadChunk
+from tubearchive.config import MIN_CHUNK_MB, UploadChunk, get_default_upload_chunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
 
 if TYPE_CHECKING:
@@ -98,22 +98,12 @@ def get_chunk_size(chunk_mb: UploadChunk | None = None) -> int:
     Returns:
         바이트 단위 청크 크기 또는 단일 요청을 의미하는 -1
     """
-    if chunk_mb == "single":
-        return SINGLE_REQUEST
     if chunk_mb is None:
-        env_val = os.environ.get(ENV_UPLOAD_CHUNK_MB)
-        if not env_val or env_val == "single":
-            return SINGLE_REQUEST
-        try:
-            chunk_mb = int(env_val)
-        except ValueError:
-            logger.warning("%s 값 오류, 기본값 single 사용", ENV_UPLOAD_CHUNK_MB)
-            return SINGLE_REQUEST
-
+        chunk_mb = get_default_upload_chunk()
+    if chunk_mb is None or chunk_mb == "single":
+        return SINGLE_REQUEST
     if chunk_mb < MIN_CHUNK_MB:
-        logger.warning(f"Chunk size {chunk_mb} MiB too small, using {MIN_CHUNK_MB} MiB")
-        chunk_mb = MIN_CHUNK_MB
-
+        raise ValueError(f"청크 크기는 {MIN_CHUNK_MB} MiB 이상이어야 합니다.")
     return chunk_mb * 1024 * 1024
 
 

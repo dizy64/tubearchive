@@ -12,10 +12,8 @@ from httplib2 import Response
 from tubearchive.app.cli.parser import create_parser
 from tubearchive.config import (
     ENV_UPLOAD_CHUNK_MB,
-    ConfigDefaults,
-    UploadChunk,
-    YouTubeConfig,
     apply_config_to_env,
+    get_default_upload_chunk,
     load_config,
 )
 from tubearchive.infra.youtube.uploader import YouTubeUploader, YouTubeUploadError, get_chunk_size
@@ -48,19 +46,24 @@ def test_upload_chunk_schema(
     expected = value if value in ("single", 256, 512, 513) else None
     assert load_config(config).youtube.upload_chunk_mb == expected
     monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, str(value))
-    read = ConfigDefaults[UploadChunk | None].bind(YouTubeConfig, "upload_chunk_mb")
-    assert read() == (256 if value == "256" else expected)
+    assert get_default_upload_chunk() == (256 if value == "256" else expected)
 
 
-@pytest.mark.parametrize("value", ["", "bad"])
+@pytest.mark.parametrize("value", ["", "bad", "0", "-5"])
 def test_empty_or_invalid_env_uses_single(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, value)
     assert get_chunk_size() == -1
 
 
-def test_chunk_cli_invalid() -> None:
+@pytest.mark.parametrize("value", ["singel", "0", "-5"])
+def test_chunk_cli_invalid(value: str) -> None:
     with pytest.raises(SystemExit):
-        create_parser().parse_args(["--upload-chunk", "singel"])
+        create_parser().parse_args(["--upload-chunk", value])
+
+
+def test_nonpositive_chunk_rejected_by_uploader() -> None:
+    with pytest.raises(ValueError, match="1 MiB"):
+        YouTubeUploader(MagicMock(), chunk_mb=0)
 
 
 @pytest.mark.parametrize("failure", [None, "503", "disconnect"])
@@ -162,7 +165,6 @@ def test_repeated_disconnect_is_bounded(tmp_path: Path) -> None:
         ("1", 1024**2),
         ("512", 512 * 1024**2),
         ("513", 513 * 1024**2),
-        ("0", 1024**2),
     ],
 )
 def test_media_without_callback(tmp_path: Path, value: str, expected: int) -> None:

@@ -41,12 +41,14 @@ def _non_blank(value: str) -> str:
 def _upload_chunk(value: str) -> UploadChunk:
     if value == "single":
         return "single"
+    error = f"{MIN_CHUNK_MB} 이상의 정수 또는 single을 입력하세요."
     try:
-        return int(value)
+        chunk_mb = int(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"{MIN_CHUNK_MB} 이상의 정수 또는 single을 입력하세요."
-        ) from exc
+        raise argparse.ArgumentTypeError(error) from exc
+    if chunk_mb < MIN_CHUNK_MB:
+        raise argparse.ArgumentTypeError(error)
+    return chunk_mb
 
 
 def _split_value(value: str) -> str:
