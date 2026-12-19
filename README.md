@@ -236,6 +236,18 @@ cd ~/Downloads
 uv run --project ~/Workspaces/dizy64/tubearchive tubearchive ./videos/ -o merged.mp4
 ```
 
+### 네트워크 공유와 외장 디스크에서 읽기
+
+SMB·NFS 공유나 외장 디스크를 운영체제에서 먼저 연결하세요. 일반 병합은 마운트된 폴더를 입력으로 받고 `-o`로 로컬 출력 경로를 지정할 수 있습니다.
+
+```bash
+tubearchive "/Volumes/Media Share/Trip" -o "$HOME/Movies/trip.mp4"
+```
+
+`/Volumes/<이름>`과 `/mnt/<이름>`은 경로로 감지하고, macOS에서는 다른 위치의 SMB·NFS 마운트도 확인합니다. 필터와 수동 정렬을 거쳐 남은 영상 중 볼륨별로 가장 큰 파일에서 최대 8 MiB를 읽습니다. 속도가 30 MiB/s 미만이면 로컬 복사를 권장합니다. 이 수치는 캐시와 파일 크기에 따라 달라질 수 있습니다.
+
+속도 측정만 실패하면 경고 후 진행합니다. 하위 폴더 탐색 중 오류가 발생하면 일부 클립이 빠진 채 병합되지 않도록 중단합니다. 연결이 끊겼다면 같은 경로에 다시 연결하고 입력 목록을 확인한 뒤 재실행하세요. 작업이 끝나면 운영체제에서 추출하세요. TubeArchive는 공유나 디스크를 자동으로 해제하지 않습니다.
+
 ### 옵션
 
 ```bash

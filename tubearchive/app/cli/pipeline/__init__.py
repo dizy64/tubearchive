@@ -86,7 +86,7 @@ from tubearchive.domain.media.ordering import (
     print_video_list,
     sort_videos,
 )
-from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, scan_videos
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER, check_source_speeds, scan_videos
 from tubearchive.domain.models.video import FadeConfig, VideoFile
 from tubearchive.domain.services.external_audio import (
     analyze_long_external_audio,
@@ -548,6 +548,7 @@ def _scan_inputs(
 
     context.check_cancelled()
     video_files = _apply_ordering(video_files, validated_args, context=context)
+    check_source_speeds(video_files)
     scan = None
     if validated_args.skip_duplicates:
         scan = _scan_for_deduplication(video_files, validated_args)
@@ -893,6 +894,7 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     video_files = scan_videos(validated_args.targets)
     original_count = len(video_files)
     video_files = _apply_ordering(video_files, validated_args, allow_interactive=False)
+    check_source_speeds(video_files)
     if validated_args.skip_duplicates:
         video_files = _scan_for_deduplication(video_files, validated_args).retained
     output_str = str(_resolve_output_path(validated_args))

@@ -88,7 +88,6 @@ class TestDryRun:
         monkeypatch.setattr(
             scanner, "_get_remote_source_root", lambda *_args, **_kwargs: Path("/Volumes/RemoteNAS")
         )
-        monkeypatch.setattr(scanner, "_check_remote_source", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(
             scanner, "_measure_source_read_speed", lambda *_args, **_kwargs: 2 * 1024 * 1024
         )
@@ -174,6 +173,57 @@ def test_full_range_is_converted_to_limited(
     assert probe_video(output)["streams"][0]["color_range"] == "tv"
     # 10비트 limited Y = 64 + 876 * Y / 1023. 인코더의 반올림 오차를 허용한다.
     assert read_luma(output) == pytest.approx(119, abs=3)
+
+
+@pytest.mark.parametrize("fade_duration", [0.0, 0.5])
+def test_lost_input_after_first_clip_does_not_record_partial_merge(
+    fade_duration: float,
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """첫 변환 직후 입력 경로가 사라져도 남은 한 클립을 병합본으로 기록하지 않는다."""
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    for name in ("a.mov", "b.mov"):
+        create_test_video(e2e_video_dir / name, duration=0.5)
+
+    output = e2e_output_dir / "merged.mp4"
+    args = make_pipeline_args(
+        [e2e_video_dir],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        sort_key="name",
+        fade_duration=fade_duration,
+    )
+    temp = e2e_output_dir / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+    results = []
+
+    def disconnect(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent):
+            results.append((event.filename, event.success))
+            if event.file_index == 0 and event.success:
+                e2e_video_dir.rename(e2e_video_dir.with_name("offline"))
+
+    # 페이드가 없으면 복사 가능 여부를 판단할 때 두 번째 파일까지 미리 분석한다.
+    expected = (
+        pytest.raises(FFmpegError)
+        if fade_duration == 0
+        else pytest.raises(RuntimeError, match=r"ffprobe failed: .*b\.mov")
+    )
+    with expected:
+        run_pipeline(args, context=PipelineContext(on_progress=disconnect))
+
+    assert not e2e_video_dir.exists()
+    assert results == [("a.mov", True), ("b.mov", False)]
+    assert not output.exists()
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
 
 
 class TestParallel:

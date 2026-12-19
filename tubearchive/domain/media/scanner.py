@@ -9,10 +9,12 @@
     (``.mp4``, ``.mov``, ``.mkv``, ``.avi`` 등)
 
 생성 시간 감지:
-    macOS ``st_birthtime`` → ``st_mtime`` → ``st_ctime`` 순으로 폴백
+    macOS는 ``st_birthtime``, 그 외 환경은 ``st_ctime`` 사용
 """
 
 import logging
+import os
+import stat
 import sys
 import time
 from datetime import datetime
@@ -21,6 +23,7 @@ from typing import Final
 
 from tubearchive.domain.media.fingerprint import Fingerprint, frame_hash
 from tubearchive.domain.models.video import VideoFile
+from tubearchive.infra.storage import network_mounts
 from tubearchive.shared.validators import VIDEO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
@@ -33,100 +36,59 @@ SPEED_CHECK_CHUNK_BYTES: Final[int] = 1024 * 1024
 
 
 def _get_remote_source_root(path: Path) -> Path | None:
-    """``/Volumes/<name>`` 또는 ``/mnt/<name>`` 형태 경로의 루트를 반환."""
-    resolved = path.resolve()
+    """스캔에서 확정한 절대 경로에서 원격/외장 볼륨을 찾는다."""
     for prefix in REMOTE_MOUNT_PREFIXES:
-        try:
-            relative = resolved.relative_to(prefix)
-        except ValueError:
-            continue
-        if not relative.parts:
-            return prefix
-        return prefix / relative.parts[0]
-    return None
-
-
-def _check_remote_source(path: Path) -> None:
-    """원격/외장 경로 접근성을 검증."""
-    try:
-        next(path.iterdir(), None)
-    except OSError as exc:
-        raise FileNotFoundError(f"원격/외장 경로 접근 실패: {path}") from exc
-
-
-def _probe_file_for_speed(path: Path) -> Path | None:
-    """속도 측정 대상이 될 첫 번째 파일을 찾는다."""
-    if path.is_file():
-        return path
-    if not path.is_dir():
-        return None
-
-    try:
-        for candidate in path.rglob("*"):
-            if candidate.is_file():
-                return candidate
-    except OSError as exc:
-        logger.warning("속도 검사 후보 파일 탐색 실패: %s", exc)
+        if path.is_relative_to(prefix):
+            parts = path.relative_to(prefix).parts
+            return prefix / parts[0] if parts else prefix
     return None
 
 
 def _measure_source_read_speed(path: Path) -> float | None:
-    """경로에서 샘플링 읽기 바이트/초를 측정."""
-    probe = _probe_file_for_speed(path)
-    if probe is None or not probe.is_file():
-        logger.warning("속도 측정용 파일을 찾을 수 없습니다: %s", path)
-        return None
-
-    size = min(SPEED_CHECK_SAMPLE_BYTES, probe.stat().st_size)
-    if size <= 0:
-        return None
-
+    """선택한 영상에서 최대 8 MiB를 읽어 초당 바이트 수를 구한다."""
     start = time.perf_counter()
     read_total = 0
-    try:
-        with probe.open("rb") as fh:
-            while read_total < size:
-                chunk = fh.read(min(SPEED_CHECK_CHUNK_BYTES, size - read_total))
-                if not chunk:
-                    break
-                read_total += len(chunk)
-    except OSError as exc:
-        logger.warning("속도 측정 실패: %s", exc)
-        return None
+    with path.open("rb") as fh:
+        while read_total < SPEED_CHECK_SAMPLE_BYTES:
+            chunk = fh.read(min(SPEED_CHECK_CHUNK_BYTES, SPEED_CHECK_SAMPLE_BYTES - read_total))
+            if not chunk:
+                break
+            read_total += len(chunk)
 
     elapsed = time.perf_counter() - start
-    if read_total <= 0 or elapsed <= 0:
-        return None
-
-    return read_total / elapsed
+    return read_total / elapsed if read_total and elapsed > 0 else None
 
 
-def _warn_if_slow_network_source(remote_source_root: Path) -> None:
-    """원격/외장 스토리지 처리 경고."""
-    logger.info("원격/외장 스토리지 감지: %s", remote_source_root)
+def check_source_speeds(videos: list[VideoFile]) -> None:
+    """필터·정렬 후 남은 영상 중 볼륨별 가장 큰 파일로 한 번만 측정한다."""
+    samples: dict[Path, VideoFile] = {}
+    mounts = network_mounts() if videos else []
+    for video in videos:
+        root = next((m for m in mounts if video.path.is_relative_to(m)), None)
+        root = root or _get_remote_source_root(video.path)
+        if root is None:
+            continue
+        if root not in samples or video.size_bytes > samples[root].size_bytes:
+            samples[root] = video
 
-    try:
-        _check_remote_source(remote_source_root)
-    except OSError as exc:
-        logger.warning("원격/외장 스토리지 접근 확인 실패: %s (속도 검사 생략)", exc)
-        return
-
-    speed_bps = _measure_source_read_speed(remote_source_root)
-    if speed_bps is None:
-        logger.warning(
-            "원격/외장 스토리지에서 속도 측정에 실패했습니다: %s",
-            remote_source_root,
-        )
-        return
-
-    speed_mbps = speed_bps / (1024 * 1024)
-    if speed_mbps < NETWORK_SPEED_WARNING_THRESHOLD_MBPS:
-        logger.warning(
-            "원격/외장 경로 읽기 속도: %.1fMB/s (권장 임계값 %.1fMB/s). "
-            "로컬 복사 후 처리하는 것을 권장합니다.",
-            speed_mbps,
-            NETWORK_SPEED_WARNING_THRESHOLD_MBPS,
-        )
+    for root, sample in samples.items():
+        logger.info("원격/외장 스토리지 감지: %s", root)
+        try:
+            speed = _measure_source_read_speed(sample.path)
+        except OSError as exc:
+            logger.warning("원격/외장 스토리지 접근 확인 실패: %s (속도 검사 생략)", exc)
+            continue
+        if speed is None:
+            logger.warning("속도 측정에 실패했습니다: %s", sample.path)
+            continue
+        speed_mib = speed / (1024 * 1024)
+        if speed_mib < NETWORK_SPEED_WARNING_THRESHOLD_MBPS:
+            logger.warning(
+                "원격/외장 경로 읽기 속도: %.1f MiB/s (권장 임계값 %.1f MiB/s). "
+                "로컬 복사 후 처리하는 것을 권장합니다.",
+                speed_mib,
+                NETWORK_SPEED_WARNING_THRESHOLD_MBPS,
+            )
 
 
 def scan_videos(targets: list[Path]) -> list[VideoFile]:
@@ -140,7 +102,7 @@ def scan_videos(targets: list[Path]) -> list[VideoFile]:
         생성 시간 순으로 정렬된 VideoFile 리스트
 
     Raises:
-        FileNotFoundError: 존재하지 않는 파일/디렉토리
+        OSError: 파일 또는 하위 디렉토리 탐색 실패
     """
     # Case 1: 빈 리스트 → 현재 디렉토리
     if not targets:
@@ -148,25 +110,13 @@ def scan_videos(targets: list[Path]) -> list[VideoFile]:
 
     # 모든 영상 파일 수집
     video_paths: set[Path] = set()
-    validated_remote_roots: set[Path] = set()
-
     for target in targets:
-        if not target.exists():
-            raise FileNotFoundError(f"Target not found: {target}")
-
-        remote_root = _get_remote_source_root(target)
-        if remote_root is not None and remote_root not in validated_remote_roots:
-            _warn_if_slow_network_source(remote_root)
-            validated_remote_roots.add(remote_root)
-
-        if target.is_file():
-            # Case 2: 파일
-            if _is_video_file(target):
-                video_paths.add(target.resolve())
-        elif target.is_dir():
-            # Case 3: 디렉토리 (재귀 스캔)
+        mode = target.stat().st_mode
+        if stat.S_ISREG(mode) and _is_video_file(target):
+            video_paths.add(target.resolve(strict=True))
+        elif stat.S_ISDIR(mode):
             for video_path in _scan_directory(target):
-                video_paths.add(video_path.resolve())
+                video_paths.add(video_path.resolve(strict=True))
 
     # VideoFile 객체 생성
     videos = [_create_video_file(path) for path in video_paths]
@@ -192,19 +142,24 @@ def _is_video_file(path: Path) -> bool:
 
 
 def _scan_directory(directory: Path) -> list[Path]:
-    """디렉토리 재귀 스캔."""
-    video_files = []
-
-    for root, dirs, files in directory.walk():
+    """탐색 오류를 누락된 클립으로 오인하지 않도록 입출력 오류를 호출자에 전달한다."""
+    video_files: list[Path] = []
+    pending = [directory]
+    while pending:
+        root = pending.pop()
+        with os.scandir(root) as entries:
+            items = list(entries)
         # 자동 생성된 분할 폴더도 직접 지정하면 입력으로 사용할 수 있다.
-        if root != directory and (root / SPLIT_PARTS_MARKER).is_file():
-            dirs.clear()
+        if root != directory and any(
+            e.name == SPLIT_PARTS_MARKER and stat.S_ISREG(e.stat().st_mode) for e in items
+        ):
             continue
-        for name in files:
-            path = root / name
-            if _is_video_file(path) and path.is_file():
+        for entry in items:
+            path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(path)
+            elif _is_video_file(path) and stat.S_ISREG(entry.stat().st_mode):
                 video_files.append(path)
-
     return video_files
 
 

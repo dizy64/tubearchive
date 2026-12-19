@@ -137,6 +137,92 @@ class TestScanner:
 
         assert remote_root is None
 
+    def test_probe_uses_largest_included_video_per_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tubearchive.app.cli.main import _cmd_dry_run
+        from tubearchive.app.cli.parser import create_parser
+        from tubearchive.app.cli.validators import validate_args
+
+        share = tmp_path / "volume"
+        folder = share / "selected"
+        folder.mkdir(parents=True)
+        (share / "unrelated.mov").write_bytes(b"unrelated video")
+        (folder / "excluded.mov").write_bytes(b"excluded video")
+        (folder / "small.mov").write_bytes(b"1")
+        source = folder / "clip.mp4"
+        source.write_bytes(b"1234")
+        monkeypatch.setattr(scanner, "REMOTE_MOUNT_PREFIXES", (tmp_path.resolve(),))
+        probe = MagicMock(return_value=40 * 1024 * 1024)
+        monkeypatch.setattr(scanner, "_measure_source_read_speed", probe)
+
+        args = create_parser().parse_args(
+            ["--dry-run", "--exclude", "excluded.mov", str(folder), str(source)]
+        )
+        _cmd_dry_run(validate_args(args))
+
+        probe.assert_called_once_with(source.resolve())
+
+    def test_nested_read_error_does_not_yield_partial_input(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import errno
+        import os
+
+        offline = tmp_path / "offline"
+        offline.mkdir()
+        (offline / "lost.mov").touch()
+        (tmp_path / "visible.mov").touch()
+        scandir = os.scandir
+
+        def interrupted(path: str) -> object:
+            if Path(path) == offline:
+                raise OSError(errno.EIO, "input disconnected", path)
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", interrupted)
+        with pytest.raises(OSError, match="offline"):
+            scan_videos([tmp_path])
+
+    def test_speed_probes_macos_network_shares_outside_default_prefixes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import patch
+
+        sources = []
+        mounts = []
+        for kind in ("smbfs", "nfs"):
+            share = tmp_path / f"{kind} (test)"
+            share.mkdir()
+            source = share / "input.mov"
+            source.write_bytes(b"content")
+            sources.append(source.resolve())
+            mounts.append(f"server on {share.resolve()} ({kind}, nodev, mounted by test)")
+        local = tmp_path / "local.mp4"
+        local.touch()
+        videos = scan_videos([tmp_path])
+        probe = MagicMock(return_value=40 * 1024 * 1024)
+        monkeypatch.setattr(scanner, "_measure_source_read_speed", probe)
+        with (
+            patch("sys.platform", "darwin"),
+            patch("subprocess.run", return_value=MagicMock(stdout="\n".join(mounts).encode())),
+        ):
+            scanner.check_source_speeds(videos)
+
+        assert sorted(call.args[0] for call in probe.call_args_list) == sorted(sources)
+
+    def test_probe_limits_sample_and_closes_input(self, tmp_path: Path) -> None:
+        from io import BytesIO
+        from unittest.mock import patch
+
+        stream = BytesIO(b"x" * (scanner.SPEED_CHECK_SAMPLE_BYTES + 1))
+        with (
+            patch.object(Path, "open", return_value=stream),
+            patch.object(time, "perf_counter", side_effect=[0.0, 1.0]),
+        ):
+            assert scanner._measure_source_read_speed(tmp_path / "clip.mov") == 8 * 1024**2
+        assert stream.closed
+
     def test_warns_slow_remote_source(
         self, temp_video_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -147,12 +233,11 @@ class TestScanner:
         monkeypatch.setattr(
             scanner, "_get_remote_source_root", lambda *_args, **_kwargs: Path("/Volumes/RemoteNAS")
         )
-        monkeypatch.setattr(scanner, "_check_remote_source", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(
             scanner, "_measure_source_read_speed", lambda *_args, **_kwargs: 2 * 1024 * 1024
         )
 
-        scan_videos([temp_video_dir / "video1.mp4"])
+        scanner.check_source_speeds(scan_videos([temp_video_dir / "video1.mp4"]))
 
         assert any(
             "로컬 복사 후 처리하는 것을 권장합니다" in str(call.args[0])
@@ -171,11 +256,11 @@ class TestScanner:
         )
         monkeypatch.setattr(
             scanner,
-            "_check_remote_source",
+            "_measure_source_read_speed",
             lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("denied")),
         )
 
-        scan_videos([temp_video_dir / "video1.mp4"])
+        scanner.check_source_speeds(scan_videos([temp_video_dir / "video1.mp4"]))
 
         assert any("접근 확인 실패" in str(call.args[0]) for call in mock_warning.call_args_list)
 
