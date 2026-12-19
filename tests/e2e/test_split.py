@@ -147,3 +147,13 @@ class TestVideoSplit:
         assert any(s["codec_type"] == "video" for s in streams)
         channels = [s["channels"] for s in streams if s["codec_type"] == "audio"]
         assert channels == ([1] if audio else [])
+
+
+def test_segment_template_preserves_literal_percent(tmp_path: Path) -> None:
+    """분할 번호 자리 표시자와 경로 및 원본 이름에 들어 있는 %를 구분한다."""
+    source = create_test_video(tmp_path / "100% 합주.mp4", duration=1.0, width=320, height=180)
+    folder = tmp_path / "100% done"
+    folder.mkdir()
+    parts = VideoSplitter().split_video(source, folder, SplitOptions(duration=5))
+    assert parts == [folder / "100% 합주_000.mp4"]
+    assert parts[0].is_file()

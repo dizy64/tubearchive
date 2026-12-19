@@ -313,8 +313,10 @@ class VideoSplitter:
         if not output_dir.exists() or not output_dir.is_dir():
             raise NotADirectoryError(f"Output directory not found: {output_dir}")
 
-        # 출력 파일 패턴 생성
-        output_pattern = output_dir / f"{input_path.stem}_%03d{input_path.suffix}"
+        # segment muxer는 디렉터리까지 전체 경로를 서식 문자열로 해석한다.
+        escaped_dir = Path(str(output_dir).replace("%", "%%"))
+        escaped_stem = input_path.stem.replace("%", "%%")
+        output_pattern = escaped_dir / f"{escaped_stem}_%03d{input_path.suffix}"
 
         # 크기 기준 분할 시 비트레이트 조회
         bitrate = 0

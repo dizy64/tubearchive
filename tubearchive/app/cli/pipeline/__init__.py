@@ -469,10 +469,11 @@ def _run_splitting(
     split_value = validated_args.split_duration or validated_args.split_size or ""
     logger.info("Splitting video...")
     split_files: list[Path] = []
-    part_dir: Path | None = None
     try:
         # 원본과 병합본 모두 기존 파일을 덮어쓰거나 다음 스캔에서 파트를 재수집하지 않게 분리한다.
-        part_dir = Path(tempfile.mkdtemp(prefix="parts-", dir=output_parent or final_path.parent))
+        parent = (output_parent or final_path.parent).resolve(strict=True)
+        part_dir = Path(tempfile.mkdtemp(prefix="parts-", dir=parent))
+        print(f"분할 폴더: {part_dir}", flush=True)
         (part_dir / SPLIT_PARTS_MARKER).touch(exist_ok=False)
         split_files = splitter.split_video(final_path, part_dir, split_opts)
         if split_files:
@@ -480,7 +481,7 @@ def _run_splitting(
             for sf in split_files:
                 file_size = sf.stat().st_size if sf.exists() else 0
                 size_str = format_size(file_size)
-                print(f"  - {sf} ({size_str})")
+                print(f"  - {sf.name} ({size_str})")
 
             # DB에 split job 저장
             if merge_job_id is not None:
@@ -503,8 +504,7 @@ def _run_splitting(
     except Exception as e:
         logger.warning(f"Failed to split video: {e}")
         print(f"\n⚠️  영상 분할 실패: {e}")
-        if part_dir is not None:
-            print(f"미완성 파일이 남아 있을 수 있습니다. 분할 폴더를 확인하세요. {part_dir}")
+
     return split_files
 
 

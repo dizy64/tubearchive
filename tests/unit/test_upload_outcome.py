@@ -291,8 +291,9 @@ def test_watch_rejects_aliased_output_directory(tmp_path: Path) -> None:
         validate_args(args)
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
 def test_failed_split_reports_directory_and_excludes_partial_files(
-    video: Path, capsys: pytest.CaptureFixture[str]
+    video: Path, capsys: pytest.CaptureFixture[str], interrupted: bool
 ) -> None:
     from tubearchive.app.cli.pipeline import _run_splitting
     from tubearchive.app.cli.validators import validate_args
@@ -303,11 +304,44 @@ def test_failed_split_reports_directory_and_excludes_partial_files(
 
     def fail_split(source: Path, destination: Path, options: object) -> None:
         (destination / "partial.mp4").write_bytes(b"incomplete")
+        if interrupted:
+            raise KeyboardInterrupt
         raise RuntimeError("split stopped")
 
     with patch.object(VideoSplitter, "split_video", side_effect=fail_split):
-        assert _run_splitting(video, args, None) == []
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                _run_splitting(video, args, None)
+        else:
+            assert _run_splitting(video, args, None) == []
     folder = next(video.parent.glob("parts-*"))
     assert (folder / "partial.mp4").read_bytes() == b"incomplete"
     assert [item.path for item in scan_videos([video.parent])] == [video.resolve()]
     assert str(folder) in capsys.readouterr().out
+
+
+def test_split_uses_real_parent_before_creating_parts(tmp_path: Path) -> None:
+    """심볼릭 링크 다음의 ..는 링크 대상의 부모를 가리킨다."""
+    from tubearchive.app.cli.pipeline import _run_splitting
+    from tubearchive.app.cli.validators import validate_args
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.splitter import VideoSplitter
+
+    parent = tmp_path / "actual"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    link = tmp_path / "alias"
+    link.symlink_to(child, target_is_directory=True)
+    merged = link / ".." / "merged.mp4"
+    merged.touch()
+    args = validate_args(create_parser().parse_args([str(merged), "--split-duration", "1h"]))
+
+    def split(source: Path, destination: Path, options: object) -> list[Path]:
+        part = destination / "merged_000.mp4"
+        part.touch()
+        return [part]
+
+    with patch.object(VideoSplitter, "split_video", side_effect=split):
+        parts = _run_splitting(merged, args, None)
+    assert len(parts) == 1 and parts[0].parent.parent.samefile(parent)
+    assert [item.path for item in scan_videos([parent])] == [merged.resolve()]

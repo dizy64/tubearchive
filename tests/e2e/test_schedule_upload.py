@@ -5,6 +5,7 @@
 YouTube 업로드는 mock으로 처리하여 실제 API 호출 없이 검증.
 """
 
+import os
 import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -24,6 +25,15 @@ pytestmark = [
 
 
 # ---------- Fixtures ----------
+
+
+@pytest.fixture(autouse=True)
+def isolate_upload_environment(monkeypatch: pytest.MonkeyPatch, e2e_db: Path) -> None:
+    """사용자의 백업·아카이브·감시 설정을 합성 영상에 적용하지 않는다."""
+    for key in list(os.environ):
+        if key.startswith("TUBEARCHIVE_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
 
 
 @pytest.fixture
@@ -316,7 +326,7 @@ class TestScheduleUploadIntegration:
 
 @pytest.mark.parametrize("option,value", [("--split-duration", "1s"), ("--split-size", "10M")])
 def test_single_upload_uses_only_new_segments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e2e_db: Path, option: str, value: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, value: str
 ) -> None:
     """단일 입력을 분할하면 같은 이름의 예전 파트는 전송하지 않는다."""
     from tubearchive.app.cli.main import main
@@ -327,8 +337,6 @@ def test_single_upload_uses_only_new_segments(
     output_dir.mkdir()
     stale = output_dir / "source_999.mp4"
     stale.write_bytes(b"old")
-    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
-    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -359,15 +367,13 @@ def test_single_upload_uses_only_new_segments(
 
 
 def test_retry_directory_does_not_rescan_generated_parts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, e2e_db: Path
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tubearchive.app.cli.main import main
     from tubearchive.domain.media.scanner import scan_videos
 
     monkeypatch.chdir(tmp_path)
     source = create_test_video(tmp_path / "source.mp4", duration=1.0)
-    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
-    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -392,7 +398,6 @@ def test_retry_directory_does_not_rescan_generated_parts(
 def test_merged_upload_keeps_parts_out_of_next_scan(
     test_videos_for_upload: Path,
     e2e_output_dir: Path,
-    e2e_db: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """병합본과 이름이 겹치는 기존 영상을 보존하고 이번 분할본만 별도로 전송한다."""
@@ -402,8 +407,6 @@ def test_merged_upload_keeps_parts_out_of_next_scan(
     merged = e2e_output_dir / "merged.mp4"
     prior = e2e_output_dir / "merged_000.mp4"
     prior.write_bytes(b"keep")
-    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
-    monkeypatch.delenv("TUBEARCHIVE_YOUTUBE_PLAYLIST", raising=False)
     monkeypatch.setattr(
         "sys.argv",
         [
