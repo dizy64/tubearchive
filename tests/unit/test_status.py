@@ -332,6 +332,8 @@ class TestCmdResetBuild:
         job = _make_merge_job(job_id=3)
         mock_repo = MagicMock()
         mock_repo.get_all.return_value = [job]
+        mock_repo.get_by_id.return_value = job
+        mock_repo.delete.return_value = 1
 
         with (
             patch("tubearchive.app.cli.status.MergeJobRepository", return_value=mock_repo),

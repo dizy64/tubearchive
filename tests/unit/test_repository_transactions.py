@@ -64,23 +64,33 @@ def test_failed_project_refresh_does_not_leak_into_next_write(db: sqlite3.Connec
 
 
 @pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize(
+    ("action", "exception", "message"),
+    [
+        ("RAISE(ABORT, 'reset failed')", sqlite3.IntegrityError, "reset failed"),
+        ("RAISE(IGNORE)", RuntimeError, "삭제하지 못했습니다"),
+    ],
+)
 def test_build_reset_rolls_back_all_records_on_error(
     db: sqlite3.Connection,
     video_id: int,
     tmp_path: Path,
     interactive: bool,
+    action: str,
+    exception: type[Exception],
+    message: str,
 ) -> None:
     job_id = TranscodingJobRepository(db).create(video_id)
     output = (tmp_path / "output.mp4").resolve()
     merge_id = MergeJobRepository(db).create(output, [video_id])
-    db.execute("""
+    db.execute(f"""
         CREATE TRIGGER fail_reset BEFORE DELETE ON merge_jobs BEGIN
-            SELECT RAISE(ABORT, 'reset failed');
+            SELECT {action};
         END
     """)
     with (
         patch("tubearchive.app.cli.main._interactive_select", return_value=0),
-        pytest.raises(sqlite3.IntegrityError, match="reset failed"),
+        pytest.raises(exception, match=message),
     ):
         cmd_reset_build("" if interactive else str(output))
     assert MergeJobRepository(db).get_by_id(merge_id) is not None
@@ -156,3 +166,46 @@ def test_failed_link_does_not_leave_empty_project(db: sqlite3.Connection) -> Non
 
     _link_merge_job_to_project("missing merge", 999)
     assert ProjectRepository(db).get_by_name("missing merge") is None
+
+
+@pytest.mark.parametrize("change", ["delete", "upload"])
+def test_interactive_reset_keeps_video_when_selection_changed(
+    db: sqlite3.Connection,
+    video_id: int,
+    change: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """선택을 기다리다 다른 연결에서 변경된 기록으로 영상 이력을 삭제하지 않는다."""
+    job_id = TranscodingJobRepository(db).create(video_id)
+    merges = MergeJobRepository(db)
+    merge_id = merges.create(Path("concert.mp4"), [video_id])
+
+    def select(*args: object) -> int:
+        if change == "delete":
+            merges.delete(merge_id)
+        else:
+            merges.update_youtube_id(merge_id, "uploaded")
+        return 0
+
+    with patch("tubearchive.app.cli.main._interactive_select", select):
+        cmd_reset_build("")
+    assert VideoRepository(db).get_by_id(video_id) is not None
+    assert TranscodingJobRepository(db).get_by_id(job_id) is not None
+    assert "빌드 기록 삭제됨" not in capsys.readouterr().out
+    if change == "upload":
+        assert merges.get_by_id(merge_id).youtube_id == "uploaded"
+
+
+def test_read_only_session_can_query_but_cannot_change_records(db: sqlite3.Connection) -> None:
+    from tubearchive.infra.db.read_only import read_only_database_session
+
+    projects = ProjectRepository(db)
+    key = projects.create("read only")
+    with read_only_database_session() as conn:
+        reader = ProjectRepository(conn)
+        assert reader.count() == 1
+        assert reader.get_all() == [projects.get_by_id(key)]
+        with pytest.raises(sqlite3.OperationalError):
+            reader.delete(key)
+        assert not conn.in_transaction
+    assert projects.get_by_id(key) is not None

@@ -8,7 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from tubearchive.domain.models.job import JobStatus
+from tubearchive.domain.models.job import (
+    BackupHistory,
+    JobStatus,
+    MergeJob,
+    Project,
+    SplitJob,
+    TranscodingJob,
+)
+from tubearchive.domain.models.records import ArchiveHistory, VideoRecord
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.infra.db.repository import (
     ArchiveHistoryRepository,
@@ -49,15 +57,15 @@ def video(tmp_path: Path) -> tuple[VideoFile, VideoMetadata]:
 
 
 @pytest.mark.parametrize(
-    ("repo_type", "entity_name"),
+    ("repo_type", "entity_type"),
     [
-        (VideoRepository, "VideoRecord"),
-        (TranscodingJobRepository, "TranscodingJob"),
-        (MergeJobRepository, "MergeJob"),
-        (SplitJobRepository, "SplitJob"),
-        (ArchiveHistoryRepository, "ArchiveHistory"),
-        (BackupHistoryRepository, "BackupHistory"),
-        (ProjectRepository, "Project"),
+        (VideoRepository, VideoRecord),
+        (TranscodingJobRepository, TranscodingJob),
+        (MergeJobRepository, MergeJob),
+        (SplitJobRepository, SplitJob),
+        (ArchiveHistoryRepository, ArchiveHistory),
+        (BackupHistoryRepository, BackupHistory),
+        (ProjectRepository, Project),
     ],
 )
 def test_common_crud_is_visible_from_another_connection(
@@ -65,7 +73,7 @@ def test_common_crud_is_visible_from_another_connection(
     video: tuple[VideoFile, VideoMetadata],
     tmp_path: Path,
     repo_type: type,
-    entity_name: str,
+    entity_type: type,
 ) -> None:
     repo = repo_type(db)
     assert repo.count() == 0
@@ -94,7 +102,7 @@ def test_common_crud_is_visible_from_another_connection(
         saved = repo_type(reader)
         assert saved.count() == 1
         item = saved.get_by_id(key)
-        assert type(item).__name__ == entity_name
+        assert isinstance(item, entity_type)
         assert item.id == key
         assert saved.get_all() == [item]
         assert repo.delete(key) == 1

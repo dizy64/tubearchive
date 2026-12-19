@@ -45,6 +45,8 @@ def cmd_reset_build(path_arg: str) -> None:
                     _delete_build_records(conn, merge_job.video_ids)
 
                 deleted = repo.delete_by_output_path(target_path)
+                if merge_job is not None and deleted == 0:
+                    raise RuntimeError("빌드 기록을 삭제하지 못했습니다")
             if deleted > 0:
                 print(f"✅ 빌드 기록 삭제됨: {target_path}")
                 print("   이제 다시 빌드할 수 있습니다.")
@@ -76,8 +78,13 @@ def cmd_reset_build(path_arg: str) -> None:
             if job.id is None:
                 raise ValueError("선택한 빌드 기록에 ID가 없습니다")
             with repo.transaction():
+                # 사용자 입력 중에는 쓰기 잠금을 잡지 않고 선택 후 같은 기록인지 확인한다.
+                if repo.get_by_id(job.id) != job:
+                    print("선택한 빌드 기록이 변경되었습니다. 목록을 다시 확인해 주세요.")
+                    return
                 _delete_build_records(conn, job.video_ids)
-                repo.delete(job.id)
+                if repo.delete(job.id) != 1:
+                    raise RuntimeError("빌드 기록을 삭제하지 못했습니다")
             print(f"\n✅ 빌드 기록 삭제됨: {job.title or job.output_path}")
             print("   이제 다시 빌드할 수 있습니다.")
 
