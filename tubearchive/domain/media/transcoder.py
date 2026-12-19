@@ -29,9 +29,8 @@ from tubearchive.domain.media.audio_sync import (
     select_external_audio_candidate,
 )
 from tubearchive.domain.media.detector import detect_metadata
-from tubearchive.domain.models.job import JobStatus
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
-from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
+from tubearchive.infra.db.repository import VideoRepository
 from tubearchive.infra.db.resume import ResumeManager
 from tubearchive.infra.db.schema import init_database
 from tubearchive.infra.ffmpeg.effects import (
@@ -160,8 +159,8 @@ class Transcoder:
 
         self.conn = init_database(db_path)
         self.video_repo = VideoRepository(self.conn)
-        self.job_repo = TranscodingJobRepository(self.conn)
         self.resume_mgr = ResumeManager(self.conn)
+        self.job_repo = self.resume_mgr.job_repo
         self.executor = FFmpegExecutor()
         self.temp_dir = temp_dir
         self.temp_dir.mkdir(exist_ok=True)
@@ -178,34 +177,6 @@ class Transcoder:
         if existing:
             return int(existing["id"])
         return self.video_repo.insert(video_file, metadata)
-
-    def _find_existing_result(self, video_id: int, path: Path) -> Path | None:
-        """이미 처리 완료된 결과 파일을 찾는다. 없으면 None."""
-        if not self.resume_mgr.is_video_processed(video_id):
-            return None
-
-        jobs = self.job_repo.get_by_video_id(video_id)
-        completed_job = next(
-            (j for j in jobs if j.status == JobStatus.COMPLETED and j.temp_file_path),
-            None,
-        )
-
-        # stream-copy는 병합 전에 원본 경로를 완료 기록으로 남긴다.
-        # 이번 실행에서 변환이 필요하다면 그 원본을 재사용할 수 없다.
-        if completed_job and completed_job.temp_file_path == path:
-            return None
-
-        # 파일이 실제 존재하면 스킵
-        if completed_job and completed_job.temp_file_path and completed_job.temp_file_path.exists():
-            logger.info(f"Video already processed: {path}")
-            return completed_job.temp_file_path
-
-        # DB에만 완료 기록이 남아있고 파일이 없으면 → merged로 전이
-        if completed_job and completed_job.id is not None:
-            logger.info(f"Completed but temp file gone, marking as merged: {path}")
-            self.job_repo.update_status(completed_job.id, JobStatus.MERGED)
-
-        return None
 
     def _build_transcode_cmd(
         self,
@@ -413,26 +384,14 @@ class Transcoder:
         video_id = self.register_video(video_file, metadata)
 
         # 2. 이미 처리된 결과가 있으면 스킵
-        existing = self._find_existing_result(video_id, video_file.path)
+        existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
         if existing:
             return existing, video_id, None
 
-        # 3. 작업 생성/조회 및 Resume 위치 계산
-        job_id = self.resume_mgr.get_or_create_job(video_id)
-        job = self.job_repo.get_by_id(job_id)
-        if job is None:
-            raise RuntimeError(f"Failed to create job for video {video_id}")
-
         output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
-
-        seek_start: float | None = None
-        if job.status == JobStatus.PROCESSING and job.progress_percent > 0:
-            seek_start = self.resume_mgr.calculate_resume_position(job, metadata.duration_seconds)
-            logger.info(f"Resuming from {seek_start:.2f}s ({job.progress_percent}%)")
-
-        # 4. 작업 시작
-        self.job_repo.update_status(job_id, JobStatus.PROCESSING)
-        self.resume_mgr.set_temp_file(job_id, output_path)
+        job_id, seek_start = self.resume_mgr.prepare_transcode(
+            video_id, output_path, metadata.duration_seconds
+        )
 
         resolved_external_audio_path = external_audio_path
         resolved_external_audio_offset = external_audio_offset

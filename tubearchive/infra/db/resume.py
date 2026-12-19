@@ -5,11 +5,14 @@
 이전 진행 위치를 계산하여 반환한다.
 """
 
+import logging
 import sqlite3
 from pathlib import Path
 
 from tubearchive.domain.models.job import JobStatus, TranscodingJob
 from tubearchive.infra.db.repository import TranscodingJobRepository
+
+logger = logging.getLogger(__name__)
 
 
 class ResumeManager:
@@ -24,6 +27,50 @@ class ResumeManager:
         """초기화."""
         self.conn = conn
         self.job_repo = TranscodingJobRepository(conn)
+
+    def find_existing_result(self, video_id: int, path: Path) -> Path | None:
+        """이미 처리 완료된 결과 파일을 찾는다. 없으면 None."""
+        if not self.is_video_processed(video_id):
+            return None
+
+        jobs = self.job_repo.get_by_video_id(video_id)
+        completed_job = next(
+            (j for j in jobs if j.status == JobStatus.COMPLETED and j.temp_file_path),
+            None,
+        )
+
+        # stream-copy는 병합 전에 원본 경로를 완료 기록으로 남긴다.
+        # 이번 실행에서 변환이 필요하다면 그 원본을 재사용할 수 없다.
+        if completed_job and completed_job.temp_file_path == path:
+            return None
+
+        # 파일이 실제 존재하면 스킵
+        if completed_job and completed_job.temp_file_path and completed_job.temp_file_path.exists():
+            logger.info(f"Video already processed: {path}")
+            return completed_job.temp_file_path
+
+        # DB에만 완료 기록이 남아있고 파일이 없으면 → merged로 전이
+        if completed_job and completed_job.id is not None:
+            logger.info(f"Completed but temp file gone, marking as merged: {path}")
+            self.job_repo.update_status(completed_job.id, JobStatus.MERGED)
+
+        return None
+
+    def prepare_transcode(
+        self, video_id: int, output_path: Path, duration: float
+    ) -> tuple[int, float | None]:
+        """기존 작업 상태에서 재개 지점을 읽고 이번 출력 경로와 시작 상태를 기록한다."""
+        job_id = self.get_or_create_job(video_id)
+        job = self.job_repo.get_by_id(job_id)
+        if job is None:
+            raise RuntimeError(f"Failed to create job for video {video_id}")
+
+        seek_start = None
+        if job.status == JobStatus.PROCESSING and job.progress_percent > 0:
+            seek_start = self.calculate_resume_position(job, duration)
+            logger.info("Resuming from %.2fs (%d%%)", seek_start, job.progress_percent)
+        self.job_repo.mark_processing(job_id, output_path)
+        return job_id, seek_start
 
     def save_progress(self, job_id: int, progress: int) -> None:
         """

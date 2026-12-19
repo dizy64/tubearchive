@@ -14,40 +14,31 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture
+def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
+    """작업 재개 정책을 실행하고 DB 조회와 FFmpeg 실행만 대체한다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    with (
+        patch("tubearchive.domain.media.transcoder.init_database"),
+        patch("tubearchive.domain.media.transcoder.VideoRepository"),
+        patch("tubearchive.infra.db.resume.TranscodingJobRepository"),
+        Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path) as transcoder,
+        patch.object(transcoder.resume_mgr, "is_video_processed", return_value=False),
+        patch.object(transcoder.resume_mgr, "get_or_create_job", return_value=1),
+    ):
+        transcoder.executor = MagicMock()
+        transcoder.job_repo.get_by_id.return_value = MagicMock(
+            status=JobStatus.PENDING, progress_percent=0
+        )
+        transcoder.video_repo.get_by_path.return_value = None
+        transcoder.video_repo.insert.return_value = 1
+        yield transcoder
+
+
 class TestTranscoderMetadataReuse:
     """Transcoder의 메타데이터 재사용 동작 테스트."""
-
-    @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
 
     @pytest.fixture
     def mock_metadata(self) -> MagicMock:
@@ -229,41 +220,6 @@ class TestTranscoderMetadataReuse:
 
 class TestTranscoderVidstab:
     """Transcoder의 vidstab 2-pass 통합 테스트."""
-
-    @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            # resume_mgr mocks
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            # job_repo mocks
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            # video_repo mock
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
 
     @pytest.fixture
     def mock_metadata(self) -> MagicMock:
@@ -591,38 +547,6 @@ class TestTranscoderSilenceAnalysis:
     """무음 구간 분석 경로 테스트."""
 
     @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        """DB/FFmpeg를 mock한 Transcoder 인스턴스."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
-
-    @pytest.fixture
     def mock_metadata(self) -> MagicMock:
         meta = MagicMock()
         meta.width = 3840
@@ -734,37 +658,6 @@ class TestTranscoderNoAudioPaths:
     """오디오 없는 영상 경로 테스트."""
 
     @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
-
-    @pytest.fixture
     def mock_metadata(self) -> MagicMock:
         meta = MagicMock()
         meta.width = 3840
@@ -860,37 +753,6 @@ class TestTranscoderFallback:
     """VideoToolbox 폴백 테스트."""
 
     @pytest.fixture
-    def mock_transcoder(self, tmp_path: Path) -> Generator[MagicMock]:
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch(
-                "tubearchive.domain.media.transcoder.TranscodingJobRepository"
-            ) as mock_job_repo_cls,
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
-
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = False
-            mock_resume.get_or_create_job.return_value = 1
-
-            mock_job_repo = mock_job_repo_cls.return_value
-            mock_job = MagicMock()
-            mock_job.status = MagicMock()
-            mock_job.status.__eq__ = lambda self, other: False
-            mock_job.progress_percent = 0
-            mock_job_repo.get_by_id.return_value = mock_job
-
-            t.video_repo.get_by_path.return_value = None
-            t.video_repo.insert.return_value = 1
-
-            yield t
-
-    @pytest.fixture
     def mock_metadata(self) -> MagicMock:
         meta = MagicMock()
         meta.width = 3840
@@ -936,47 +798,24 @@ class TestTranscoderFallback:
     def test_already_processed_returns_early(
         self,
         tmp_path: Path,
+        mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        """이미 처리된 영상은 즉시 반환."""
-        with (
-            patch("tubearchive.domain.media.transcoder.init_database"),
-            patch("tubearchive.domain.media.transcoder.VideoRepository"),
-            patch("tubearchive.domain.media.transcoder.TranscodingJobRepository"),
-            patch("tubearchive.domain.media.transcoder.ResumeManager") as mock_resume_cls,
-        ):
-            from tubearchive.domain.media.transcoder import Transcoder
+        """실제 변환본이 존재하는 완료 기록은 재인코딩하지 않는다."""
+        from tubearchive.domain.models.job import JobStatus
 
-            t = Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path)
-            t.executor = MagicMock()
-
-            mock_resume = mock_resume_cls.return_value
-            mock_resume.is_video_processed.return_value = True
-
-            # completed job이 있고 파일이 존재하는 경우
-            existing_path = tmp_path / "existing.mp4"
-            existing_path.touch()
-
-            from tubearchive.domain.models.job import JobStatus
-
-            mock_job = MagicMock()
-            mock_job.status = JobStatus.COMPLETED
-            mock_job.temp_file_path = existing_path
-            t.job_repo.get_by_video_id.return_value = [mock_job]
-
-            t.video_repo.get_by_path.return_value = {"id": 1}
-
-            with patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ):
-                result_path, video_id, silence = t.transcode_video(video_file)
-
-            assert result_path == existing_path
-            assert video_id == 1
-            assert silence is None
-            # 트랜스코딩 실행이 호출되지 않아야 함
-            t.executor.run.assert_not_called()
+        existing_path = tmp_path / "existing.mp4"
+        existing_path.touch()
+        mock_transcoder.resume_mgr.is_video_processed.return_value = True
+        mock_transcoder.job_repo.get_by_video_id.return_value = [
+            MagicMock(status=JobStatus.COMPLETED, temp_file_path=existing_path)
+        ]
+        mock_transcoder.video_repo.get_by_path.return_value = {"id": 1}
+        result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        assert result == (existing_path, 1, None)
+        mock_transcoder.executor.run.assert_not_called()
+        mock_transcoder.job_repo.mark_processing.assert_not_called()
 
     def test_resume_calculates_seek(
         self,
@@ -992,23 +831,15 @@ class TestTranscoderFallback:
         mock_job.progress_percent = 50
         mock_transcoder.job_repo.get_by_id.return_value = mock_job
 
-        with (
-            patch(
-                "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
-            ),
-            patch(
-                "tubearchive.domain.media.transcoder.create_combined_filter",
-                return_value=("vf", "af"),
-            ),
-        ):
-            mock_transcoder.executor.run.return_value = None
-            mock_transcoder.resume_mgr.calculate_resume_position.return_value = 30.0
-
-            with contextlib.suppress(Exception):
-                mock_transcoder.transcode_video(video_file)
-
-            # resume_mgr.calculate_resume_position이 호출됐는지 확인
-            mock_transcoder.resume_mgr.calculate_resume_position.assert_called_once()
+        with patch.object(
+            mock_transcoder.resume_mgr,
+            "calculate_resume_position",
+            wraps=mock_transcoder.resume_mgr.calculate_resume_position,
+        ) as calculate:
+            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        calculate.assert_called_once_with(mock_job, 60.0)
+        build = mock_transcoder.executor.build_transcode_command
+        assert build.call_args.kwargs["seek_start"] == 30.0
 
     @pytest.mark.parametrize(
         "drawtext_error",

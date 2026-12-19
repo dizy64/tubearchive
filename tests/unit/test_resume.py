@@ -259,3 +259,48 @@ class TestResumeManager:
 
         assert new_job_id != job_id
         assert new_job_id > 0
+
+    @pytest.mark.parametrize("result", ["transcoded", "stream_copy", "missing"])
+    def test_reuse_only_available_transcoded_result(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        result: str,
+    ) -> None:
+        source = tmp_path / "sample.mp4"
+        candidate = source if result == "stream_copy" else tmp_path / "built.mp4"
+        if result == "transcoded":
+            candidate.write_bytes(b"transcoded")
+        job_id = job_repo.create(sample_video_id)
+        job_repo.mark_completed(job_id, candidate)
+        reusable = resume_mgr.find_existing_result(sample_video_id, source)
+        assert reusable == (candidate if result == "transcoded" else None)
+        job = job_repo.get_by_id(job_id)
+        assert job is not None
+        assert job.status == (JobStatus.MERGED if result == "missing" else JobStatus.COMPLETED)
+        assert source.exists()
+
+    @pytest.mark.parametrize("percent", [0, 25, 100])
+    def test_prepare_transcode_preserves_job_and_resume_progress(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        percent: int,
+    ) -> None:
+        existing = job_repo.create(sample_video_id)
+        if percent:
+            job_repo.update_status(existing, JobStatus.PROCESSING)
+            resume_mgr.save_progress(existing, percent)
+        output = tmp_path / "result.mp4"
+        job_id, seek_start = resume_mgr.prepare_transcode(sample_video_id, output, 80.0)
+        assert job_id == existing
+        assert seek_start == (percent * 0.8 if percent else None)
+        job = job_repo.get_by_id(job_id)
+        assert job is not None and job.status == JobStatus.PROCESSING
+        assert job.temp_file_path == output
+        assert job.progress_percent == percent
+        assert job.started_at is not None
