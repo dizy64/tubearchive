@@ -604,7 +604,7 @@ class ConfigDefaults[T]:
                 value = int(raw)
             elif self.kind is float:
                 value = float(raw)
-            elif self.kind is tuple:
+            elif self.kind in (list, tuple):
                 value = raw.split(",")
             elif self.spec.get("choices"):
                 value = raw.strip().lower()

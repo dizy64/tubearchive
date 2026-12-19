@@ -245,3 +245,11 @@ def test_file_and_environment_share_the_declared_limits(monkeypatch: pytest.Monk
     monkeypatch.setenv("TEST_INTERVAL", "0")
     monkeypatch.setenv("TEST_QUALITY", "standard")
     assert (volume(), interval(), quality()) == (None, 1.0, None)
+
+
+def test_list_field_round_trips_through_the_environment() -> None:
+    playlist = config.ConfigDefaults[list[str] | None].bind(config.YouTubeConfig, "playlist")
+    original = config.AppConfig(youtube=config.YouTubeConfig(playlist=["first", "second"]))
+    with patch.dict(os.environ, {}, clear=True):
+        config.apply_config_to_env(original)
+        assert playlist() == original.youtube.playlist
