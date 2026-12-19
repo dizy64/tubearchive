@@ -62,7 +62,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 - `TranscodeResult`: 단일 트랜스코딩 결과 (frozen dataclass)
 - `ClipInfo`: NamedTuple (name, duration, device, shot_time) — 클립 메타데이터
 - `_can_skip_transcoding()`: 모든 입력이 PROFILE_SDR과 정합하면 트랜스코딩 스킵 판정. `tuple[bool, str, dict[Path, VideoMetadata]]` 반환 — skip여부, 이유, metadata_cache
-  - 모든 입력이 HEVC 10비트 4:2:0, 29.97fps, 3840×2160, BT.709 SDR, 제한 범위(`color_range=tv`) 등 출력 조건에 맞고 필터와 템플릿이 비활성일 때만 재인코딩을 생략한다. SAR은 모두 `1:1`이거나 모두 미보고 상태여야 하며, 오디오가 있으면 단일 AAC 48kHz 트랙이어야 한다.
+  - 출력 코덱이 HEVC이고 모든 입력이 HEVC 10비트 4:2:0, 29.97fps, 3840×2160, BT.709 SDR, 제한 범위(`color_range=tv`) 등 출력 조건에 맞고 필터와 템플릿이 비활성일 때만 재인코딩을 생략한다. SAR은 모두 `1:1`이거나 모두 미보고 상태여야 하며, 오디오가 있으면 단일 AAC 48kHz 트랙이어야 한다.
   - 전체 범위(`pc`)나 범위를 확인할 수 없는 입력이 하나라도 있으면 모든 클립을 재인코딩한다. FFmpeg는 프레임의 색 범위 정보를 읽고 `scale`의 `out_range=tv`로 화소값을 변환한다. FFmpeg 6.0에서 해상도와 픽셀 포맷이 그대로인 경우 `-color_range tv`만 지정하면 태그만 바뀔 수 있다.
   - 프레임에도 범위 정보가 없으면 FFmpeg가 YUV 입력을 제한 범위로 해석할 수 있어, 태그 없는 전체 범위 영상의 휘도 변환은 보장되지 않는다. 이때 `in_range=pc`를 강제하면 태그 없는 제한 범위 영상까지 다시 변환하므로 입력 범위를 임의로 지정하지 않는다.
   - 비스킵도 cache 반환 → non-skip 경로에서 ffprobe 재호출 생략
@@ -103,8 +103,8 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 
 **domain/media/transcoder.py**: 트랜스코딩 엔진
 - `detect_metadata()` → 프로파일 선택 → FFmpeg 실행
-- VideoToolbox 실패 시 libx265로 한 번 전환한다. drawtext 필터가 없을 때만 워터마크를 한 번 제외하며, 두 조건이 겹쳐도 인코딩은 최대 세 번 시도한다.
-- `ResumeManager.find_existing_result()`가 최신 작업에서 원본 복사 기록과 실제 변환 결과를 구분한다. 생성 시각이 같으면 큰 작업 ID를 우선한다. `prepare_transcode()`가 미완료 작업의 진행률을 0으로 되돌리고 시작 상태와 출력 경로를 함께 갱신한다. 매번 새 파일에 쓰기 때문에 진행률을 시작 시각으로 넘기지 않는다. `--no-resume`은 순차·병렬·복사 경로 모두 이전 작업을 재사용하지 않는다.
+- VideoToolbox 실패 시 지정한 코덱의 소프트웨어 인코더로 한 번 전환한다. drawtext 필터가 없을 때만 워터마크를 한 번 제외하며, 두 조건이 겹쳐도 인코딩은 최대 세 번 시도한다.
+- `ResumeManager.find_existing_result()`가 최신 작업에서 원본 복사 기록과 실제 변환 결과를 구분한다. 재사용 전에 ffprobe로 변환본의 영상 코덱이 요청과 일치하는지 확인한다. 단일 파일에 코덱과 업로드를 함께 지정하면 경로가 같은 과거 결과를 전송하지 않도록 재사용을 끈다. 생성 시각이 같으면 큰 작업 ID를 우선한다. `prepare_transcode()`가 미완료 작업의 진행률을 0으로 되돌리고 시작 상태와 출력 경로를 함께 갱신한다. 매번 새 파일에 쓰기 때문에 진행률을 시작 시각으로 넘기지 않는다. `--no-resume`은 순차·병렬·복사 경로 모두 이전 작업을 재사용하지 않는다.
 - 병합한 변환본의 작업 ID와 파일 경로가 모두 일치할 때만 완료 상태를 병합 완료로 바꾼다. 같은 클립을 여러 프로세스에서 동시에 재개하면 진행률과 상태를 공유할 수 있으므로 한 번에 한 실행만 사용한다.
 - 클립 간 상대 음량을 보존하기 위해 병합 후 `_apply_post_merge_loudnorm()`에서 전체 음량을 한 번 조정한다.
 - External Audio: `--external-audio` 또는 `--external-audio-dir` 지정 시 영상 내장 오디오 대신 외부 오디오 입력을 사용
@@ -218,7 +218,8 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 **infra/ffmpeg/profiles.py**: 메타데이터 기반 프로파일
 - `PROFILE_SDR`은 BT.709 제한 범위(`tv`)를 사용한다. 재인코딩 생략 판정에서 `p010le`과 `yuv420p10le` 모두 10비트 4:2:0으로 인정한다.
 - `PROFILE_HDR_HLG/PQ`: BT.2020 (현재 미사용, SDR 통일)
-- VideoToolbox는 `p010le`, libx265 폴백은 `yuv420p10le`로 인코딩한다. 두 경로 모두 `30000/1001`fps, `50Mbps`를 사용한다.
+- `CODEC_PROFILES`의 키가 CLI와 설정에서 허용하는 코덱 목록이다. AV1은 한 프레임으로 VideoToolbox를 점검하고, 지원하지 않으면 SVT-AV1로 시작한다. H.264는 VideoToolbox와 libx264, VP9은 libvpx-vp9을 사용한다. 자막 삽입 시 같은 영상 설정과 오디오 복사를 조합한다.
+- HEVC의 VideoToolbox는 `p010le`, libx265 폴백은 `yuv420p10le`로 인코딩한다. 두 경로 모두 `30000/1001`fps, `50Mbps`를 사용한다.
 
 **domain/media/archiver.py**: 원본 파일 아카이브 관리
 - `ArchivePolicy`: 아카이브 정책 열거형 (KEEP/MOVE/DELETE)
