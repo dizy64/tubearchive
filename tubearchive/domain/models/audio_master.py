@@ -9,8 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
-from fractions import Fraction
+from decimal import Context, Decimal
 from pathlib import Path
 
 from tubearchive.domain.models._audio_master_json import (
@@ -279,11 +278,14 @@ def _output(value: object) -> MasterOutput:
     )
     count = integer(d["sample_count"], f"{path}.sample_count", 1, MAX_SAMPLES)
     duration = decimal_number(d["duration_seconds"], f"{path}.duration_seconds")
-    # At least one 48kHz sample with half-sample tolerance is > 0.00001s.
-    # Reject huge negative exponents before Fraction builds their denominator.
+    # 48 kHz에서 반 샘플은 0.00001초보다 길다.
     if duration < Decimal("0.00001") or duration > Decimal(MAX_SAMPLES):
         fail(f"{path}.duration_seconds", "must be a positive supported duration")
-    if abs(Fraction(duration) - Fraction(count, SAMPLE_RATE)) > Fraction(1, 2 * SAMPLE_RATE):
+    # 소수 자릿수가 긴 입력도 거대한 정수 분모로 변환하지 않는다. 곱셈에서
+    # 늘어날 수 있는 자릿수까지 확보하면 경계 바로 밖의 값이 반올림되지 않는다.
+    context = Context(prec=len(str(duration)) + len(str(2 * SAMPLE_RATE)))
+    half_samples = context.multiply(duration, Decimal(2 * SAMPLE_RATE))
+    if not 2 * count - 1 <= half_samples <= 2 * count + 1:
         fail(f"{path}.duration_seconds", "does not match sample_count within half a sample")
     return MasterOutput(
         basename(d["path"], f"{path}.path"),

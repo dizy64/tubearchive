@@ -52,6 +52,8 @@ def test_failed_link_race_preserves_foreign_destination_and_closes_fd(
         return descriptor
 
     def competing_link(*args, **kwargs):
+        if args[1] != final.name:
+            return original_link(*args, **kwargs)
         if collision == "regular":
             final.write_bytes(b"foreign")
         elif collision == "symlink":
@@ -128,7 +130,8 @@ def test_registration_precedes_publication_interrupt_gap(tmp_path, monkeypatch, 
 
     def interrupt_after_link(*args, **kwargs):
         link(*args, **kwargs)
-        raise KeyboardInterrupt
+        if args[1] == final.name:
+            raise KeyboardInterrupt
 
     monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.link", interrupt_after_link)
     with pytest.raises(KeyboardInterrupt), Publication(staging) as transaction:
@@ -174,6 +177,8 @@ def test_parent_directory_swap_cannot_redirect_publication(tmp_path, monkeypatch
     link = os.link
 
     def swap_parent(*args, **kwargs):
+        if args[1] != "final.mp4":
+            return link(*args, **kwargs)
         parent.rename(moved)
         parent.symlink_to(foreign, target_is_directory=True)
         link(*args, **kwargs)
@@ -224,3 +229,26 @@ def test_replaced_source_is_never_published(tmp_path):
             transaction.publish(original, final)
         assert not final.exists()
     assert original.read_bytes() == b"replacement"
+
+
+@pytest.mark.parametrize("kind", ["video", "marker"])
+def test_link_time_source_replacement_cannot_leave_a_foreign_result(tmp_path, monkeypatch, kind):
+    name = "candidate.mp4" if kind == "video" else "success.json"
+    final = tmp_path / ("final.mp4" if kind == "video" else "final.audio-master.json")
+    link = os.link
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"foreign")
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        source = staging.write_text(name, "trusted", encoding="ascii")
+
+        def change_source(src, dst, **kwargs):
+            if src == name:
+                replacement.replace(source)
+            link(src, dst, **kwargs)
+
+        monkeypatch.setattr(os, "link", change_source)
+        with pytest.raises(ValueError, match="changed"), Publication(staging) as publication:
+            publication.publish(source, final)
+        assert not final.exists()
+    assert source.read_bytes() == b"foreign"
+    assert not final.exists()

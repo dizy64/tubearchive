@@ -6,6 +6,7 @@ import copy
 import json
 from dataclasses import FrozenInstanceError
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -346,7 +347,7 @@ def test_impossible_tiny_duration_rejected_before_big_fraction_allocation(monkey
     def unexpected_fraction(*args, **kwargs):
         raise AssertionError("unbounded denominator allocation")
 
-    monkeypatch.setattr("tubearchive.domain.models.audio_master.Fraction", unexpected_fraction)
+    monkeypatch.setattr(Fraction, "__new__", unexpected_fraction)
     with pytest.raises(AudioMasterValidationError, match="duration_seconds"):
         parse_audio_master_manifest(data)
 
@@ -374,3 +375,14 @@ def test_manifest_limits_bytes_read_even_if_file_grows(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", lambda *args, **kwargs: growing)
     with pytest.raises(AudioMasterValidationError, match=r"manifest.*size"):
         load_audio_master_manifest(marker)
+
+
+def test_long_decimal_duration_does_not_build_a_large_fraction(monkeypatch):
+    data = payload()
+    data["output"]["duration_seconds"] = Decimal("6." + "0" * 200000)
+
+    def fail_fraction(cls, value, *args, **kwargs):
+        raise AssertionError("unbounded duration conversion")
+
+    monkeypatch.setattr(Fraction, "__new__", fail_fraction)
+    assert parse_audio_master_manifest(data).output.sample_count == 288000

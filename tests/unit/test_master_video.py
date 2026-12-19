@@ -168,6 +168,7 @@ def test_copy_and_mux_arguments_never_reencode_video(probe_stub, tmp_path):
         assert mux[mux.index(option) + 1] == value
     assert [mux[i + 1] for i, item in enumerate(mux) if item == "-f"] == ["wav", "mp4"]
     assert mux[-4:] == ["-f", "mp4", "-y", "/dev/fd/8"] and "-movflags" not in mux
+    assert mux[mux.index("-map_chapters") + 1] == "-1"
     assert int(mux[mux.index("-moov_size") + 1]) > 65536
     assert mux[mux.index("-af") + 1] == "apad,atrim=end_sample=144000,asetpts=PTS-STARTPTS"
     assert "loudnorm" not in " ".join(mux) and "-vf" not in mux

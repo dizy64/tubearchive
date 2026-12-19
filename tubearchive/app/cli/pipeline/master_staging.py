@@ -118,7 +118,7 @@ class MasterStaging:
                 os.close(descriptor)
         self.assert_location()
 
-    def sync_for_publication(self, source: Path) -> FileState:
+    def pin_for_publication(self, source: Path) -> tuple[str, FileState]:
         """생성 완료 시 기록한 파일을 같은 작업 폴더에서 다시 확인하고 동기화한다."""
         self.assert_location()
         expected = self._files.get(source.name)
@@ -133,7 +133,27 @@ class MasterStaging:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-        return expected
+        # 원래 이름이 link 직전에 바뀌더라도 검증되지 않은 파일이 최종 경로에
+        # 연결되지 않도록 private 폴더 안에서 별도 이름에 고정하고 다시 검사한다.
+        name = ".publish-" + secrets.token_hex(16)
+        self._declare_output(name)
+        self._files[name] = expected
+        try:
+            os.link(
+                source.name,
+                name,
+                src_dir_fd=self.directory_fd,
+                dst_dir_fd=self.directory_fd,
+                follow_symlinks=False,
+            )
+        except FileExistsError:
+            del self._files[name]
+            raise
+        pinned = os.stat(name, dir_fd=self.directory_fd, follow_symlinks=False)
+        if not stat.S_ISREG(pinned.st_mode) or file_state(pinned) != expected:
+            raise ValueError("audio-master publication source changed")
+        self.assert_location()
+        return name, expected
 
     def remove(self, name: str) -> None:
         """조립 clip/첫 후보는 완료 뒤 캡처한 동일 파일일 때만 회수한다."""

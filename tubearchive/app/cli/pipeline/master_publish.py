@@ -50,7 +50,7 @@ class Publication:
     def publish(self, source: Path, destination: Path) -> None:
         if destination.parent != self._staging.parent:
             raise ValueError("audio-master publication directory changed")
-        identity = self._staging.sync_for_publication(source)
+        pinned, identity = self._staging.pin_for_publication(source)
         # staging 정리 후 commit이나 rollback을 할 때도 같은 부모 디렉터리를 사용한다.
         descriptor = os.dup(self._staging.parent_fd)
         try:
@@ -68,7 +68,7 @@ class Publication:
         self._owned.append((destination, descriptor, identity))
         try:
             os.link(
-                source.name,
+                pinned,
                 destination.name,
                 src_dir_fd=self._staging.directory_fd,
                 dst_dir_fd=descriptor,

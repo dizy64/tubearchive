@@ -327,6 +327,8 @@ def build_mux_command(
         "2",
         "-sn",
         "-dn",
+        "-map_chapters",
+        "-1",
         "-moov_size",
         str(_moov_reserve(sample_count, video_info.frame_rate)),
         *_mp4_output(output_fd),
