@@ -30,6 +30,9 @@ def test_legacy_database_migrates_only_on_write_session(tmp_path: Path) -> None:
                 "old.mp4",
                 None,
             )
+            row = db.execute("SELECT * FROM videos").fetchone()
+            assert row.keys()[-2:] == ["created_at", "phash"]
+            assert tuple(VideoRepository(db).get_by_id(1)) == tuple(row)
             assert "idx_videos_phash" in {r[1] for r in db.execute("PRAGMA index_list(videos)")}
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert db.execute("PRAGMA foreign_key_check").fetchall() == []

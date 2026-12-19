@@ -71,8 +71,8 @@ CREATE TABLE IF NOT EXISTS videos (
     device_model TEXT,
     is_portrait INTEGER DEFAULT 0,
     metadata_json TEXT,
-    phash TEXT,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    phash TEXT
 );
 
 -- transcoding_jobs: Resume 상태 추적
