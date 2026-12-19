@@ -11,8 +11,15 @@ from tubearchive.domain.media.subtitle import _build_srt, _build_vtt, _load_whis
 from tubearchive.infra.ffmpeg.audio_master import FileFingerprint, fingerprint_file
 
 
+def _check_whisper_environment() -> None:
+    # Whisper가 내부에서 실행하는 FFmpeg는 별도의 환경을 주입할 수 없다.
+    if "FFREPORT" in os.environ:
+        raise ValueError("audio-master subtitle: unset FFREPORT before running Whisper")
+
+
 def local_subtitle_model(model: str) -> tuple[Path, FileFingerprint]:
     """설치된 Whisper의 모델 registry와 일치하는 기존 checkpoint만 허용한다."""
+    _check_whisper_environment()
     whisper = _load_whisper_module()
     registry = getattr(whisper, "_MODELS", None)
     if not isinstance(registry, dict) or not isinstance(registry.get(model), str):
@@ -36,6 +43,7 @@ def generate_master_subtitle(
     candidate: Path, *, checkpoint: Path, language: str | None, output_format: str
 ) -> tuple[str, str | None]:
     """기존 formatter만 재사용하고 checkpoint 절대 경로로 network loader를 우회한다."""
+    _check_whisper_environment()
     whisper = _load_whisper_module()
     model = whisper.load_model(str(checkpoint), device="cpu")
     options: dict[str, object] = {"fp16": False}

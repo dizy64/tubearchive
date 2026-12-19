@@ -81,7 +81,7 @@ v1은 MP4에 복사 가능한 H.264, HEVC, AV1의 명시적 codec tag를 지원�
 
 master의 catalog/project/status/stats 조회는 SQLite `mode=ro`와 `query_only`로 기존 DB만 읽는다. DB가 없거나 옛 schema이면 생성·마이그레이션하지 않고 실패한다. 조회 없는 master 렌더는 DB 디렉터리도 만들지 않는다. 자막은 설치된 Whisper와 공식 registry checksum에 일치하는 기존 로컬 checkpoint만 허용하며, checkpoint 절대 경로로 load해 자동 다운로드를 실행하지 않는다. SRT/VTT sidecar만 생성하고 영상에 burn하지 않는다. 기존 일반 pipeline의 postprocess, persistence, hook, upload, archive, backup, notification 경로는 호출하지 않는다.
 
-FFmpeg에는 작업 디렉터리 안에서 배타 생성한 파일의 열린 디스크립터만 출력으로 전달한다. macOS에서 `+faststart`가 같은 디스크립터를 다시 열면 읽기와 쓰기가 위치를 공유해 영상 데이터가 손상될 수 있다. 최종 MP4는 `-moov_size`로 앞쪽에 인덱스 공간을 예약한다. 남은 공간은 MP4의 빈 영역으로 유지되며 인덱스가 예약 공간을 초과하면 출력을 중단한다. FFmpeg와 ffprobe를 실행할 때 `FFREPORT`는 자식 프로세스에 전달하지 않는다.
+FFmpeg에는 작업 디렉터리 안에서 배타 생성한 파일의 열린 디스크립터만 출력으로 전달한다. macOS에서 `+faststart`가 같은 디스크립터를 다시 열면 읽기와 쓰기가 위치를 공유해 영상 데이터가 손상될 수 있다. 최종 MP4는 `-moov_size`로 앞쪽에 인덱스 공간을 예약한다. 남은 공간은 MP4의 빈 영역으로 유지되며 인덱스가 예약 공간을 초과하면 출력을 중단한다. TubeArchive가 직접 실행하는 FFmpeg와 ffprobe에는 `FFREPORT`를 전달하지 않는다. Whisper가 내부에서 실행하는 FFmpeg는 환경변수를 상속해 기존 파일에 로그를 덮어쓸 수 있다. master 자막을 요청할 때는 먼저 `unset FFREPORT`로 설정을 해제해야 한다.
 
 ## AAC 재디코드와 최대 한 번의 보정
 
