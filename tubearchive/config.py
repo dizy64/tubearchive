@@ -619,6 +619,10 @@ def load_config(
 
     general_data = raw.get("general", {})
     # [[general]] 오타로 master 요청이 사라져 일반 병합에 진입하지 않게 한다.
+    if isinstance(general_data, list) and any(
+        isinstance(item, dict) and "codec" in item for item in general_data
+    ):
+        raise ValueError("codec은 [[general]] 대신 [general]에 지정하세요.")
     sections = general_data if isinstance(general_data, list) else [general_data]
     config_master = any(
         isinstance(section, dict)
@@ -694,7 +698,9 @@ class ConfigDefaults[T]:
     def get(self) -> T:
         raw = os.environ.get(self.env_key)
         fallback = cast(T, self.spec.get("fallback"))
-        if raw is None or (raw == "" and self.kind is not bool):
+        if raw is None or (
+            raw == "" and self.kind is not bool and not self.spec.get("strict_choices")
+        ):
             return fallback
 
         # 환경변수 문자열을 TOML과 같은 타입으로 바꾼 후 동일한 제약을 적용한다.

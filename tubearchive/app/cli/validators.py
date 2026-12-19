@@ -11,6 +11,8 @@ from tubearchive.app.cli.audio_master_options import validate_audio_master_optio
 from tubearchive.app.cli.parser import DEFAULT_DUPLICATE_THRESHOLD, parse_schedule_datetime
 from tubearchive.config import (
     HooksConfig,
+    get_default_archive_destination,
+    get_default_archive_policy,
     get_default_auto_lut,
     get_default_auto_white_balance,
     get_default_backup_include_originals,
@@ -168,6 +170,14 @@ class ValidatedArgs:
 
 class PresetError(ValueError):
     """프리셋 정의나 조합에 한정된 입력 오류."""
+
+
+def _check_watch_destination(watch_paths: list[Path], directory: Path) -> None:
+    """아직 생성되지 않은 보관 폴더도 실제 상위 경로로 감시 루트와 대조한다."""
+    directory = directory.resolve()
+    for parent in (directory, *directory.parents):
+        if parent.is_dir() and any(parent.samefile(root) for root in watch_paths):
+            raise ValueError("영상을 다시 처리하지 않도록 감시 폴더 밖에 저장하세요.")
 
 
 def direct_upload_if_single(args: ValidatedArgs) -> bool:
@@ -613,16 +623,6 @@ def validate_args(
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
     codec = getattr(args, "codec", None) or get_default_codec()
-    if watch_mode and (split_duration or split_size or codec is not None):
-        destination = (output.parent if output else output_dir or Path.cwd()).resolve()
-        # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
-        if any(
-            parent.samefile(root)
-            for root in watch_paths
-            for parent in (destination, *destination.parents)
-        ):
-            raise ValueError("출력 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
-
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)
     archive_originals: Path | None = None
@@ -648,6 +648,17 @@ def validate_args(
 
     timelapse_audio: bool = getattr(args, "timelapse_audio", False)
     timelapse_resolution: str | None = getattr(args, "timelapse_resolution", None)
+
+    if watch_mode and (split_duration or split_size or codec is not None):
+        _check_watch_destination(watch_paths, output.parent if output else output_dir or Path.cwd())
+        if codec is not None:
+            if timelapse_speed and output and output_dir:
+                _check_watch_destination(watch_paths, output_dir)
+            archive = archive_originals
+            if archive is None and get_default_archive_policy() == "move":
+                archive = get_default_archive_destination()
+            if archive is not None:
+                _check_watch_destination(watch_paths, archive)
 
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)

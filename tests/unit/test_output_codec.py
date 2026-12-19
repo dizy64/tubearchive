@@ -208,3 +208,71 @@ def test_upload_never_overwrites_source_with_derived_video(
         run_pipeline(args)
     transcode.assert_not_called()
     assert source.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("route", ["archive", "configured_move", "timelapse"])
+def test_watch_keeps_other_generated_videos_outside_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+    options = ["--watch", str(watch), "--upload", "--codec", "vp9", "-o", str(tmp_path / "out.mp4")]
+    if route == "archive":
+        options += ["--archive-originals", str(watch / "done")]
+    elif route == "configured_move":
+        monkeypatch.setenv("TUBEARCHIVE_ARCHIVE_POLICY", "move")
+        monkeypatch.setenv("TUBEARCHIVE_ARCHIVE_DESTINATION", str(watch / "done"))
+    else:
+        options += ["--timelapse", "2x", "--output-dir", str(watch)]
+    with pytest.raises(ValueError, match="감시 폴더 밖"):
+        validate_args(create_parser().parse_args(options))
+
+
+def test_empty_environment_codec_cannot_mask_configured_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TUBEARCHIVE_CODEC", "")
+    config = tmp_path / "config.toml"
+    config.write_text('[general]\ncodec = "vp9"\n')
+    apply_config_to_env(load_config(config))
+    with pytest.raises(ValueError, match="TUBEARCHIVE_CODEC"):
+        validate_args(create_parser().parse_args(["--upload"]))
+
+
+def test_array_of_tables_cannot_mask_codec(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[[general]]\ncodec = "vp9"\n')
+    with pytest.raises(ValueError, match="general"):
+        load_config(config)
+
+
+def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path) -> None:
+    from tubearchive.app.cli.watch import _run_watch_pipeline
+
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+    parsed = create_parser().parse_args(
+        ["--watch", str(watch), "--upload", "--codec", "vp9", "--output-dir", str(tmp_path)]
+    )
+    with patch("tubearchive.app.cli.watch.run_pipeline", return_value=Path()) as run:
+        for name in ("a.mp4", "b.mp4"):
+            _run_watch_pipeline(watch / name, parsed, validate_args(parsed))
+    first, second = [call.args[0].output for call in run.call_args_list]
+    assert first != second
+    assert first.parent == second.parent == tmp_path
+
+
+def test_single_codec_upload_dry_run_reports_no_reuse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tubearchive.app.cli.pipeline import _cmd_dry_run
+
+    source = tmp_path / "one.mp4"
+    source.touch()
+    args = validate_args(
+        create_parser().parse_args([str(source), "--dry-run", "--upload", "--codec", "av1"])
+    )
+    _cmd_dry_run(args)
+    plan = capsys.readouterr().out
+    assert "Video codec: av1" in plan
+    assert "Resume enabled: False" in plan
