@@ -198,6 +198,10 @@ def _validate_watch_outputs(args: ValidatedArgs) -> None:
     if args.detect_silence:
         return
 
+    # 다른 실행이 남긴 중간 영상도 감시 대상에 들어오면 원본으로 전송될 수 있다.
+    from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
+
+    _check_watch_destination(args.watch_paths, TEMP_ROOT)
     direct = direct_upload_if_single(args)
     if not direct or args.split_duration or args.split_size:
         directory = args.output.parent if args.output else args.output_dir or Path.cwd()
@@ -205,10 +209,6 @@ def _validate_watch_outputs(args: ValidatedArgs) -> None:
     if direct:
         return
 
-    # 변환 실패나 --keep-temp로 남은 중간 영상도 감시 이벤트를 일으킨다.
-    from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
-
-    _check_watch_destination(args.watch_paths, TEMP_ROOT)
     if args.timelapse_speed and args.output and args.output_dir:
         _check_watch_destination(args.watch_paths, args.output_dir)
     archive = args.archive_originals

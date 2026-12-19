@@ -183,24 +183,18 @@ def test_watch_does_not_enqueue_converted_output(
     assert not direct_upload_if_single(validated)
 
 
+@pytest.mark.parametrize(
+    "options", [["--keep-temp", "--codec", "vp9"], [], ["--dry-run"], ["--split-duration", "30m"]]
+)
 def test_watch_rejects_input_containing_conversion_temp_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
 ) -> None:
     incoming = tmp_path / "incoming"
     incoming.mkdir()
     temp = incoming / "work"
     monkeypatch.setattr("tubearchive.app.cli.pipeline.io_utils.TEMP_ROOT", temp)
     args = create_parser().parse_args(
-        [
-            "--watch",
-            str(incoming),
-            "--keep-temp",
-            "--codec",
-            "vp9",
-            "--upload",
-            "--output-dir",
-            str(tmp_path),
-        ]
+        ["--watch", str(incoming), "--upload", "--output-dir", str(tmp_path), *options]
     )
     with pytest.raises(ValueError, match="감시 폴더 밖"):
         validate_args(args)
