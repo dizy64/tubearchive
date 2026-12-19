@@ -151,3 +151,60 @@ def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> N
     args = build_validated_args([Path("test.mp4")], TuiOptionState(upload=True))
     assert args.codec == "vp9"
     assert not direct_upload_if_single(args)
+
+
+def test_watch_does_not_enqueue_converted_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+    monkeypatch.setenv("TUBEARCHIVE_CODEC", "av1")
+    parse = create_parser().parse_args
+    with pytest.raises(ValueError, match="감시 폴더 밖"):
+        validate_args(parse(["--watch", str(watch), "--upload", "--output-dir", str(watch)]))
+    validated = validate_args(
+        parse(["--watch", str(watch), "--upload", "--output-dir", str(tmp_path)])
+    )
+    assert validated.codec == "av1"
+
+
+def test_invalid_codec_does_not_allow_original_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[general]\ncodec = "av11"\n')
+    with pytest.raises(ValueError, match=r"general\.codec"):
+        load_config(config)
+    monkeypatch.setenv("TUBEARCHIVE_CODEC", "av11")
+    with pytest.raises(ValueError, match="TUBEARCHIVE_CODEC"):
+        validate_args(create_parser().parse_args(["--upload"]))
+
+
+@pytest.mark.parametrize(
+    ("filename", "flags"),
+    [
+        ("result_subtitled.mp4", ["--subtitle", "--subtitle-burn"]),
+        ("result_timelapse_2x.mp4", ["--timelapse", "2x"]),
+    ],
+)
+def test_upload_never_overwrites_source_with_derived_video(
+    tmp_path: Path, filename: str, flags: list[str]
+) -> None:
+    from tubearchive.app.cli.pipeline import run_pipeline
+
+    source = tmp_path / filename
+    source.write_bytes(b"original")
+    output = tmp_path / "result.mp4"
+    args = validate_args(
+        create_parser().parse_args(
+            [str(source), "--upload", "--codec", "vp9", "-o", str(output), *flags]
+        )
+    )
+    with (
+        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
+        patch("tubearchive.app.cli.pipeline._run_transcoding") as transcode,
+        pytest.raises(ValueError, match="입력 파일"),
+    ):
+        run_pipeline(args)
+    transcode.assert_not_called()
+    assert source.read_bytes() == b"original"

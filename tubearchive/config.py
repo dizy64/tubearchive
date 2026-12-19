@@ -145,6 +145,7 @@ def _setting[T](
     env: str | None = None,
     *,
     choices: tuple[str, ...] = (),
+    strict_choices: bool = False,
     int_keywords: tuple[str, ...] = (),
     minimum: int | None = None,
     maximum: int | None = None,
@@ -163,6 +164,7 @@ def _setting[T](
         metadata={
             "env": env,
             "choices": choices,
+            "strict_choices": strict_choices,
             "int_keywords": int_keywords,
             "minimum": minimum,
             "maximum": maximum,
@@ -180,7 +182,10 @@ def _setting[T](
 
 @dataclass(frozen=True)
 class GeneralConfig:
-    codec: str | None = _setting(None, ENV_CODEC, choices=OUTPUT_CODECS, pcm=True)
+    # 잘못된 코덱을 미지정으로 처리하면 단일 파일을 원본 그대로 전송할 수 있다.
+    codec: str | None = _setting(
+        None, ENV_CODEC, choices=OUTPUT_CODECS, strict_choices=True, pcm=True
+    )
     progress: str | None = _setting(None, choices=PROGRESS_MODES, pcm=True)
     output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, env_parse=_directory, pcm=True)
     # 일반 TOML은 기존대로 정수를 보존하고 작업자 수를 결정할 때와 PCM 검증에서만 양수를 요구한다.
@@ -418,6 +423,8 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
             return None
         raw = float(raw)
 
+    if spec.get("strict_choices") and raw not in spec["choices"]:
+        raise ValueError(f"{name}: {', '.join(spec['choices'])} 중 하나를 지정하세요.")
     # bool은 int의 하위 타입이지만 TOML에서는 서로 바꿔 쓸 수 없다.
     if type(raw) is not kind:
         _warn_type(name, kind.__name__, raw)
@@ -712,6 +719,8 @@ class ConfigDefaults[T]:
                 return cast(T, convert(parsed))
             return cast(T, parsed)
         except ValueError, OverflowError:
+            if self.spec.get("strict_choices"):
+                raise
             logger.warning("%s 값 오류, 기본값 사용", self.env_key)
             return fallback
 

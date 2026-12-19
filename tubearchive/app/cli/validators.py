@@ -609,18 +609,19 @@ def validate_args(
     sort_key_str: str = getattr(args, "sort", None) or "time"
     reorder_flag: bool = getattr(args, "reorder", False)
 
-    # 영상 분할 옵션
+    # 자동 생성된 영상이 감시 입력으로 다시 들어가지 않도록 출력 경로를 확인한다.
     split_duration: str | None = getattr(args, "split_duration", None)
     split_size: str | None = getattr(args, "split_size", None)
-    if watch_mode and (split_duration or split_size):
-        part_dir = (output.parent if output else output_dir or Path.cwd()).resolve()
+    codec = getattr(args, "codec", None) or get_default_codec()
+    if watch_mode and (split_duration or split_size or codec is not None):
+        destination = (output.parent if output else output_dir or Path.cwd()).resolve()
         # 대소문자가 달라도 같은 디렉터리를 가리킬 수 있다.
         if any(
             parent.samefile(root)
             for root in watch_paths
-            for parent in (part_dir, *part_dir.parents)
+            for parent in (destination, *destination.parents)
         ):
-            raise ValueError("분할 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
+            raise ValueError("출력 영상을 다시 처리하지 않도록 감시 폴더 밖에 출력하세요.")
 
     # 아카이브 옵션
     archive_originals_arg = getattr(args, "archive_originals", None)
@@ -763,7 +764,7 @@ def validate_args(
         skip_duplicates=skip_duplicates,
         duplicate_threshold=getattr(args, "duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD),
         keep_temp=args.keep_temp,
-        codec=getattr(args, "codec", None) or get_default_codec(),
+        codec=codec,
         dry_run=args.dry_run,
         denoise=denoise_flag,
         denoise_level=resolved_denoise_level,

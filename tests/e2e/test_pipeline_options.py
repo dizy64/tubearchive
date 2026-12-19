@@ -75,6 +75,37 @@ def test_selected_output_codec(
     assert (audio["codec_name"], audio["sample_rate"]) == ("aac", "48000")
 
 
+def test_single_upload_converts_current_source_even_after_interrupted_merge(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+    source = create_test_video(e2e_video_dir / "clip.mp4", duration=0.3, width=320, height=180)
+    prior = e2e_output_dir / "previous"
+    prior.mkdir()
+    with Transcoder(db_path=e2e_db, temp_dir=prior) as worker:
+        worker.transcode_video(scanner.scan_videos([source])[0], codec="h264", fade_duration=0)
+
+    create_test_video(source, duration=1.0, width=320, height=180)
+    output = e2e_output_dir / "new.mp4"
+    args = make_pipeline_args(
+        [source],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        codec="h264",
+        upload=True,
+        fade_duration=0,
+        normalize_audio=False,
+    )
+    # 전송 직전까지 실행하고 실제 YouTube 요청은 보내지 않는다.
+    assert run_pipeline(args) == output
+    video = probe_video(output)["streams"][0]
+    assert video["codec_name"] == "h264"
+    assert int(video["nb_frames"]) >= 29
+
+
 class TestDryRun:
     """dry-run 옵션 테스트."""
 

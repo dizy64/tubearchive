@@ -165,6 +165,7 @@ def test_subtitle_burn_uses_videotoolbox_then_libx265_fallback(tmp_path: Path) -
         output = _apply_subtitle_burn(input_path, subtitle_path)
 
     assert output.read_bytes() == b"burned"
+    assert all("-b:v" not in call.args[0] for call in mock_run.call_args_list)
     assert [call.args[0][call.args[0].index("-c:v") + 1] for call in mock_run.call_args_list] == [
         "hevc_videotoolbox",
         "libx265",

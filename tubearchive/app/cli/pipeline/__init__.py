@@ -14,7 +14,7 @@ import logging
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tubearchive.app.cli.context import PipelineContext, StageEvent
@@ -206,6 +206,15 @@ def _resolve_output_path(validated_args: ValidatedArgs) -> Path:
     return output_dir / output_filename
 
 
+def _derived_video_paths(output: Path, args: ValidatedArgs) -> list[Path]:
+    paths = []
+    if args.subtitle and args.subtitle_burn:
+        paths.append(subtitle_burn_path(output))
+    if args.timelapse_speed:
+        paths.append(timelapse_output_path(output, args.timelapse_speed, args.output_dir))
+    return paths
+
+
 def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> DuplicateScan:
     """실행과 dry-run이 같은 입력과 출력 충돌을 검사한다."""
     if not videos:
@@ -217,13 +226,8 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
     # 지문 이력의 근거인 이전 병합본과 제외한 원본을 새 결과로 덮어쓰지 않는다.
     output = _resolve_output_path(args)
     validate_output_path(output, allow_overwrite=False)
-    if args.subtitle and args.subtitle_burn:
-        validate_output_path(subtitle_burn_path(output), allow_overwrite=False)
-    if args.timelapse_speed:
-        validate_output_path(
-            timelapse_output_path(output, args.timelapse_speed, args.output_dir),
-            allow_overwrite=False,
-        )
+    for path in _derived_video_paths(output, args):
+        validate_output_path(path, allow_overwrite=False)
     if not args.dry_run:
         # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
@@ -587,6 +591,10 @@ def _run_transcoding(
         validated_args, assembly.fade_map, assembly.external_audio_segments
     )
 
+    if validated_args.upload and validated_args.codec and len(assembly.main_video_files) == 1:
+        # 같은 경로에 새 영상이 들어와도 이전 완료본이 전송되지 않도록 한다.
+        transcode_opts = replace(transcode_opts, no_resume=True)
+
     if validated_args.stabilize:
         logger.info(
             "영상 안정화 활성화 (vidstab 2-pass, strength=%s, crop=%s) "
@@ -811,10 +819,15 @@ def run_pipeline(
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
         # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
-        if previous_output is not None and any(
-            os.path.samestat(previous_output, video.path.stat()) for video in assembly.video_files
-        ):
-            raise ValueError("출력 경로가 입력 파일과 같습니다.")
+        outputs = [previous_output]
+        outputs.extend(
+            output_stat(path) for path in _derived_video_paths(output_path, validated_args)
+        )
+        for info in outputs:
+            if info is not None and any(
+                os.path.samestat(info, video.path.stat()) for video in assembly.video_files
+            ):
+                raise ValueError("출력 경로가 입력 파일과 같습니다.")
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 
