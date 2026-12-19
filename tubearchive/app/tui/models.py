@@ -621,30 +621,30 @@ def save_state_as_defaults(state: TuiOptionState, path: Path | None = None) -> P
     gen = doc["general"]
 
     if state.output_dir:
-        gen["output_dir"] = state.output_dir  # type: ignore[index]
-    elif "output_dir" in gen:  # type: ignore[operator]
-        del gen["output_dir"]  # type: ignore[union-attr]
+        gen["output_dir"] = state.output_dir
+    elif "output_dir" in gen:
+        del gen["output_dir"]
 
-    gen["parallel"] = state.parallel  # type: ignore[index]
-    gen["denoise"] = state.denoise  # type: ignore[index]
-    gen["denoise_level"] = state.denoise_level  # type: ignore[index]
-    gen["normalize_audio"] = state.normalize_audio  # type: ignore[index]
-    gen["group_sequences"] = state.group_sequences  # type: ignore[index]
-    gen["fade_duration"] = state.fade_duration  # type: ignore[index]
-    gen["trim_silence"] = state.trim_silence  # type: ignore[index]
+    gen["parallel"] = state.parallel
+    gen["denoise"] = state.denoise
+    gen["denoise_level"] = state.denoise_level
+    gen["normalize_audio"] = state.normalize_audio
+    gen["group_sequences"] = state.group_sequences
+    gen["fade_duration"] = state.fade_duration
+    gen["trim_silence"] = state.trim_silence
 
     if state.silence_threshold:
-        gen["silence_threshold"] = state.silence_threshold  # type: ignore[index]
-    elif "silence_threshold" in gen:  # type: ignore[operator]
-        del gen["silence_threshold"]  # type: ignore[union-attr]
+        gen["silence_threshold"] = state.silence_threshold
+    elif "silence_threshold" in gen:
+        del gen["silence_threshold"]
 
-    gen["silence_min_duration"] = state.silence_min_duration  # type: ignore[index]
-    gen["stabilize"] = state.stabilize  # type: ignore[index]
-    gen["stabilize_strength"] = state.stabilize_strength  # type: ignore[index]
-    gen["stabilize_crop"] = state.stabilize_crop  # type: ignore[index]
-    gen["subtitle_model"] = state.subtitle_model  # type: ignore[index]
-    gen["subtitle_format"] = state.subtitle_format  # type: ignore[index]
-    gen["subtitle_burn"] = state.subtitle_burn  # type: ignore[index]
+    gen["silence_min_duration"] = state.silence_min_duration
+    gen["stabilize"] = state.stabilize
+    gen["stabilize_strength"] = state.stabilize_strength
+    gen["stabilize_crop"] = state.stabilize_crop
+    gen["subtitle_model"] = state.subtitle_model
+    gen["subtitle_format"] = state.subtitle_format
+    gen["subtitle_burn"] = state.subtitle_burn
 
     # [bgm]
     if "bgm" not in doc:
@@ -652,24 +652,24 @@ def save_state_as_defaults(state: TuiOptionState, path: Path | None = None) -> P
     bgm = doc["bgm"]
 
     if state.bgm_path:
-        bgm["bgm_path"] = state.bgm_path  # type: ignore[index]
-    elif "bgm_path" in bgm:  # type: ignore[operator]
-        del bgm["bgm_path"]  # type: ignore[union-attr]
+        bgm["bgm_path"] = state.bgm_path
+    elif "bgm_path" in bgm:
+        del bgm["bgm_path"]
 
-    bgm["bgm_volume"] = state.bgm_volume  # type: ignore[index]
-    bgm["bgm_loop"] = state.bgm_loop  # type: ignore[index]
+    bgm["bgm_volume"] = state.bgm_volume
+    bgm["bgm_loop"] = state.bgm_loop
 
     # [color_grading]
     if "color_grading" not in doc:
         doc.add("color_grading", tomlkit.table())
     cg = doc["color_grading"]
-    cg["auto_lut"] = state.auto_lut  # type: ignore[index]
+    cg["auto_lut"] = state.auto_lut
 
     # [youtube]
     if "youtube" not in doc:
         doc.add("youtube", tomlkit.table())
     yt = doc["youtube"]
-    yt["upload_privacy"] = state.upload_privacy  # type: ignore[index]
+    yt["upload_privacy"] = state.upload_privacy
 
     # atomic write
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".config_", suffix=".toml")

@@ -18,7 +18,7 @@ def test_file_start_event_is_frozen() -> None:
     try:
         e.filename = "b.mov"  # type: ignore[misc]
         raise AssertionError("should be frozen")
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         pass
 
 

@@ -458,7 +458,7 @@ def _upload_split_files(
                         shot_time=item.get("shot_time"),
                     )
                 )
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except json.JSONDecodeError, KeyError, TypeError:
             logger.warning("Failed to parse clips_info_json for split upload")
 
     # 각 분할 파일의 실제 길이 조회

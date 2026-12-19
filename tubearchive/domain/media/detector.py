@@ -69,7 +69,7 @@ def _parse_iso6709(value: str) -> tuple[float, float] | None:
     try:
         lat = float(match.group("lat"))
         lon = float(match.group("lon"))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
     if not _is_valid_lat_lon(lat, lon):
@@ -92,7 +92,7 @@ def _parse_nsew(value: str) -> tuple[float, float] | None:
     try:
         lat = float(match.group("lat"))
         lon = float(match.group("lon"))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
     lat = -abs(lat) if match.group("lat_dir").upper() == "S" else abs(lat)
@@ -483,13 +483,13 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         if sample_rate_raw is not None:
             try:
                 audio_sample_rate = int(sample_rate_raw)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 audio_sample_rate = None
         channels_raw = audio_stream.get("channels")
         if channels_raw is not None:
             try:
                 audio_channels = int(channels_raw)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 audio_channels = None
 
     return VideoMetadata(
@@ -631,7 +631,7 @@ def _run_exiftool(video_path: Path) -> dict[str, Any]:
             )
             _exiftool_missing_warned = True
         return {}
-    except (subprocess.CalledProcessError, json.JSONDecodeError, subprocess.TimeoutExpired):
+    except subprocess.CalledProcessError, json.JSONDecodeError, subprocess.TimeoutExpired:
         return {}
 
 
@@ -826,7 +826,7 @@ def get_audio_bext_start_utc(
         wav_local_midnight = datetime.strptime(date_str, "%Y-%m-%d")
         wav_local_dt = wav_local_midnight + timedelta(seconds=seconds_from_midnight)
         return wav_local_dt - timedelta(seconds=local_tz_offset_seconds)
-    except (ValueError, OverflowError, OSError):
+    except ValueError, OverflowError, OSError:
         return None
 
 
@@ -845,5 +845,5 @@ def _parse_frame_rate(frame_rate_str: str) -> float:
     try:
         fraction = Fraction(frame_rate_str)
         return float(fraction)
-    except (ValueError, ZeroDivisionError):
+    except ValueError, ZeroDivisionError:
         return 0.0
