@@ -158,8 +158,13 @@ def _scan_directory(directory: Path) -> list[Path]:
             path = Path(entry.path)
             if entry.is_dir(follow_symlinks=False):
                 pending.append(path)
-            elif _is_video_file(path) and stat.S_ISREG(entry.stat().st_mode):
-                video_files.append(path)
+            elif _is_video_file(path):
+                # 링크를 먼저 해석하면 선택 폴더 밖의 원본이 다른 이름으로 필터를 통과한다.
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISLNK(mode):
+                    logger.warning("심볼릭 링크를 건너뜁니다. 필요하면 직접 지정하세요: %s", path)
+                elif stat.S_ISREG(mode):
+                    video_files.append(path)
     return video_files
 
 

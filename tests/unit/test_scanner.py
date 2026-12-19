@@ -163,6 +163,22 @@ class TestScanner:
 
         probe.assert_called_once_with(source.resolve())
 
+    def test_folder_scan_does_not_follow_video_links_to_other_inputs(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        selected = tmp_path / "selected"
+        selected.mkdir()
+        included = selected / "clip.mp4"
+        included.touch()
+        other = tmp_path / "outside.mov"
+        other.touch()
+        alias = selected / "excluded.mov"
+        alias.symlink_to(other)
+
+        assert [item.path for item in scan_videos([selected])] == [included.resolve()]
+        assert alias.name in caplog.text
+        assert [item.path for item in scan_videos([alias])] == [other.resolve()]
+
     def test_nested_read_error_does_not_yield_partial_input(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
