@@ -126,9 +126,12 @@ def probe_stream_durations(path: Path, ffprobe_path: str = "ffprobe") -> dict[st
 def output_stat(output: Path) -> os.stat_result | None:
     """심볼릭 링크를 따라가지 않고 출력 경로 자체를 확인한다."""
     try:
-        return output.stat(follow_symlinks=False)
+        info = output.stat(follow_symlinks=False)
     except FileNotFoundError:
         return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
+    return info
 
 
 def _same_output(info: os.stat_result, other: os.stat_result | None) -> bool:
@@ -153,8 +156,6 @@ def _check_replacement(
     if info is None:
         return
 
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"출력은 심볼릭 링크가 아닌 일반 파일이어야 합니다: {output}")
     for path in inputs.union(originals):
         try:
             source = path.stat()

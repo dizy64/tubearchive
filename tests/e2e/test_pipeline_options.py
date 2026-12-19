@@ -375,13 +375,17 @@ def test_copy_rejects_short_read(
         assert MergeJobRepository(conn).get_by_output_path(output) is None
 
 
+@pytest.mark.parametrize("link", [False, True])
 def test_reencoding_cannot_replace_source(
-    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch, link: bool
 ) -> None:
     source = create_test_video(e2e_video_dir / "original.mp4", duration=1, width=320, height=180)
     before = source.read_bytes()
     monkeypatch.chdir(e2e_video_dir)
-    args = make_pipeline_args([source], Path(source.name), db_path=e2e_db, monkeypatch=monkeypatch)
+    output = Path("link.mp4") if link else Path(source.name)
+    if link:
+        output.symlink_to(source)
+    args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
     temp = e2e_db.parent / "work"
     temp.mkdir()
     monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
@@ -391,7 +395,7 @@ def test_reencoding_cannot_replace_source(
         pytest.fail("출력이 원본이면 변환 전에 거부해야 합니다.")
 
     monkeypatch.setattr("tubearchive.app.cli.pipeline._run_transcoding", unexpected_transcode)
-    with pytest.raises(ValueError, match="입력 파일"):
+    with pytest.raises(ValueError, match="심볼릭 링크" if link else "입력 파일"):
         run_pipeline(args)
     assert source.read_bytes() == before
 
