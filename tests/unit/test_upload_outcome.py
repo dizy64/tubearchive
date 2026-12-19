@@ -289,3 +289,25 @@ def test_watch_rejects_aliased_output_directory(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="감시"):
         validate_args(args)
+
+
+def test_failed_split_reports_directory_and_excludes_partial_files(
+    video: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tubearchive.app.cli.pipeline import _run_splitting
+    from tubearchive.app.cli.validators import validate_args
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.splitter import VideoSplitter
+
+    args = validate_args(create_parser().parse_args([str(video), "--split-duration", "1h"]))
+
+    def fail_split(source: Path, destination: Path, options: object) -> None:
+        (destination / "partial.mp4").write_bytes(b"incomplete")
+        raise RuntimeError("split stopped")
+
+    with patch.object(VideoSplitter, "split_video", side_effect=fail_split):
+        assert _run_splitting(video, args, None) == []
+    folder = next(video.parent.glob("parts-*"))
+    assert (folder / "partial.mp4").read_bytes() == b"incomplete"
+    assert [item.path for item in scan_videos([video.parent])] == [video.resolve()]
+    assert str(folder) in capsys.readouterr().out
