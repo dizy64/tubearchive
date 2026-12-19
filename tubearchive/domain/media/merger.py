@@ -131,6 +131,16 @@ def output_stat(output: Path) -> os.stat_result | None:
         return None
 
 
+def _same_output(info: os.stat_result, other: os.stat_result | None) -> bool:
+    return (
+        other is not None
+        and os.path.samestat(info, other)
+        and info.st_size == other.st_size
+        and info.st_mtime_ns == other.st_mtime_ns
+        and info.st_ctime_ns == other.st_ctime_ns
+    )
+
+
 def _check_replacement(
     output: Path,
     candidate: Path,
@@ -152,13 +162,7 @@ def _check_replacement(
             if path in inputs:
                 raise
             # 분리된 원본과 출력 위치로 옮겨진 원본을 구분할 수 없으면 교체하지 않는다.
-            if (
-                previous_output is None
-                or not os.path.samestat(info, previous_output)
-                or info.st_size != previous_output.st_size
-                or info.st_mtime_ns != previous_output.st_mtime_ns
-                or info.st_ctime_ns != previous_output.st_ctime_ns
-            ):
+            if not _same_output(info, previous_output):
                 raise ValueError(
                     "입력 파일이 사라지고 출력이 변경되어 교체할 수 없습니다."
                 ) from None
@@ -168,6 +172,9 @@ def _check_replacement(
     if not info.st_mode & 0o222 or not os.access(output, os.W_OK):
         raise PermissionError(f"출력 파일에 쓰기 권한이 없습니다: {output}")
     restrict_replacement_mode(info, candidate)
+    # 원격 경로의 stat이 지연되는 동안 출력이 바뀌었을 수 있다.
+    if not _same_output(info, output_stat(output)):
+        raise ValueError("입력 파일을 확인하는 동안 출력이 변경되었습니다.")
 
 
 class Merger:

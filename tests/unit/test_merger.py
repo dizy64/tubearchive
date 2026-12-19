@@ -582,6 +582,30 @@ class TestMerger:
             merger.merge([source, tmp_path / "other.mp4"], output)
         assert output.read_bytes() == b"original"
 
+    def test_output_changed_while_checking_original_is_preserved(
+        self, merger: Merger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        source = tmp_path / "source.mov"
+        source.write_bytes(b"original")
+        local = tmp_path / "local.mp4"
+        local.write_bytes(b"encoded")
+        output = tmp_path / "output.mp4"
+        output.write_bytes(b"previous")
+        previous = output.stat()
+        original_stat = os.stat
+
+        def move_on_lookup(path: Path, **kwargs: bool) -> object:
+            if path == source:
+                source.replace(output)
+            return original_stat(path, **kwargs)
+
+        monkeypatch.setattr(os, "stat", move_on_lookup)
+        with pytest.raises(ValueError, match="출력"):
+            merger.merge([local], output, source_sizes={source: 8}, previous_output=previous)
+        assert output.read_bytes() == b"original"
+
     def test_missing_original_does_not_block_local_replacement(
         self, merger: Merger, tmp_path: Path
     ) -> None:
