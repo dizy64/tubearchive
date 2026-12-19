@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tubearchive.domain.media.scanner import SPLIT_PARTS_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +165,8 @@ class Merger:
         Returns:
             FFmpeg 명령어 리스트
         """
-        cmd = [self.ffmpeg_path]
+        # concat이 뒤쪽 입력을 열지 못한 경우에도 앞 클립만 쓰고 성공할 수 있다.
+        cmd = [self.ffmpeg_path, "-xerror"]
 
         cmd.append("-y" if overwrite else "-n")
 
@@ -261,17 +265,31 @@ class Merger:
         if not video_paths:
             raise ValueError("No video files provided")
 
-        # 단일 파일은 복사만
-        if len(video_paths) == 1:
-            logger.info(f"Single file, copying: {video_paths[0]} -> {output_path}")
-            if overwrite:
-                shutil.copy2(video_paths[0], output_path)
-            else:
-                with video_paths[0].open("rb") as source, output_path.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-                shutil.copystat(video_paths[0], output_path)
-            return output_path
+        if output_path.exists() and not overwrite:
+            raise FileExistsError(output_path)
+        if output_path.resolve() in {path.resolve() for path in video_paths}:
+            raise ValueError("출력 경로가 입력 파일과 같습니다.")
 
+        # FFmpeg와 단일 파일 복사 모두 실패해도 출력 일부가 남을 수 있다.
+        # 같은 파일시스템에서 완성된 파일만 공개하고 작업 중인 파일은 스캔에서 제외한다.
+        with TemporaryDirectory(dir=output_path.parent, prefix=".tubearchive-") as folder:
+            staging = Path(folder)
+            (staging / SPLIT_PARTS_MARKER).touch()
+            candidate = staging / f".merged{output_path.suffix}"
+            if len(video_paths) == 1:
+                shutil.copy2(video_paths[0], candidate)
+            else:
+                self._concat(video_paths, candidate)
+            if overwrite:
+                candidate.replace(output_path)
+            else:
+                # 검사 이후 다른 작업이 같은 경로를 만든 경우에도 덮어쓰지 않는다.
+                output_path.hardlink_to(candidate)
+
+        logger.info("Merge completed: %s", output_path)
+        return output_path
+
+    def _concat(self, video_paths: list[Path], output_path: Path) -> None:
         # 병합 전 샘플레이트 일치 검증
         self._check_sample_rates(video_paths)
 
@@ -280,7 +298,7 @@ class Merger:
 
         try:
             # 명령어 빌드 및 실행
-            cmd = self.build_merge_command(concat_file, output_path, overwrite)
+            cmd = self.build_merge_command(concat_file, output_path, overwrite=False)
             logger.info(f"Running FFmpeg merge: {' '.join(cmd)}")
 
             result = subprocess.run(
@@ -293,8 +311,6 @@ class Merger:
                 logger.error(f"FFmpeg merge failed: {result.stderr}")
                 raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
 
-            logger.info(f"Merge completed: {output_path}")
-
         finally:
             # concat 파일 정리
             if concat_file.exists():
@@ -303,5 +319,3 @@ class Merger:
 
         # 병합 후 오디오/비디오 길이 검증
         self._check_merged_durations(output_path)
-
-        return output_path

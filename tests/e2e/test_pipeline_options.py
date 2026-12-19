@@ -226,6 +226,120 @@ def test_lost_input_after_first_clip_does_not_record_partial_merge(
         assert MergeJobRepository(conn).get_by_output_path(output) is None
 
 
+def test_copy_merge_losing_second_input_keeps_previous_output(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재인코딩을 건너뛴 경우 concat이 둘째 입력을 열지 못하면 이전 출력을 보존한다."""
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    first = e2e_video_dir / "a.mp4"
+    second = e2e_video_dir / "b.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=3840x2160:r=30000/1001,format=yuv420p10le",
+            "-frames:v",
+            "6",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "pools=2:log-level=error",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_range",
+            "tv",
+            str(first),
+        ],
+        check=True,
+        timeout=30,
+    )
+    shutil.copyfile(first, second)
+    output = e2e_output_dir / "merged.mp4"
+    output.write_bytes(b"previous")
+    args = make_pipeline_args(
+        [first, second],
+        output,
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        sort_key="name",
+        fade_duration=0.0,
+    )
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+
+    def disconnect(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent) and event.filename == second.name and event.success:
+            second.rename(second.with_suffix(".offline"))
+
+    with pytest.raises(RuntimeError, match="FFmpeg merge failed"):
+        run_pipeline(args, context=PipelineContext(on_progress=disconnect))
+
+    assert not second.exists()
+    assert output.read_bytes() == b"previous"
+    assert list(e2e_output_dir.iterdir()) == [output]
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+def test_truncated_video_is_not_published(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """컨테이너 헤더는 정상이어도 입력을 끝까지 읽지 못하면 변환 실패로 처리한다."""
+    from tubearchive.domain.models.job import JobStatus
+    from tubearchive.infra.db.repository import TranscodingJobRepository
+    from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+    source = e2e_video_dir / "interrupted.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=24:d=1.5",
+            "-c:v",
+            "libx264",
+            "-movflags",
+            "+faststart",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+    with source.open("r+b") as clip:
+        clip.truncate(source.stat().st_size // 2)
+    assert get_video_duration(source) == pytest.approx(1.5)
+    output = e2e_output_dir / "incomplete.mp4"
+    args = make_pipeline_args([source], output, db_path=e2e_db, monkeypatch=monkeypatch)
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+
+    with pytest.raises(FFmpegError):
+        run_pipeline(args)
+    assert not output.exists()
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+        video = VideoRepository(conn).get_by_path(source.resolve())
+        assert video is not None
+        job = TranscodingJobRepository(conn).get_latest_by_video_id(video.id)
+        assert job is not None and job.status == JobStatus.FAILED
+
+
 class TestParallel:
     """parallel 옵션 테스트."""
 
