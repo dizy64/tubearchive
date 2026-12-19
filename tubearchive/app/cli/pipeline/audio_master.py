@@ -364,18 +364,19 @@ def _encode_validated_audio(
                     timeout=media_timeout(plan.video_duration),
                 )
             _guard_inputs(plan)
-            candidate_info = probe_video(candidate)
-            require_copy_compatible((plan.videos[0].info, candidate_info))
-            audio = verify_mux_output(candidate_info, plan.video_duration)
-            _expect_hash(candidate, plan.video_duration, expected_hash)
-            report.update(
-                video_copied=True,
-                video_stream_sha256=expected_hash,
-                actual_bitrate_bps=audio.bitrate_bps,
-                audio_duration=str(audio.duration),
-            )
-            attempt["status"] = "measuring"
-            measured = measure_decoded_audio(candidate, duration=audio.duration)
+            with staging.guard_read(candidate):
+                candidate_info = probe_video(candidate)
+                require_copy_compatible((plan.videos[0].info, candidate_info))
+                audio = verify_mux_output(candidate_info, plan.video_duration)
+                _expect_hash(candidate, plan.video_duration, expected_hash)
+                report.update(
+                    video_copied=True,
+                    video_stream_sha256=expected_hash,
+                    actual_bitrate_bps=audio.bitrate_bps,
+                    audio_duration=str(audio.duration),
+                )
+                attempt["status"] = "measuring"
+                measured = measure_decoded_audio(candidate, duration=audio.duration)
             _guard_inputs(plan)
             metrics: dict[str, object] = {
                 **asdict(measured),
@@ -432,12 +433,13 @@ def run_audio_master_pipeline(
             if outputs.subtitle is not None and plan.subtitle_checkpoint is not None:
                 staging.assert_location()
                 _guard_inputs(plan)
-                content, detected = generate_master_subtitle(
-                    candidate,
-                    checkpoint=plan.subtitle_checkpoint,
-                    language=args.subtitle_lang,
-                    output_format=args.subtitle_format,
-                )
+                with staging.guard_read(candidate):
+                    content, detected = generate_master_subtitle(
+                        candidate,
+                        checkpoint=plan.subtitle_checkpoint,
+                        language=args.subtitle_lang,
+                        output_format=args.subtitle_format,
+                    )
                 subtitle = staging.write_text(
                     f"subtitle.{args.subtitle_format}", content, encoding="utf-8"
                 )

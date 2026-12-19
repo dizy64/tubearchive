@@ -72,6 +72,8 @@ class Publication:
         try:
             # Linux에서는 /proc/self/fd를 역참조해야 하므로 linkat에 대상 폴더 fd를 준다.
             os.link(reference, destination.name, dst_dir_fd=descriptor, follow_symlinks=True)
+        except FileNotFoundError as exc:
+            raise ValueError("audio-master publication source changed") from exc
         except FileExistsError:
             # A competing same-inode link belongs to its creator, not this failed call.
             self._owned.pop()
@@ -83,7 +85,10 @@ class Publication:
     @staticmethod
     def _verify_link(path: Path, descriptor: int, identity: FileState) -> None:
         expected = os.fstat(descriptor)
-        actual = path.parent.stat(follow_symlinks=False)
+        try:
+            actual = path.parent.stat(follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise ValueError("audio-master publication directory changed") from exc
         if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
             raise ValueError("audio-master publication directory changed")
         try:

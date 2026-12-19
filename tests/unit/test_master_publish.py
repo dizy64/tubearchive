@@ -356,3 +356,40 @@ def test_unavailable_file_reference_cannot_fall_back_to_filename(tmp_path, monke
         tx.publish(source, final)
     assert not final.exists()
     assert source.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("final_name", ["final.mp4", "final.audio-master.json"])
+def test_change_during_fsync_does_not_publish_modified_contents(tmp_path, monkeypatch, final_name):
+    final = tmp_path / final_name
+    sync = os.fsync
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        source = staging.write_text("original", "trusted", encoding="ascii")
+
+        def edit_after_sync(fd):
+            sync(fd)
+            if os.path.samestat(os.fstat(fd), source.stat()):
+                with source.open("ab") as stream:
+                    stream.write(b" changed")
+
+        monkeypatch.setattr(os, "fsync", edit_after_sync)
+        with pytest.raises(ValueError, match="changed"), Publication(staging) as publication:
+            publication.publish(source, final)
+    assert source.read_bytes() == b"trusted changed"
+    assert not final.exists()
+
+
+def test_missing_parent_after_link_reports_directory_change(tmp_path, monkeypatch, stage):
+    parent = tmp_path / "parent"
+    moved = tmp_path / "moved"
+    parent.mkdir()
+    staging, source = stage(parent)
+    link = os.link
+
+    def move_parent(*args, **kwargs):
+        link(*args, **kwargs)
+        parent.rename(moved)
+
+    monkeypatch.setattr(os, "link", move_parent)
+    with pytest.raises(ValueError, match="directory changed"), Publication(staging) as publication:
+        publication.publish(source, parent / "final.mp4")
+    assert not (moved / "final.mp4").exists()

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
@@ -892,3 +893,36 @@ def test_oversized_manifest_rejected_before_hashing(case, monkeypatch):
     with pytest.raises(ValueError, match=r"manifest.*size"):
         prepare_master_inputs(args)
     calculate.assert_not_called()
+
+
+def test_candidate_swapped_then_restored_during_measurement_is_rejected(case, monkeypatch):
+    args, _, _, _, _, _ = case
+    foreign = args.output.parent / "other.mp4"
+    foreign.write_bytes(b"external")
+
+    def swap_during_measurement(candidate, **kwargs):
+        saved = candidate.with_name("saved.mp4")
+        # 실제 디코딩과 달리 mock은 한 파일시스템 시각 단위 안에 끝날 수 있다.
+        before = max(candidate.stat().st_ctime_ns, candidate.parent.stat().st_ctime_ns)
+        deadline = time.monotonic() + 2
+        while foreign.stat().st_ctime_ns <= before:
+            assert time.monotonic() < deadline, "filesystem timestamp did not advance"
+            time.sleep(0.001)
+            foreign.touch()
+        candidate.rename(saved)
+        foreign.rename(candidate)
+        assert candidate.read_bytes() == b"external"
+        candidate.rename(foreign)
+        saved.rename(candidate)
+        return Metrics(true_peak_dbtp=-2.2)
+
+    monkeypatch.setattr(
+        "tubearchive.app.cli.pipeline.audio_master.measure_decoded_audio", swap_during_measurement
+    )
+    with pytest.raises(ValueError, match="changed"):
+        run_audio_master_pipeline(args)
+    assert foreign.read_bytes() == b"external"
+    assert not args.output.exists()
+    report = json.loads(args.output.with_suffix(".audio-master.json").read_text())
+    assert report["status"] == "failed"
+    assert not report["audio_compliance_validated"]

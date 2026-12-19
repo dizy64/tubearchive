@@ -119,6 +119,21 @@ class MasterStaging:
                 os.close(descriptor)
         self.assert_location()
 
+    def _read_state(self, source: Path) -> tuple[int, int]:
+        self.assert_location()
+        entry = os.stat(source.name, dir_fd=self.directory_fd, follow_symlinks=False)
+        if source.parent != self.path or file_state(entry) != self._files.get(source.name):
+            raise ValueError("audio-master staging file changed")
+        return entry.st_ctime_ns, os.fstat(self.directory_fd).st_ctime_ns
+
+    @contextmanager
+    def guard_read(self, source: Path) -> Iterator[None]:
+        """외부 도구가 경로를 다시 여는 동안 파일이 교체 후 복원된 경우도 검사한다."""
+        before = self._read_state(source)
+        yield
+        if self._read_state(source) != before:
+            raise ValueError("audio-master staging file changed during validation")
+
     @contextmanager
     def pin_for_publication(self, source: Path) -> Iterator[tuple[str, FileState]]:
         """연결이 끝날 때까지 검증한 파일을 열어 두고 같은 파일의 참조만 허용한다."""
@@ -140,10 +155,11 @@ class MasterStaging:
                 reference = f"/proc/self/fd/{descriptor}"
             else:
                 raise OSError("audio-master needs file identity links on macOS or Linux")
-            if not os.path.samestat(Path(reference).stat(), current):
-                raise ValueError("audio-master publication source reference changed")
+            synced = Path(reference).stat()
+            if file_state(synced) != expected or synced.st_ctime_ns != current.st_ctime_ns:
+                raise ValueError("audio-master publication source changed")
+            yield reference, expected
             try:
-                yield reference, expected
                 entry = os.stat(source.name, dir_fd=self.directory_fd, follow_symlinks=False)
             except FileNotFoundError as exc:
                 raise ValueError("audio-master publication source changed") from exc
