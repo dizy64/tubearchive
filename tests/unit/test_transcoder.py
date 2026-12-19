@@ -871,6 +871,29 @@ class TestTranscoderFallback:
         vf.path = Path("/fake/video.mp4")
         return vf
 
+    def test_previous_stream_copy_is_not_a_transcoded_result(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+    ) -> None:
+        """복사 판정 후 병합이 중단됐어도 원본을 범위 변환 결과로 재사용하지 않는다."""
+        from tubearchive.domain.models.job import JobStatus
+
+        video_file.path = tmp_path / "full.mp4"
+        video_file.path.touch()
+        mock_metadata.color_range = "pc"
+        mock_transcoder.resume_mgr.is_video_processed.return_value = True
+        mock_transcoder.job_repo.get_by_video_id.return_value = [
+            MagicMock(status=JobStatus.COMPLETED, temp_file_path=video_file.path)
+        ]
+
+        output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+
+        assert output != video_file.path
+        mock_transcoder.executor.run.assert_called_once()
+
     def test_already_processed_returns_early(
         self,
         tmp_path: Path,

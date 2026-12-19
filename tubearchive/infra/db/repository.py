@@ -63,6 +63,7 @@ class VideoRepository:
                 "color_space": metadata.color_space,
                 "color_transfer": metadata.color_transfer,
                 "color_primaries": metadata.color_primaries,
+                "color_range": metadata.color_range,
             }
         )
 

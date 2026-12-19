@@ -195,6 +195,11 @@ class Transcoder:
             None,
         )
 
+        # stream-copy는 병합 전에 원본 경로를 완료 기록으로 남긴다.
+        # 이번 실행에서 변환이 필요하다면 그 원본을 재사용할 수 없다.
+        if completed_job and completed_job.temp_file_path == path:
+            return None
+
         # 파일이 실제 존재하면 스킵
         if completed_job and completed_job.temp_file_path and completed_job.temp_file_path.exists():
             logger.info(f"Video already processed: {path}")

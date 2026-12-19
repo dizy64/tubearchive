@@ -9,6 +9,7 @@ dry-run, parallel 등 파이프라인 옵션의 동작을 실제 ffmpeg로 검�
 
 import logging
 import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -91,6 +92,84 @@ class TestDryRun:
         _cmd_dry_run(args)
 
         assert any("로컬 복사 후 처리하는 것을 권장합니다" in rec.message for rec in caplog.records)
+
+
+def test_full_range_is_converted_to_limited(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """해상도와 픽셀 포맷이 같아도 색 태그와 실제 휘도가 함께 변환된다."""
+    source = e2e_video_dir / "full.mp4"
+    # 10비트 검정(Y=64)의 값은 유지한 채 full range로 표시해 변환 여부를 구분한다.
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=3840x2160:r=30000/1001,format=yuv420p10le,setparams=range=full",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo,aformat=sample_fmts=s16",
+            "-t",
+            "0.14",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "lossless=1:pools=2:log-level=error",
+            "-color_range",
+            "pc",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    def read_luma(path: Path) -> int:
+        result = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-vf",
+                "crop=2:2",
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        return int.from_bytes(result.stdout[:2], "little")
+
+    assert probe_video(source)["streams"][0]["color_range"] == "pc"
+    assert read_luma(source) == 64
+    args = make_pipeline_args(
+        [e2e_video_dir],
+        e2e_output_dir / "limited.mp4",
+        db_path=e2e_db,
+        monkeypatch=monkeypatch,
+        fade_duration=0.0,
+    )
+    output = run_pipeline(args)
+
+    assert probe_video(output)["streams"][0]["color_range"] == "tv"
+    # 10비트 limited Y = 64 + 876 * Y / 1023. 인코더의 반올림 오차를 허용한다.
+    assert read_luma(output) == pytest.approx(119, abs=3)
 
 
 class TestParallel:

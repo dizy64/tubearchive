@@ -1,5 +1,6 @@
 """데이터베이스 테스트."""
 
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -113,6 +114,7 @@ class TestVideoRepository:
             color_space="bt2020nc",
             color_transfer="smpte2084",
             color_primaries="bt2020",
+            color_range="pc",
         )
 
     def test_insert_video(
@@ -139,6 +141,7 @@ class TestVideoRepository:
         assert row is not None
         assert row["original_path"] == str(sample_video.path)
         assert row["device_model"] == "NIKON Z 8"
+        assert json.loads(row["metadata_json"])["color_range"] == "pc"
 
     def test_get_video_by_path(
         self,

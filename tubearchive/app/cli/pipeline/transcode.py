@@ -653,6 +653,7 @@ def _can_skip_transcoding(
         "color_space",
         "color_transfer",
         "color_primaries",
+        "color_range",
         "audio_codec",
         "audio_sample_rate",
         "audio_channels",
@@ -714,6 +715,9 @@ def _can_skip_transcoding(
             f"color primaries {first.color_primaries!r} requires conversion",
             metadata_cache,
         )
+    # 범위 미보고 시에도 첫 입력의 색 범위를 전체 구간에 적용해도 되는지 알 수 없다.
+    if first.color_range != "tv":
+        return False, f"color_range {first.color_range!r} does not match 'tv'", metadata_cache
     if first.sar not in (None, "1:1"):
         return False, f"non-square pixels (sar={first.sar!r})", metadata_cache
     if first.has_audio:

@@ -914,13 +914,13 @@ def _build_portrait_video_filter(
 
     # 배경: 스케일 → crop → blur
     bg_chain = (
-        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
+        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase:out_range=tv,"
         f"crop={target_width}:{target_height},"
         f"boxblur={blur_radius}:1[bg_blur]"
     )
 
     # 전경: 높이에 맞춰 스케일
-    fg_chain = f"[fg]scale={fg_width}:{fg_height}[fg_scaled]"
+    fg_chain = f"[fg]scale={fg_width}:{fg_height}:out_range=tv[fg_scaled]"
 
     # 합성: 중앙 오버레이 + (LUT after) + (fade)
     overlay = "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2"
@@ -949,8 +949,9 @@ def _build_landscape_video_filter(
     기본: stabilize → [hqdn3d] → HDR → [colortemperature] → scale+pad → LUT → fade
     before: stabilize → [hqdn3d] → LUT → HDR → [colortemperature] → scale+pad → fade
     """
+    # FFmpeg 6.0은 해상도와 픽셀 포맷이 같으면 -color_range tv만으로는 화소값을 변환하지 않는다.
     scale_pad = (
-        f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,"
+        f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease:out_range=tv,"
         f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2"
     )
 

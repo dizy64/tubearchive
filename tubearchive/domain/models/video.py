@@ -70,6 +70,7 @@ class VideoMetadata:
         color_space: 색 공간 (``bt709``, ``bt2020nc`` 등)
         color_transfer: 색 전달 함수 (``smpte2084``, ``arib-std-b67`` 등)
         color_primaries: 색 원색 (``bt709``, ``bt2020`` 등)
+        color_range: 색 범위 (``tv`` 제한 범위, ``pc`` 전체 범위, 미보고 시 ``None``)
         has_audio: 오디오 스트림 존재 여부 (기본 ``True``)
         sar: 픽셀 종횡비(Sample Aspect Ratio, 예: ``"1:1"``). 감지 불가 시 ``None``
         audio_codec: 첫 오디오 스트림 코덱명 (``"aac"`` 등). 오디오 없으면 ``None``
@@ -103,6 +104,7 @@ class VideoMetadata:
     location_latitude: float | None = None
     location_longitude: float | None = None
     location: str | None = None
+    color_range: str | None = None
 
     def __post_init__(self) -> None:
         """검증."""
