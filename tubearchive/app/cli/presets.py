@@ -1,6 +1,7 @@
 """TOML에 정의한 CLI 프리셋 조회와 미디어 옵션 조합."""
 
 import argparse
+import logging
 
 from tubearchive.app.cli.validators import parse_timelapse_speed, validate_timelapse_resolution
 from tubearchive.config import AppConfig, parse_preset
@@ -102,13 +103,18 @@ def handle_presets(
     table = config.presets
     if table is None:
         raise ValueError("[presets]는 테이블이어야 합니다.")
-    if any(
-        not key or key != key.strip() or not key.isprintable() or "," in key or key.startswith("-")
-        for key in table
-    ):
-        raise ValueError(
-            "[presets]의 이름에 쉼표, 제어 문자, 시작 하이픈 또는 바깥 공백이 있습니다."
-        )
+    names = {
+        key: value
+        for key, value in table.items()
+        if key
+        and key == key.strip()
+        and key.isprintable()
+        and "," not in key
+        and not key.startswith("-")
+    }
+    if len(names) != len(table):
+        logging.getLogger(__name__).warning("사용할 수 없는 프리셋 이름을 목록에서 제외했습니다.")
+    table = names
     if "--preset" not in provided:
         # -j2 또는 -voFILE처럼 붙여 입력한 단축 옵션도 파싱된 값으로 확인한다.
         if (

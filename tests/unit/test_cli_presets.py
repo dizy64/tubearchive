@@ -452,3 +452,238 @@ def test_preset_watch_each_event_uses_distinct_output(settings: Path) -> None:
     paths = [_resolve_output_path(call.args[0]) for call in pipeline.call_args_list]
     assert len(set(paths)) == 3
     assert all(path.parent == out and path.suffix == ".mp4" for path in paths)
+
+
+@pytest.mark.parametrize(
+    "source", ["archive", "env", "toml", "link", "backup", "backup-toml", "backup-local"]
+)
+def test_watch_never_reimports_moved_or_backed_up_files(settings: Path, source: str) -> None:
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    target = inbox / "new" / "done"
+    env = {}
+    extra = []
+    if source == "env":
+        env = {config.ENV_ARCHIVE_POLICY: "move", config.ENV_ARCHIVE_DESTINATION: str(inbox)}
+    elif source == "toml":
+        with settings.open("a") as cfg:
+            cfg.write(f"\n[archive]\npolicy='move'\ndestination='{target}'\n")
+    elif source == "backup-toml":
+        with settings.open("a") as cfg:
+            cfg.write(f"\n[backup]\nremote='{target}'\n")
+    elif source.startswith("backup"):
+        prefix = ":local:" if source == "backup-local" else ""
+        extra = ["--backup", prefix + str(target)]
+    else:
+        if source == "link":
+            link = settings.parent / "link"
+            link.symlink_to(inbox, target_is_directory=True)
+            target = link / "new"
+        extra = ["--archive-originals", str(target)]
+    with (
+        patch("tubearchive.app.cli.main._run_watch_mode", side_effect=AssertionError),
+        pytest.raises(SystemExit) as error,
+    ):
+        _invoke(
+            settings,
+            "--preset",
+            "travel",
+            "--watch",
+            str(inbox),
+            "--output-dir",
+            str(settings.parent),
+            *extra,
+            **env,
+        )
+    assert error.value.code == 2 and not target.exists()
+
+
+def test_watch_checks_effective_destination_only(settings: Path) -> None:
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    with settings.open("a") as cfg:
+        cfg.write(f"\n[archive]\npolicy='move'\ndestination='{inbox}'\n")
+    args = ("--preset", "travel", "--watch", str(inbox), "--output-dir", str(settings.parent))
+    with patch("tubearchive.app.cli.main._run_watch_mode") as watcher:
+        _invoke(settings, *args, **{config.ENV_ARCHIVE_POLICY: "keep"})
+        _invoke(settings, *args, "--archive-originals", str(settings.parent / "outside"))
+    assert watcher.call_count == 2
+
+
+def test_watch_preserves_startup_settings_until_restart(settings: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from tubearchive.app.cli.watch import _run_watch_mode
+
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    with patch("tubearchive.app.cli.main._run_watch_mode") as watcher:
+        _invoke(
+            settings,
+            "--preset",
+            "drone",
+            "--watch",
+            str(inbox),
+            "--output-dir",
+            str(settings.parent),
+        )
+    ns, opts = watcher.call_args.args
+    stop = MagicMock()
+    stop.is_set.side_effect = [False, False, False, True, True]
+    reload_event = MagicMock()
+    reload_event.is_set.side_effect = [True, False]
+    with (
+        patch("tubearchive.app.cli.watch.Event", side_effect=[stop, reload_event]),
+        patch("tubearchive.app.cli.watch.signal.signal"),
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.watch._setup_file_observer", return_value=(MagicMock(), None)),
+        patch("tubearchive.app.cli.watch.apply_config_to_env") as apply,
+    ):
+        _run_watch_mode(ns, opts, config_path=settings)
+    apply.assert_not_called()
+    reload_event.clear.assert_called_once()
+
+
+def test_invalid_name_does_not_mask_other_presets(
+    settings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with settings.open("a") as cfg:
+        cfg.write('\n[presets."bad,name"]\nthumbnail=false\n')
+    _invoke(settings, "--preset-list")
+    captured = capsys.readouterr()
+    assert "travel" in captured.out and "bad,name" not in captured.out
+    assert _dry_run(settings, "--preset", "travel").thumbnail
+    _invoke(settings, "--preset-show", "travel")
+    assert "thumbnail = true" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        _invoke(settings, "--preset-show", "bad,name")
+    assert "drone, travel, vlog" in capsys.readouterr().err
+
+
+def test_preset_file_protocol_is_a_literal_path(
+    settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(settings.parent)
+    Path("file:music.mp3").write_bytes(b"literal")
+    Path("file:out").mkdir()
+    options = _dry_run(
+        settings,
+        "--preset",
+        "travel",
+        "-o",
+        "file:final.mp4",
+        "--output-dir",
+        "file:out",
+        "--bgm",
+        "file:music.mp3",
+    )
+    assert options.output == settings.parent / "file:final.mp4"
+    assert options.output_dir == settings.parent / "file:out"
+    assert options.bgm_path == settings.parent / "file:music.mp3"
+
+
+def test_watch_coalesces_duplicate_notices_but_handles_replaced_file(settings: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from tubearchive.app.cli.watch import _run_watch_mode
+
+    inbox = settings.parent / "inbox"
+    inbox.mkdir()
+    video = inbox / "one.mp4"
+    video.write_bytes(b"first")
+    with patch("tubearchive.app.cli.main._run_watch_mode") as watcher:
+        _invoke(
+            settings,
+            "--preset",
+            "drone",
+            "--watch",
+            str(inbox),
+            "--output-dir",
+            str(settings.parent),
+        )
+    ns, opts = watcher.call_args.args
+    observer = MagicMock()
+    stop = MagicMock()
+    stop.is_set.return_value = False
+    reload_event = MagicMock()
+    reload_event.is_set.return_value = False
+
+    def observe(paths, callback):
+        callback(video)
+        return observer, None
+
+    def stable(*args, **kwargs):
+        if stable_mock.call_count == 1:
+            setup.call_args.args[1](video)
+        return True
+
+    def tick(*args):
+        if stop.wait.call_count == 1:
+            video.write_bytes(b"new content")
+            setup.call_args.args[1](video)
+        else:
+            stop.is_set.return_value = True
+
+    stop.wait.side_effect = tick
+    with (
+        patch("tubearchive.app.cli.watch.Event", side_effect=[stop, reload_event]),
+        patch("tubearchive.app.cli.watch.signal.signal"),
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.watch._setup_file_observer", side_effect=observe) as setup,
+        patch("tubearchive.app.cli.watch._wait_for_stable_file", side_effect=stable) as stable_mock,
+        patch("tubearchive.app.cli.watch._run_watch_pipeline") as process,
+    ):
+        _run_watch_mode(ns, opts, config_path=settings)
+    assert process.call_count == 2
+
+
+def test_interrupted_preset_output_is_not_a_normal_resume_candidate(settings: Path) -> None:
+    from tubearchive.app.cli.pipeline import _prepare_video_assembly
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.infra.db import database_session
+    from tubearchive.infra.db.repository import TranscodingJobRepository
+    from tubearchive.infra.db.resume import ResumeManager
+
+    source = settings.parent / "input.mp4"
+    source.touch()
+    opts = _dry_run(settings, "--preset", "travel")
+    opts.dry_run = False
+    temp = settings.parent / "temp"
+    temp.mkdir()
+    with patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=temp):
+        assembly = _prepare_video_assembly(opts, scan_videos([source]))
+    completed = assembly.temp_dir / "transcoded_1.mp4"
+    completed.write_bytes(b"preset")
+    with (
+        patch.dict(os.environ, {"TUBEARCHIVE_DB_PATH": str(settings.parent / "test.db")}),
+        database_session() as db,
+    ):
+        with db:
+            db.execute(
+                "INSERT INTO videos(original_path,creation_time) VALUES(?,?)",
+                (str(source), "2026-01-01"),
+            )
+        jobs = TranscodingJobRepository(db)
+        job = jobs.create(1)
+        jobs.mark_completed(job, completed)
+        assert ResumeManager(db).find_existing_result(1, source) is None
+    assert completed.read_bytes() == b"preset"
+
+
+def test_preset_dry_run_shows_final_effects(
+    settings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = settings.parent / "clip.mp4"
+    source.touch()
+    _invoke(
+        settings,
+        "--preset",
+        "travel,drone",
+        "--timelapse-resolution",
+        "720p",
+        "--dry-run",
+        str(source),
+    )
+    out = capsys.readouterr().out
+    assert "Timelapse: 5x (720p)" in out and "Auto LUT: True" in out
+    assert "Auto white balance: False" in out and "Video denoise: False" in out

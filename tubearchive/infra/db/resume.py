@@ -14,6 +14,8 @@ from tubearchive.infra.db.repository import TranscodingJobRepository
 
 logger = logging.getLogger(__name__)
 
+NO_REUSE_MARKER = ".tubearchive-no-reuse"
+
 
 class ResumeManager:
     """트랜스코딩 Resume 기능 관리자.
@@ -42,6 +44,8 @@ class ResumeManager:
         if job.temp_file_path is None or job.temp_file_path == path:
             return None
 
+        if (job.temp_file_path.parent / NO_REUSE_MARKER).exists():
+            return None
         if job.temp_file_path.is_file():
             logger.info("Video already processed: %s", path)
             return job.temp_file_path, job.id

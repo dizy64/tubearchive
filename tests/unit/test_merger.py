@@ -608,3 +608,23 @@ class TestMerger:
         merge_idx = call_order.index("ffmpeg_merge")
         duration_idx = call_order.index("probe_duration")
         assert duration_idx > merge_idx
+
+
+def test_single_file_no_overwrite_preserves_existing_output(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"new")
+    dest = tmp_path / "output.mp4"
+    merger = Merger(temp_dir=tmp_path)
+    merger.merge([source], dest, overwrite=False)
+    assert dest.read_bytes() == b"new"
+    dest.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        merger.merge([source], dest, overwrite=False)
+    assert dest.read_bytes() == b"existing"
+
+
+def test_concat_no_overwrite_never_prompts(tmp_path: Path) -> None:
+    cmd = Merger(temp_dir=tmp_path).build_merge_command(
+        tmp_path / "list", tmp_path / "out.mp4", False
+    )
+    assert "-n" in cmd and "-y" not in cmd

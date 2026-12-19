@@ -362,6 +362,11 @@ def _prepare_video_assembly(
 
     # 트랜스코딩용 임시 디렉토리 (이후 단계에서도 공유)
     temp_dir = get_temp_dir()
+    if validated_args.has_preset:
+        from tubearchive.infra.db.resume import NO_REUSE_MARKER
+
+        # 프리셋 실행이 병합 전에 중단되어도 다음 일반 실행에 효과와 음원을 넘기지 않는다.
+        (temp_dir / NO_REUSE_MARKER).touch()
     logger.info(f"Using temp directory: {temp_dir}")
 
     external_audio_segments: dict[Path, ExternalAudioSegment] | None = None
@@ -716,9 +721,12 @@ def run_pipeline(
     # 3. 병합
     logger.info("Merging videos...")
     output_path = _resolve_output_path(validated_args)
+    if validated_args.has_preset:
+        check_preset_outputs(output_path, validated_args)
     final_path = Merger(temp_dir=temp_dir).merge(
         [r.output_path for r in results],
         output_path,
+        overwrite=not validated_args.has_preset,
     )
     logger.info(f"Final output: {final_path}")
 
@@ -870,6 +878,13 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     print_video_list(video_files, header="최종 클립 순서")
 
     print(f"Output: {output_str}")
+    if validated_args.has_preset:
+        print(f"Auto LUT: {validated_args.auto_lut}")
+        print(f"Auto white balance: {validated_args.auto_white_balance}")
+        print(f"Video denoise: {validated_args.video_denoise}")
+        if validated_args.timelapse_speed:
+            resolution = validated_args.timelapse_resolution or "source"
+            print(f"Timelapse: {validated_args.timelapse_speed}x ({resolution})")
     print("Temp dir: /tmp/tubearchive/<uuid>")
     print(f"Resume enabled: {not validated_args.no_resume}")
     print(f"Keep temp files: {validated_args.keep_temp}")

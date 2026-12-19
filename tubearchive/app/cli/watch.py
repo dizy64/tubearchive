@@ -143,12 +143,13 @@ def _run_watch_mode(
     verbose: bool = False,
 ) -> None:
     """watch 모드 실행."""
-    from collections import deque
+    from collections import OrderedDict, deque
 
     # Lazy import: setup_logging is defined in main.py and stays there
     from tubearchive.app.cli.main import setup_logging
 
     queue: deque[Path] = deque()
+    recent: OrderedDict[Path, tuple[int, int, int, int]] = OrderedDict()
     lock = Lock()
     stop_event = Event()
     reload_event = Event()
@@ -210,6 +211,9 @@ def _run_watch_mode(
                 while not stop_event.is_set():
                     if reload_event.is_set():
                         reload_event.clear()
+                        if current_args.has_preset:
+                            logger.info("프리셋 감시 설정을 변경하려면 다시 시작하세요.")
+                            continue
                         break
 
                     pending: Path | None = None
@@ -233,6 +237,12 @@ def _run_watch_mode(
                         continue
 
                     try:
+                        version = None
+                        if current_args.has_preset:
+                            stat = pending.stat()
+                            version = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                            if recent.get(pending) == version:
+                                continue
                         effective_hooks = (
                             current_args.hooks if current_args.hooks is not None else hooks
                         )
@@ -243,6 +253,12 @@ def _run_watch_mode(
                             notifier=notifier,
                             hooks=effective_hooks,
                         )
+                        if version is not None:
+                            # 안정화 대기 중 다시 큐에 들어온 동일 이벤트만 건너뛴다.
+                            recent[pending] = version
+                            recent.move_to_end(pending)
+                            if len(recent) > 1024:
+                                recent.popitem(last=False)
                     except Exception as e:
                         logger.error("watch pipeline failed for %s: %s", pending, e)
                         _run_error_hook(
