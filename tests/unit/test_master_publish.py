@@ -3,39 +3,51 @@
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 
 import pytest
 
 from tubearchive.app.cli.pipeline.master_publish import Publication, output_paths
+from tubearchive.app.cli.pipeline.master_staging import MasterStaging
 
 
-def test_success_and_existing_outputs_are_no_clobber(tmp_path):
-    private = tmp_path / "private.mp4"
-    private.write_bytes(b"new")
+@pytest.fixture
+def stage():
+    with ExitStack() as stack:
+
+        def create(parent):
+            staging = stack.enter_context(MasterStaging(parent))
+            private = staging.write_text("private.mp4", "new", encoding="ascii")
+            return staging, private
+
+        yield create
+
+
+def test_success_and_existing_outputs_are_no_clobber(tmp_path, stage):
+    staging, private = stage(tmp_path)
     final = tmp_path / "final.mp4"
-    with Publication() as transaction:
+    with Publication(staging) as transaction:
         transaction.publish(private, final)
         transaction.commit()
     assert final.read_bytes() == b"new"
-    with pytest.raises(FileExistsError), Publication() as transaction:
+    with pytest.raises(FileExistsError), Publication(staging) as transaction:
         transaction.publish(private, final)
     assert final.read_bytes() == b"new"
 
 
 @pytest.mark.parametrize("collision", ["regular", "symlink", "same-inode"])
 def test_failed_link_race_preserves_foreign_destination_and_closes_fd(
-    tmp_path, monkeypatch, collision
+    tmp_path, monkeypatch, collision, stage
 ):
-    private = tmp_path / "private.mp4"
-    private.write_bytes(b"new")
+    staging, private = stage(tmp_path)
     final = tmp_path / "final.mp4"
     original_link = os.link
-    original_open = os.open
+    original_dup = os.dup
     descriptors = []
     identities = []
 
     def opened(*args, **kwargs):
-        descriptor = original_open(*args, **kwargs)
+        descriptor = original_dup(*args, **kwargs)
         descriptors.append(descriptor)
         return descriptor
 
@@ -49,9 +61,9 @@ def test_failed_link_race_preserves_foreign_destination_and_closes_fd(
         identities.append(final.lstat().st_ino)
         return original_link(*args, **kwargs)
 
-    monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.open", opened)
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.dup", opened)
     monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.link", competing_link)
-    with pytest.raises(FileExistsError, match="File exists"), Publication() as transaction:
+    with pytest.raises(FileExistsError, match="File exists"), Publication(staging) as transaction:
         transaction.publish(private, final)
 
     assert len(identities) == 1
@@ -69,27 +81,26 @@ def test_failed_link_race_preserves_foreign_destination_and_closes_fd(
 
 @pytest.mark.parametrize("replacement", ["directory", "symlink"])
 def test_commit_rejects_changed_parent_and_closes_publication_fd(
-    tmp_path, monkeypatch, replacement
+    tmp_path, monkeypatch, replacement, stage
 ):
-    private = tmp_path / "private.mp4"
-    private.write_bytes(b"new")
     parent = tmp_path / "output"
     parent.mkdir()
+    staging, private = stage(parent)
     moved = tmp_path / "moved-output"
     foreign = tmp_path / "foreign-output"
     foreign.mkdir()
-    original_open = os.open
+    original_dup = os.dup
     descriptors = []
 
     def opened(*args, **kwargs):
-        descriptor = original_open(*args, **kwargs)
+        descriptor = original_dup(*args, **kwargs)
         descriptors.append(descriptor)
         return descriptor
 
-    monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.open", opened)
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.dup", opened)
     with (
         pytest.raises(ValueError, match="publication directory changed"),
-        Publication() as transaction,
+        Publication(staging) as transaction,
     ):
         transaction.publish(private, parent / "final.mp4")
         parent.rename(moved)
@@ -101,17 +112,17 @@ def test_commit_rejects_changed_parent_and_closes_publication_fd(
         transaction.commit()
 
     assert (parent / "sentinel.txt").read_bytes() == b"foreign"
+    assert (moved / staging.name / private.name).read_bytes() == b"new"
+    staging.cleanup()
     assert list(moved.iterdir()) == []
-    assert private.read_bytes() == b"new"
     assert len(descriptors) == 1
     for descriptor in descriptors:
         with pytest.raises(OSError):
             os.fstat(descriptor)
 
 
-def test_registration_precedes_publication_interrupt_gap(tmp_path, monkeypatch):
-    private = tmp_path / "private.mp4"
-    private.write_bytes(b"new")
+def test_registration_precedes_publication_interrupt_gap(tmp_path, monkeypatch, stage):
+    staging, private = stage(tmp_path)
     final = tmp_path / "final.mp4"
     link = os.link
 
@@ -120,17 +131,16 @@ def test_registration_precedes_publication_interrupt_gap(tmp_path, monkeypatch):
         raise KeyboardInterrupt
 
     monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.link", interrupt_after_link)
-    with pytest.raises(KeyboardInterrupt), Publication() as transaction:
+    with pytest.raises(KeyboardInterrupt), Publication(staging) as transaction:
         transaction.publish(private, final)
     assert not final.exists()
     assert private.read_bytes() == b"new"
 
 
-def test_rollback_does_not_remove_foreign_replacement(tmp_path):
-    private = tmp_path / "private.mp4"
-    private.write_bytes(b"new")
+def test_rollback_does_not_remove_foreign_replacement(tmp_path, stage):
+    staging, private = stage(tmp_path)
     final = tmp_path / "final.mp4"
-    with pytest.raises(RuntimeError), Publication() as transaction:
+    with pytest.raises(RuntimeError), Publication(staging) as transaction:
         transaction.publish(private, final)
         final.unlink()
         final.write_bytes(b"other")
@@ -154,11 +164,10 @@ def test_output_paths_reject_dangling_symlink_and_report_collision(tmp_path):
         output_paths(final)
 
 
-def test_parent_directory_swap_cannot_redirect_publication(tmp_path, monkeypatch):
-    source = tmp_path / "private.mp4"
-    source.write_bytes(b"private")
+def test_parent_directory_swap_cannot_redirect_publication(tmp_path, monkeypatch, stage):
     parent = tmp_path / "output"
     parent.mkdir()
+    staging, source = stage(parent)
     moved = tmp_path / "original-output"
     foreign = tmp_path / "foreign"
     foreign.mkdir()
@@ -170,24 +179,27 @@ def test_parent_directory_swap_cannot_redirect_publication(tmp_path, monkeypatch
         link(*args, **kwargs)
 
     monkeypatch.setattr("tubearchive.app.cli.pipeline.master_publish.os.link", swap_parent)
-    with pytest.raises(ValueError, match="directory changed"), Publication() as transaction:
+    with pytest.raises(ValueError, match="directory changed"), Publication(staging) as transaction:
         transaction.publish(source, parent / "final.mp4")
     assert not list(foreign.iterdir())
+    staging.cleanup()
     assert not list(moved.iterdir())
 
 
 @pytest.mark.parametrize("change", ["replace", "delete", "modify"])
-def test_commit_rechecks_published_file_and_rolls_back_marker(tmp_path, change):
-    source = tmp_path / "source"
-    source.write_bytes(b"verified")
-    report = tmp_path / "success"
-    report.write_bytes(b"ok")
+def test_commit_rechecks_published_file_and_rolls_back_marker(tmp_path, change, stage):
+    staging, source = stage(tmp_path)
+    report = staging.write_text("success", "ok", encoding="ascii")
     video = tmp_path / "final.mp4"
     marker = tmp_path / "final.audio-master.json"
 
-    with pytest.raises(ValueError, match="publication file changed"), Publication() as transaction:
+    with (
+        pytest.raises(ValueError, match="publication file changed"),
+        Publication(staging) as transaction,
+    ):
         transaction.publish(source, video)
         transaction.publish(report, marker)
+        staging.cleanup()
         if change != "modify":
             video.unlink()
         if change != "delete":
@@ -199,3 +211,16 @@ def test_commit_rechecks_published_file_and_rolls_back_marker(tmp_path, change):
         assert not video.exists()
     else:
         assert video.read_bytes() == b"external data"
+
+
+def test_replaced_source_is_never_published(tmp_path):
+    with pytest.raises(OSError, match="cleanup was incomplete"), MasterStaging(tmp_path) as staging:
+        original = staging.write_text("private.mp4", "verified", encoding="ascii")
+        foreign = tmp_path / "foreign"
+        foreign.write_bytes(b"replacement")
+        foreign.replace(original)
+        final = tmp_path / "final.mp4"
+        with pytest.raises(ValueError, match="source changed"), Publication(staging) as transaction:
+            transaction.publish(original, final)
+        assert not final.exists()
+    assert original.read_bytes() == b"replacement"

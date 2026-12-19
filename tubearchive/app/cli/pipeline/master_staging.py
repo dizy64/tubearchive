@@ -118,6 +118,23 @@ class MasterStaging:
                 os.close(descriptor)
         self.assert_location()
 
+    def sync_for_publication(self, source: Path) -> FileState:
+        """생성 완료 시 기록한 파일을 같은 작업 폴더에서 다시 확인하고 동기화한다."""
+        self.assert_location()
+        expected = self._files.get(source.name)
+        if source.parent != self.path or expected is None:
+            raise ValueError("audio-master publication source is not owned")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(source.name, flags, dir_fd=self.directory_fd)
+        try:
+            current = os.fstat(descriptor)
+            if not stat.S_ISREG(current.st_mode) or file_state(current) != expected:
+                raise ValueError("audio-master publication source changed")
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        return expected
+
     def remove(self, name: str) -> None:
         """조립 clip/첫 후보는 완료 뒤 캡처한 동일 파일일 때만 회수한다."""
         if name not in self._files:

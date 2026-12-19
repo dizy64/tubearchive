@@ -430,12 +430,13 @@ def run_audio_master_pipeline(
             staging.assert_location()
             report["status"] = "success"
             staged_report = _write_report(staging, "success.json", report)
-            with Publication() as publication:
+            with Publication(staging) as publication:
                 publication.publish(candidate, outputs.video)
                 if subtitle is not None and outputs.subtitle is not None:
                     publication.publish(subtitle, outputs.subtitle)
                 publication.publish(staged_report, outputs.report)
                 staging.cleanup()
+                _guard_inputs(plan)
                 publication.commit()
             if outputs.subtitle is not None and generated_subtitle_paths is not None:
                 generated_subtitle_paths.append(outputs.subtitle)
@@ -444,7 +445,7 @@ def run_audio_master_pipeline(
             report.update(
                 status="failed", error=type(exc).__name__, audio_compliance_validated=False
             )
-            with Publication() as publication:
+            with Publication(staging) as publication:
                 try:
                     staging.assert_location()
                     failed_report = _write_report(staging, "failure.json", report)

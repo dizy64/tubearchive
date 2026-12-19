@@ -148,6 +148,25 @@ def case(tmp_path, monkeypatch):
     return args, paths, marker, probe, hash_stub, commands
 
 
+def test_input_change_after_marker_link_rolls_back_success(case, monkeypatch):
+    from tubearchive.app.cli.pipeline.master_publish import Publication
+
+    args, _, marker, _, _, _ = case
+    original = Publication.publish
+
+    def change_after_marker(self, source, destination):
+        original(self, source, destination)
+        if source.name == "success.json":
+            marker.write_bytes(b"concurrent edit")
+
+    monkeypatch.setattr(Publication, "publish", change_after_marker)
+    with pytest.raises(ValueError, match="changed"):
+        run_audio_master_pipeline(args)
+    assert marker.read_bytes() == b"concurrent edit"
+    assert not args.output.exists()
+    assert not args.output.with_suffix(".audio-master.json").exists()
+
+
 def test_manifest_hash_order_wins_over_names_and_mtime(case):
     args, paths, _, _, _, commands = case
     plan = prepare_master_inputs(args)
@@ -517,6 +536,41 @@ def test_existing_report_and_output_are_preserved(case):
     assert not commands
 
 
+@pytest.mark.parametrize("preflight_failure", [False, True])
+def test_parent_swap_before_first_publication_rejects_lookalike_staging(
+    case, monkeypatch, preflight_failure
+):
+    from tubearchive.app.cli.pipeline.master_publish import Publication
+
+    args, _, _, probe, _, _ = case
+    if preflight_failure:
+        probe.side_effect = ValueError("preflight failure")
+    parent = args.output.parent / "output"
+    parent.mkdir()
+    args.output = parent / "final.mp4"
+    moved = parent.with_name("moved")
+    original = Publication.publish
+    foreign = None
+
+    def replace_before_link(self, source, destination):
+        nonlocal foreign
+        if foreign is None:
+            parent.rename(moved)
+            foreign = parent / source.parent.name
+            foreign.mkdir(parents=True)
+            for child in (moved / foreign.name).iterdir():
+                (foreign / child.name).write_bytes(b"foreign")
+        original(self, source, destination)
+
+    monkeypatch.setattr(Publication, "publish", replace_before_link)
+    with pytest.raises(ValueError, match=r"directory changed|preflight failure"):
+        run_audio_master_pipeline(args)
+    assert foreign is not None
+    assert list(parent.iterdir()) == [foreign]
+    assert all(child.read_bytes() == b"foreign" for child in foreign.iterdir())
+    assert not list(moved.iterdir())
+
+
 def test_parent_swap_after_publication_cleans_original_staging_and_preserves_foreign_files(
     case, monkeypatch
 ):
@@ -538,7 +592,7 @@ def test_parent_swap_after_publication_cleans_original_staging_and_preserves_for
         if destination == "final.mp4":
             parent.rename(moved)
             parent.symlink_to(foreign, target_is_directory=True)
-            foreign_staging = foreign / Path(source).parent.name
+            foreign_staging = foreign / next(moved.glob(".audio-master-*")).name
             foreign_staging.mkdir()
             sentinel = foreign_staging / "failure.json"
             sentinel.write_bytes(b"foreign user data")
