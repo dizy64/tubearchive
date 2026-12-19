@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, cast
 from tubearchive.app.cli.audio_master_options import audio_master_requested
 from tubearchive.app.cli.duplicates import AllVideosSkippedError, handle_duplicate_options
 from tubearchive.app.cli.presets import handle_presets
+from tubearchive.app.cli.progress import cli_progress, pause_cli_progress
 
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
@@ -63,6 +64,7 @@ def database_session() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+@pause_cli_progress()
 def safe_input(prompt: str) -> str:
     """
     터미널에서 안전하게 입력 받기.
@@ -591,7 +593,6 @@ def main() -> None:
 
         pipeline_generated_thumbnail_paths: list[Path] = []
         pipeline_generated_subtitle_paths: list[Path] = []
-        from tubearchive.app.cli.progress import cli_progress
 
         with cli_progress(mode) as on_progress:
             context = PipelineContext(notifier=notifier, on_progress=on_progress)

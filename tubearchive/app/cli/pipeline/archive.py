@@ -8,6 +8,7 @@ from typing import Literal
 
 from tubearchive.app.cli.context import PipelineContext
 from tubearchive.app.cli.duplicates import DuplicateScan
+from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.media.backup import BackupExecutor, BackupResult
 
@@ -198,6 +199,7 @@ def _archive_originals(
         logger.info("아카이빙 완료: 삭제 %d, 실패 %d", stats.deleted, stats.failed)
 
 
+@pause_cli_progress()
 def _prompt_archive_delete_confirmation(file_count: int) -> bool:
     """원본 파일 삭제 확인 프롬프트를 표시한다.
 

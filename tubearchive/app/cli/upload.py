@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
 
 from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext, StageEvent
+from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.config import HooksConfig, UploadChunk, get_default_youtube_playlist
 from tubearchive.domain.media.hooks import HookContext, run_hooks
 from tubearchive.domain.media.splitter import probe_duration
@@ -345,7 +346,8 @@ def resolve_playlist_ids(playlist_args: list[str] | None) -> list[str]:
         service = get_authenticated_service()
         playlists = list_playlists(service)
 
-        selected = select_playlist_interactive(playlists)
+        with pause_cli_progress():
+            selected = select_playlist_interactive(playlists)
         if selected:
             for pl in selected:
                 print(f"   선택됨: {pl.title}")

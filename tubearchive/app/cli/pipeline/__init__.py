@@ -67,6 +67,7 @@ from tubearchive.app.cli.pipeline.transcode import (
     _transcode_sequential,
     _transcode_single,
 )
+from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import PresetError, ValidatedArgs, direct_upload_if_single
 from tubearchive.config import HooksConfig
 from tubearchive.domain.media.audio_sync import ExternalAudioSegment
@@ -176,7 +177,10 @@ def _apply_ordering(
         video_files = sort_videos(video_files, SortKey(validated_args.sort_key))
 
     if allow_interactive and validated_args.reorder:
-        video_files = interactive_reorder(video_files, input_fn=context.prompt if context else None)
+        with pause_cli_progress():
+            video_files = interactive_reorder(
+                video_files, input_fn=context.prompt if context else None
+            )
         if not video_files:
             raise ValueError("No files remaining after reorder")
 

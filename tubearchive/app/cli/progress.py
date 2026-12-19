@@ -7,6 +7,8 @@ import shutil
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
 
 from tubearchive.app.cli.context import (
     FileDoneEvent,
@@ -17,8 +19,12 @@ from tubearchive.app.cli.context import (
     StageEvent,
     StageStatus,
 )
-from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
 from tubearchive.shared.progress import format_size, format_time
+
+if TYPE_CHECKING:
+    from rich.progress import Progress
+
+_active_progress: ContextVar[Progress | None] = ContextVar("cli_progress", default=None)
 
 STAGE_LABELS: dict[Stage, str] = {
     "scan": "스캔",
@@ -44,11 +50,28 @@ def stage_status(event: StageEvent) -> str:
 
 def disk_usage_text() -> str:
     """임시 파일이 저장되는 볼륨 전체의 사용량을 표시한다."""
+    from tubearchive.app.cli.pipeline.io_utils import TEMP_ROOT
+
     try:
         usage = shutil.disk_usage(TEMP_ROOT.parent)
     except OSError:
         return "임시 디스크 조회 불가"
     return f"임시 디스크 사용 {format_size(usage.used)} / {format_size(usage.total)}"
+
+
+@contextmanager
+def pause_cli_progress() -> Iterator[None]:
+    """키보드 입력 동안 Live가 프롬프트를 지우지 않도록 터미널을 돌려준다."""
+    progress = _active_progress.get()
+    if progress is None:
+        yield
+        return
+
+    progress.stop()
+    try:
+        yield
+    finally:
+        progress.start()
 
 
 @contextmanager
@@ -128,4 +151,5 @@ def cli_progress(mode: str) -> Iterator[Callable[[ProgressEvent], None] | None]:
                 elif task is not None:
                     progress.update(task, status="실패")
 
-        yield update
+        with _active_progress.set(progress):
+            yield update

@@ -200,3 +200,70 @@ def test_upload_elapsed_starts_after_merge() -> None:
         seconds = 92
         report(StageEvent("upload", "done"))
     assert "0:01:27" in text.getvalue()
+
+
+@pytest.mark.parametrize("prompt", ["reorder", "delete", "playlist", "warning"])
+def test_rich_returns_terminal_to_prompt_and_resumes(
+    tmp_path: Path, prompt: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    from subprocess import CompletedProcess
+
+    from tubearchive.app.cli import upload
+    from tubearchive.app.cli.main import safe_input
+    from tubearchive.app.cli.pipeline import _apply_ordering, _prompt_archive_delete_confirmation
+    from tubearchive.app.cli.progress import cli_progress
+    from tubearchive.app.cli.validators import ValidatedArgs
+    from tubearchive.domain.media.scanner import scan_videos
+
+    video = tmp_path / "clip.mp4"
+    video.touch()
+    videos = scan_videos([video])
+    options = ValidatedArgs(
+        targets=[video],
+        output=None,
+        output_dir=None,
+        no_resume=True,
+        keep_temp=False,
+        dry_run=False,
+        reorder=True,
+    )
+    monkeypatch.setenv("TERM", "xterm-256color")
+    stdout, stderr = sys.stdout, sys.stderr
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stderr.isatty", return_value=True),
+        cli_progress("rich") as report,
+    ):
+        assert report is not None
+        report(StageEvent("scan", "running"))
+        streams = []
+
+        def read(*args, **kwargs):
+            streams.append((sys.stdout, sys.stderr))
+            if prompt == "playlist":
+                return []
+            return "n" if prompt == "delete" else CompletedProcess([], 0, "done")
+
+        with (
+            patch("subprocess.run", side_effect=read),
+            patch("builtins.input", side_effect=read),
+            patch("tubearchive.infra.youtube.auth.get_authenticated_service"),
+            patch("tubearchive.infra.youtube.playlist.list_playlists", return_value=[]),
+            patch(
+                "tubearchive.infra.youtube.playlist.select_playlist_interactive", side_effect=read
+            ),
+        ):
+            if prompt == "reorder":
+                assert _apply_ordering(videos, options) == videos
+            elif prompt == "delete":
+                assert not _prompt_archive_delete_confirmation(1)
+            elif prompt == "playlist":
+                upload.resolve_playlist_ids([""])
+            else:
+                assert safe_input("계속? ") == "done"
+
+        assert streams == [(stdout, stderr)]
+        assert sys.stdout is not stdout and sys.stderr is not stderr
+        report(StageEvent("scan", "done"))
+    assert sys.stdout is stdout and sys.stderr is stderr
