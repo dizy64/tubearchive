@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS videos (
     device_model TEXT,
     is_portrait INTEGER DEFAULT 0,
     metadata_json TEXT,
+    phash TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -293,6 +294,20 @@ def _migrate_add_backup_history_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_video_fingerprints(conn: sqlite3.Connection) -> None:
+    """기존 videos 테이블에도 지문 열을 추가한 뒤 인덱스를 생성한다."""
+    index = "CREATE INDEX IF NOT EXISTS idx_videos_phash ON videos(phash)"
+    if "phash" in {row[1] for row in conn.execute("PRAGMA table_info(videos)")}:
+        conn.execute(index)
+        return
+    # 동시 초기화 시 첫 연결이 이미 열을 추가했는지 잠금을 얻은 뒤 확인한다.
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if "phash" not in {row[1] for row in conn.execute("PRAGMA table_info(videos)")}:
+            conn.execute("ALTER TABLE videos ADD COLUMN phash TEXT")
+        conn.execute(index)
+
+
 def init_database(db_path: Path | None = None) -> sqlite3.Connection:
     """
     데이터베이스 초기화.
@@ -321,6 +336,7 @@ def init_database(db_path: Path | None = None) -> sqlite3.Connection:
     _migrate_split_jobs_columns(conn)
     _migrate_add_projects_tables(conn)
     _migrate_add_backup_history_table(conn)
+    _migrate_video_fingerprints(conn)
 
     conn.commit()
 
