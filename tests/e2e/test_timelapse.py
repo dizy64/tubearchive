@@ -4,7 +4,10 @@
 배속, 오디오 유지, 해상도 변환을 검증한다.
 """
 
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -135,3 +138,47 @@ class TestTimelapse:
         video_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
         assert int(video_stream["width"]) == 1280
         assert int(video_stream["height"]) == 720
+
+
+def test_cli_presets_control_rendered_timelapse(
+    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, tmp_path: Path
+) -> None:
+    """뒤쪽 프리셋의 배속과 CLI 해상도가 실제 별도 영상에 적용된다."""
+    source = create_test_video(e2e_video_dir / "clip.mp4", duration=4, width=320, height=180)
+    original = source.read_bytes()
+    settings = tmp_path / "config.toml"
+    settings.write_text(
+        '[presets.trip]\nnormalize_audio = false\ntimelapse = "5x"\n'
+        '[presets.quick]\ntimelapse = "2x"\ntimelapse_resolution = "720p"\n'
+    )
+    output = e2e_output_dir / "combined.mp4"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TUBEARCHIVE_")}
+    env.update(HOME=str(tmp_path), TUBEARCHIVE_DB_PATH=str(e2e_db))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tubearchive",
+            "--config",
+            str(settings),
+            "--preset",
+            "trip,quick",
+            "--timelapse-resolution",
+            "256x144",
+            "--output",
+            str(output),
+            str(source),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr[-1000:]
+    assert source.read_bytes() == original
+    assert abs(get_video_duration(output) - 4) < 0.5
+    fast = e2e_output_dir / "combined_timelapse_2x.mp4"
+    assert abs(get_video_duration(fast) - 2) < 0.5
+    video = next(s for s in probe_video(fast)["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == (256, 144)
+    assert get_audio_stream_count(fast) == 0

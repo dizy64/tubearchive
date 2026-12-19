@@ -211,51 +211,43 @@ class TestParseResolution:
 
     def test_parses_preset_4k(self) -> None:
         """4k 프리셋 파싱."""
-        generator = TimelapseGenerator()
-        width, height = generator._parse_resolution("4k")
+        width, height = TimelapseGenerator.parse_resolution("4k")
         assert (width, height) == RESOLUTION_PRESETS["4k"]
 
     def test_parses_preset_1080p(self) -> None:
         """1080p 프리셋 파싱."""
-        generator = TimelapseGenerator()
-        width, height = generator._parse_resolution("1080p")
+        width, height = TimelapseGenerator.parse_resolution("1080p")
         assert (width, height) == (1920, 1080)
 
     def test_parses_preset_case_insensitive(self) -> None:
         """대소문자 무시."""
-        generator = TimelapseGenerator()
-        width, height = generator._parse_resolution("1080P")
+        width, height = TimelapseGenerator.parse_resolution("1080P")
         assert (width, height) == (1920, 1080)
 
     def test_parses_custom_resolution(self) -> None:
         """커스텀 해상도 (WIDTHxHEIGHT) 파싱."""
-        generator = TimelapseGenerator()
-        width, height = generator._parse_resolution("1280x720")
+        width, height = TimelapseGenerator.parse_resolution("1280x720")
         assert (width, height) == (1280, 720)
 
     def test_parses_custom_resolution_case_insensitive(self) -> None:
         """커스텀 해상도 대소문자 무시."""
-        generator = TimelapseGenerator()
-        width, height = generator._parse_resolution("1280X720")
+        width, height = TimelapseGenerator.parse_resolution("1280X720")
         assert (width, height) == (1280, 720)
 
     def test_raises_on_invalid_format(self) -> None:
         """잘못된 형식 시 에러."""
-        generator = TimelapseGenerator()
 
         with pytest.raises(ValueError, match="Unsupported resolution"):
-            generator._parse_resolution("invalid")
+            TimelapseGenerator.parse_resolution("invalid")
 
     def test_raises_on_negative_dimension(self) -> None:
         """음수 차원 시 에러."""
-        generator = TimelapseGenerator()
 
         with pytest.raises(ValueError, match="Invalid resolution format"):
-            generator._parse_resolution("-1920x1080")
+            TimelapseGenerator.parse_resolution("-1920x1080")
 
     def test_raises_on_zero_dimension(self) -> None:
         """0 차원 시 에러."""
-        generator = TimelapseGenerator()
 
         with pytest.raises(ValueError, match="Invalid resolution format"):
-            generator._parse_resolution("0x1080")
+            TimelapseGenerator.parse_resolution("0x1080")

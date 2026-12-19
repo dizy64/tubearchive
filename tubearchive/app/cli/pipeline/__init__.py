@@ -64,7 +64,7 @@ from tubearchive.app.cli.pipeline.transcode import (
     _transcode_sequential,
     _transcode_single,
 )
-from tubearchive.app.cli.validators import ValidatedArgs
+from tubearchive.app.cli.validators import PresetError, ValidatedArgs, direct_upload_if_single
 from tubearchive.config import HooksConfig
 from tubearchive.domain.media.audio_sync import ExternalAudioSegment
 from tubearchive.domain.media.grouper import (
@@ -619,14 +619,12 @@ def run_pipeline(
         return Path()  # 빈 경로 반환
 
     # 단일 파일 + --upload 시 빠른 경로
-    if (
-        len(video_files) == 1
-        and validated_args.upload
-        and validated_args.external_audio_path is None
-        and validated_args.external_audio_dir is None
-        and validated_args.template_intro is None
-        and validated_args.template_outro is None
-    ):
+    if len(video_files) == 1 and direct_upload_if_single(validated_args):
+        if validated_args.has_preset:
+            raise PresetError(
+                "단일 원본 직접 업로드에는 프리셋이 적용되지 않습니다. "
+                "--upload 없이 먼저 처리한 뒤 결과 파일을 --upload-only로 전송하세요."
+            )
         source = handle_single_file_upload(video_files[0], validated_args, context)
         if validated_args.split_duration or validated_args.split_size:
             _run_splitting(

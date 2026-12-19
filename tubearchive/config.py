@@ -6,7 +6,7 @@
 
 우선순위::
 
-    CLI 옵션 > 환경변수 > config.toml > 기본값
+    CLI 옵션 > 선택한 프리셋 > 환경변수 > config.toml > 기본값
 
 또한 환경변수에서 개별 기본값을 읽어오는 헬퍼 함수
 (``get_default_parallel``, ``get_default_denoise`` 등)도 이 모듈에서 제공한다.
@@ -341,6 +341,10 @@ class AppConfig:
     template: TemplateConfig = field(default_factory=TemplateConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
     notification: NotificationConfig = field(default_factory=NotificationConfig)
+    # CLI에서 선택한 항목만 검증한다. 기존 명령과 TUI 설정에는 주입하지 않는다.
+    presets: dict[str, object] | None = field(
+        default_factory=dict, repr=False, metadata={"deferred_table": True}
+    )
 
 
 def _warn_type(field_name: str, expected: str, value: object) -> None:
@@ -456,6 +460,9 @@ def _parse_section[T](
             continue
         value = raw[item.name]
         name = f"{prefix}.{item.name}" if prefix else item.name
+        if item.metadata.get("deferred_table"):
+            values[item.name] = value if isinstance(value, dict) else None
+            continue
         kind = kinds[item.name]
         if is_dataclass(kind):
             if isinstance(value, dict):
@@ -471,6 +478,69 @@ def _parse_section[T](
             if parsed is not None:
                 values[item.name] = parsed
     return model(**values)
+
+
+@dataclass(frozen=True)
+class _MediaOptions:
+    """일반 설정에 없는 CLI 프리셋 전용 필드."""
+
+    thumbnail: bool | None = None
+    thumbnail_quality: int | None = _setting(None, minimum=1, maximum=31)
+    timelapse: str | None = None
+    timelapse_audio: bool | None = None
+    timelapse_resolution: str | None = None
+    video_denoise: bool | None = None
+    video_denoise_level: str | None = _setting(None, choices=_LEVELS)
+
+
+# 허용 목록을 명시해 설정 필드를 추가해도 부수효과가 있는 옵션이 자동으로 열리지 않게 한다.
+_PRESET_KEYS = {
+    "parallel",
+    "normalize_audio",
+    "denoise",
+    "denoise_level",
+    "fade_duration",
+    "group_sequences",
+    "stabilize",
+    "stabilize_strength",
+    "stabilize_crop",
+    "bgm_path",
+    "bgm_volume",
+    "bgm_loop",
+    "auto_lut",
+    "auto_white_balance",
+    "thumbnail",
+    "thumbnail_quality",
+    "timelapse",
+    "timelapse_audio",
+    "timelapse_resolution",
+    "video_denoise",
+    "video_denoise_level",
+}
+
+
+def parse_preset(name: str, raw: object) -> dict[str, object]:
+    """등록된 미디어 옵션만 허용하고 한 필드라도 잘못되면 적용 전에 중단한다."""
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"presets.{name}에 옵션을 정의하세요.")
+    result: dict[str, object] = {}
+    for model in (GeneralConfig, BGMConfig, ColorGradingConfig, _MediaOptions):
+        for item in fields(model):
+            key = item.name
+            if key not in _PRESET_KEYS or key not in raw:
+                continue
+            label = f"presets.{name}.{key}"
+            parsed = _parse_value(label, raw[key], _types(model)[key], item.metadata)
+            if (
+                parsed is None
+                or (isinstance(parsed, str) and (not parsed.strip() or not parsed.isprintable()))
+                or ((check := item.metadata.get("env_check")) and not check(parsed))
+            ):
+                raise ValueError(f"{label} 값을 확인하세요.")
+            result[key] = parsed
+    if result.keys() != raw.keys():
+        raise ValueError(f"presets.{name}에 지원하지 않는 옵션이 있습니다.")
+    return result
 
 
 def get_default_config_path() -> Path:

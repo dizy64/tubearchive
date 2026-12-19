@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from tubearchive.app.cli.audio_master_options import audio_master_requested
+from tubearchive.app.cli.presets import handle_presets
 
 if TYPE_CHECKING:
     from tubearchive.infra.notification.notifier import Notifier
@@ -262,6 +263,7 @@ from tubearchive.app.cli.upload import (  # noqa: E402, F401
 # --- validators.py re-exports ---
 from tubearchive.app.cli.validators import (  # noqa: E402, F401
     SUPPORTED_THUMBNAIL_EXTENSIONS,
+    PresetError,
     ValidatedArgs,
     _resolve_set_thumbnail_path,
     _resolve_template_path,
@@ -339,6 +341,8 @@ def main() -> None:
     master_mode = audio_master_requested(args)
     try:
         config_path, config = _read_cli_config(args.config, master=master_mode)
+        if handle_presets(args, config, parser.provided_options, master=master_mode):
+            return
     except ValueError as exc:
         parser.error(str(exc))
     if (
@@ -567,6 +571,8 @@ def main() -> None:
                 hooks=config.hooks,
             )
 
+    except PresetError as e:
+        parser.error(str(e))
     except (FileNotFoundError, ValueError, ValidationError) as e:
         if not master_mode:
             _run_error_hook(config.hooks, e, output_path=output_path, validated_args=validated_args)

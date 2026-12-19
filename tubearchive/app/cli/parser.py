@@ -607,6 +607,21 @@ def create_parser() -> CLIArgumentParser:
         help="설정 파일 경로 (기본: ~/.tubearchive/config.toml)",
     )
 
+    presets = parser.add_mutually_exclusive_group()
+    presets.add_argument(
+        "--preset",
+        default=argparse.SUPPRESS,
+        action="append",
+        metavar="NAME[,NAME...]",
+        help="TOML 프리셋을 순서대로 적용 (명시한 CLI 옵션 우선)",
+    )
+    presets.add_argument(
+        "--preset-list", default=argparse.SUPPRESS, action="store_true", help="CLI 프리셋 목록 표시"
+    )
+    presets.add_argument(
+        "--preset-show", default=argparse.SUPPRESS, metavar="NAME", help="CLI 프리셋의 설정 표시"
+    )
+
     parser.add_argument(
         "--init-config",
         action="store_true",
