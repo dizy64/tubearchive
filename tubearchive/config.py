@@ -103,6 +103,7 @@ def _setting[T](
     minimum: int | None = None,
     maximum: int | None = None,
     positive: bool = False,
+    pcm: bool = False,
 ) -> T:
     """타입과 기본값은 dataclass에 두고 TOML의 제약과 환경변수 이름을 함께 선언한다."""
     return field(
@@ -113,39 +114,44 @@ def _setting[T](
             "minimum": minimum,
             "maximum": maximum,
             "positive": positive,
+            "pcm": pcm,
         },
     )
 
 
 @dataclass(frozen=True)
 class GeneralConfig:
-    output_dir: str | None = _setting(None, ENV_OUTPUT_DIR)
-    parallel: int | None = _setting(None, ENV_PARALLEL)
+    output_dir: str | None = _setting(None, ENV_OUTPUT_DIR, pcm=True)
+    parallel: int | None = _setting(None, ENV_PARALLEL, pcm=True)
     db_path: str | None = _setting(None, ENV_DB_PATH)
-    denoise: bool | None = _setting(None, ENV_DENOISE)
-    denoise_level: str | None = _setting(None, ENV_DENOISE_LEVEL, choices=_LEVELS)
-    normalize_audio: bool | None = _setting(None, ENV_NORMALIZE_AUDIO)
-    audio_master: str | None = _setting(None, ENV_AUDIO_MASTER)
-    audio_master_manifest: str | None = _setting(None, ENV_AUDIO_MASTER_MANIFEST)
-    group_sequences: bool | None = _setting(None, ENV_GROUP_SEQUENCES)
-    fade_duration: float | None = _setting(None, ENV_FADE_DURATION, minimum=0)
-    trim_silence: bool | None = _setting(None, ENV_TRIM_SILENCE)
-    silence_threshold: str | None = _setting(None, ENV_SILENCE_THRESHOLD)
-    silence_min_duration: float | None = _setting(None, ENV_SILENCE_MIN_DURATION, positive=True)
-    stabilize: bool | None = _setting(None, ENV_STABILIZE)
-    stabilize_strength: str | None = _setting(None, ENV_STABILIZE_STRENGTH, choices=_LEVELS)
-    stabilize_crop: str | None = _setting(None, ENV_STABILIZE_CROP, choices=_CROPS)
-    subtitle_lang: str | None = _setting(None, ENV_SUBTITLE_LANG)
-    subtitle_model: str | None = _setting(None, ENV_SUBTITLE_MODEL, choices=_MODELS)
-    subtitle_format: str | None = _setting(None, ENV_SUBTITLE_FORMAT, choices=_FORMATS)
-    subtitle_burn: bool | None = _setting(None, ENV_SUBTITLE_BURN)
+    denoise: bool | None = _setting(None, ENV_DENOISE, pcm=True)
+    denoise_level: str | None = _setting(None, ENV_DENOISE_LEVEL, choices=_LEVELS, pcm=True)
+    normalize_audio: bool | None = _setting(None, ENV_NORMALIZE_AUDIO, pcm=True)
+    audio_master: str | None = _setting(None, ENV_AUDIO_MASTER, pcm=True)
+    audio_master_manifest: str | None = _setting(None, ENV_AUDIO_MASTER_MANIFEST, pcm=True)
+    group_sequences: bool | None = _setting(None, ENV_GROUP_SEQUENCES, pcm=True)
+    fade_duration: float | None = _setting(None, ENV_FADE_DURATION, minimum=0, pcm=True)
+    trim_silence: bool | None = _setting(None, ENV_TRIM_SILENCE, pcm=True)
+    silence_threshold: str | None = _setting(None, ENV_SILENCE_THRESHOLD, pcm=True)
+    silence_min_duration: float | None = _setting(
+        None, ENV_SILENCE_MIN_DURATION, positive=True, pcm=True
+    )
+    stabilize: bool | None = _setting(None, ENV_STABILIZE, pcm=True)
+    stabilize_strength: str | None = _setting(
+        None, ENV_STABILIZE_STRENGTH, choices=_LEVELS, pcm=True
+    )
+    stabilize_crop: str | None = _setting(None, ENV_STABILIZE_CROP, choices=_CROPS, pcm=True)
+    subtitle_lang: str | None = _setting(None, ENV_SUBTITLE_LANG, pcm=True)
+    subtitle_model: str | None = _setting(None, ENV_SUBTITLE_MODEL, choices=_MODELS, pcm=True)
+    subtitle_format: str | None = _setting(None, ENV_SUBTITLE_FORMAT, choices=_FORMATS, pcm=True)
+    subtitle_burn: bool | None = _setting(None, ENV_SUBTITLE_BURN, pcm=True)
 
 
 @dataclass(frozen=True)
 class BGMConfig:
-    bgm_path: str | None = _setting(None, ENV_BGM_PATH)
-    bgm_volume: float | None = _setting(None, ENV_BGM_VOLUME, minimum=0, maximum=1)
-    bgm_loop: bool | None = _setting(None, ENV_BGM_LOOP)
+    bgm_path: str | None = _setting(None, ENV_BGM_PATH, pcm=True)
+    bgm_volume: float | None = _setting(None, ENV_BGM_VOLUME, minimum=0, maximum=1, pcm=True)
+    bgm_loop: bool | None = _setting(None, ENV_BGM_LOOP, pcm=True)
 
 
 @dataclass(frozen=True)
@@ -159,75 +165,75 @@ class YouTubeConfig:
 
 @dataclass(frozen=True)
 class TemplateConfig:
-    intro: str | None = _setting(None, ENV_TEMPLATE_INTRO)
-    outro: str | None = _setting(None, ENV_TEMPLATE_OUTRO)
+    intro: str | None = _setting(None, ENV_TEMPLATE_INTRO, pcm=True)
+    outro: str | None = _setting(None, ENV_TEMPLATE_OUTRO, pcm=True)
 
 
 @dataclass(frozen=True)
 class ArchiveConfig:
-    policy: str | None = _setting(None, ENV_ARCHIVE_POLICY, choices=_POLICIES)
-    destination: str | None = _setting(None, ENV_ARCHIVE_DESTINATION)
+    policy: str | None = _setting(None, ENV_ARCHIVE_POLICY, choices=_POLICIES, pcm=True)
+    destination: str | None = _setting(None, ENV_ARCHIVE_DESTINATION, pcm=True)
 
 
 @dataclass(frozen=True)
 class BackupConfig:
-    remote: str | None = _setting(None, ENV_BACKUP_REMOTE)
-    include_originals: bool = _setting(False, ENV_BACKUP_INCLUDE_ORIGINALS)
+    remote: str | None = _setting(None, ENV_BACKUP_REMOTE, pcm=True)
+    include_originals: bool = _setting(False, ENV_BACKUP_INCLUDE_ORIGINALS, pcm=True)
 
 
 @dataclass(frozen=True)
 class ColorGradingConfig:
-    auto_lut: bool | None = _setting(None, ENV_AUTO_LUT)
+    auto_lut: bool | None = _setting(None, ENV_AUTO_LUT, pcm=True)
     device_luts: dict[str, str] = field(default_factory=dict)
-    auto_white_balance: bool | None = _setting(None, ENV_AUTO_WHITE_BALANCE)
+    auto_white_balance: bool | None = _setting(None, ENV_AUTO_WHITE_BALANCE, pcm=True)
     device_wb: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class WatchConfig:
-    paths: tuple[str, ...] = _setting((), ENV_WATCH_PATHS)
-    poll_interval: float | None = _setting(None, ENV_WATCH_POLL_INTERVAL, positive=True)
+    paths: tuple[str, ...] = _setting((), ENV_WATCH_PATHS, pcm=True)
+    poll_interval: float | None = _setting(None, ENV_WATCH_POLL_INTERVAL, positive=True, pcm=True)
     stability_checks: int | None = _setting(None, ENV_WATCH_STABILITY_CHECKS, positive=True)
-    log_path: str | None = _setting(None, ENV_WATCH_LOG)
+    log_path: str | None = _setting(None, ENV_WATCH_LOG, pcm=True)
 
 
 @dataclass(frozen=True)
 class MacOSNotifyConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY_MACOS)
+    enabled: bool | None = _setting(None, ENV_NOTIFY_MACOS, pcm=True)
     sound: bool | None = _setting(None, ENV_NOTIFY_MACOS_SOUND)
 
 
 @dataclass(frozen=True)
 class TelegramConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY_TELEGRAM)
+    enabled: bool | None = _setting(None, ENV_NOTIFY_TELEGRAM, pcm=True)
     bot_token: str | None = _setting(None, ENV_TELEGRAM_BOT_TOKEN)
     chat_id: str | None = _setting(None, ENV_TELEGRAM_CHAT_ID)
 
 
 @dataclass(frozen=True)
 class DiscordConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY_DISCORD)
+    enabled: bool | None = _setting(None, ENV_NOTIFY_DISCORD, pcm=True)
     webhook_url: str | None = _setting(None, ENV_DISCORD_WEBHOOK_URL)
 
 
 @dataclass(frozen=True)
 class SlackConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY_SLACK)
+    enabled: bool | None = _setting(None, ENV_NOTIFY_SLACK, pcm=True)
     webhook_url: str | None = _setting(None, ENV_SLACK_WEBHOOK_URL)
 
 
 @dataclass(frozen=True)
 class HooksConfig:
-    on_transcode: tuple[str, ...] = ()
-    on_merge: tuple[str, ...] = ()
-    on_upload: tuple[str, ...] = ()
-    on_error: tuple[str, ...] = ()
+    on_transcode: tuple[str, ...] = _setting((), pcm=True)
+    on_merge: tuple[str, ...] = _setting((), pcm=True)
+    on_upload: tuple[str, ...] = _setting((), pcm=True)
+    on_error: tuple[str, ...] = _setting((), pcm=True)
     timeout_sec: int = _setting(60, positive=True)
 
 
 @dataclass(frozen=True)
 class NotificationConfig:
-    enabled: bool | None = _setting(None, ENV_NOTIFY)
+    enabled: bool | None = _setting(None, ENV_NOTIFY, pcm=True)
     on_transcode_complete: bool | None = None
     on_merge_complete: bool | None = None
     on_upload_complete: bool | None = None
@@ -311,11 +317,10 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
     if kind is dict:
         return _device_map(name, raw)
     if kind is float and isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        try:
-            raw = float(raw)
-        except OverflowError:
+        if not -sys.float_info.max <= raw <= sys.float_info.max:
             logger.warning("config: %s 범위 초과", name)
             return None
+        raw = float(raw)
 
     # bool은 int의 하위 타입이지만 TOML에서는 서로 바꿔 쓸 수 없다.
     if type(raw) is not kind:
@@ -325,22 +330,41 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
         lower = spec.get("minimum")
         upper = spec.get("maximum")
         if (
-            (isinstance(raw, float) and not math.isfinite(raw))
-            or (spec.get("positive") and raw <= 0)
+            (spec.get("positive") and raw <= 0)
             or (lower is not None and raw < lower)
             or (upper is not None and raw > upper)
         ):
             logger.warning("config: %s 범위 초과", name)
             return None
     if spec.get("choices") and raw not in spec["choices"]:
-        logger.warning("config: %s 값 오류: %r", name, raw)
+        logger.warning("config: %s 값 오류", name)
         return None
     if name == "general.subtitle_lang" and isinstance(raw, str):
         return raw.strip().lower() or None
     return raw
 
 
-def _parse_section[T](model: type[T], raw: dict[str, object], prefix: str = "") -> T:
+def _check_master_value(name: str, raw: object, parsed: object) -> None:
+    """PCM 모드에서는 충돌 검사가 필요한 값이 무시되거나 일부만 남아서는 안 된다."""
+    valid = parsed is not None
+    if name == "general.parallel" and isinstance(parsed, int):
+        valid = parsed >= 1
+    elif name.startswith("hooks."):
+        items = raw if isinstance(raw, list) else [raw]
+        valid = all(isinstance(item, str) and item.strip() for item in items)
+    elif name == "watch.paths":
+        valid = isinstance(raw, list) and all(
+            isinstance(item, str) and item.strip() and "\x00" not in item for item in raw
+        )
+    elif isinstance(raw, str):
+        valid = valid and bool(raw.strip()) and "\x00" not in raw
+    if not valid:
+        raise ValueError(f"--audio-master: invalid config value at {name}")
+
+
+def _parse_section[T](
+    model: type[T], raw: dict[str, object], prefix: str = "", *, master: bool = False
+) -> T:
     """선언된 필드만 파싱하고 오류가 있는 필드는 dataclass 기본값을 유지한다."""
     if not is_dataclass(model):
         raise TypeError(f"Invalid configuration model: {model}")
@@ -354,11 +378,15 @@ def _parse_section[T](model: type[T], raw: dict[str, object], prefix: str = "") 
         kind = kinds[item.name]
         if is_dataclass(kind):
             if isinstance(value, dict):
-                values[item.name] = _parse_section(kind, value, name)
+                values[item.name] = _parse_section(kind, value, name, master=master)
+            elif master and any(f.metadata.get("pcm") for f in fields(kind)):
+                raise ValueError(f"--audio-master: invalid config table for {name}")
             else:
                 logger.warning("config: [%s] 섹션이 테이블이 아닙니다", name)
         else:
             parsed = _parse_value(name, value, kind, item.metadata)
+            if master and item.metadata.get("pcm"):
+                _check_master_value(name, value, parsed)
             if parsed is not None:
                 values[item.name] = parsed
     return model(**values)
@@ -372,108 +400,6 @@ def _parse_bgm(data: dict[str, object]) -> BGMConfig:
 def get_default_config_path() -> Path:
     """기본 설정 파일 경로 반환."""
     return Path.home() / ".tubearchive" / "config.toml"
-
-
-def _master_config_value(raw: dict[str, object], location: str) -> object:
-    value: object = raw
-    for key in location.split("."):
-        if not isinstance(value, dict):
-            raise ValueError(f"--audio-master: invalid config table for {location}")
-        if key not in value:
-            return None
-        value = value[key]
-    return value
-
-
-def _validate_master_config(raw: dict[str, object]) -> None:
-    """master 충돌 설정의 잘못된 값이 기존 관용 파서에서 사라지지 않게 한다."""
-    bool_fields = (
-        "general.normalize_audio",
-        "general.denoise",
-        "general.trim_silence",
-        "general.stabilize",
-        "general.subtitle_burn",
-        "general.group_sequences",
-        "bgm.bgm_loop",
-        "backup.include_originals",
-        "color_grading.auto_lut",
-        "color_grading.auto_white_balance",
-        "notification.enabled",
-        "notification.macos.enabled",
-        "notification.telegram.enabled",
-        "notification.discord.enabled",
-        "notification.slack.enabled",
-    )
-    string_fields = (
-        "general.audio_master",
-        "general.audio_master_manifest",
-        "general.silence_threshold",
-        "general.output_dir",
-        "bgm.bgm_path",
-        "backup.remote",
-        "archive.destination",
-        "template.intro",
-        "template.outro",
-        "general.subtitle_lang",
-        "watch.log_path",
-    )
-    for location in bool_fields + string_fields:
-        value = _master_config_value(raw, location)
-        if value is None:
-            continue
-        valid = (
-            isinstance(value, bool)
-            if location in bool_fields
-            else (isinstance(value, str) and bool(value.strip()) and "\x00" not in value)
-        )
-        if not valid:
-            raise ValueError(f"--audio-master: invalid config value at {location}")
-    parallel = _master_config_value(raw, "general.parallel")
-    if parallel is not None and (type(parallel) is not int or parallel < 1):
-        raise ValueError("--audio-master: invalid config value at general.parallel")
-    enum_fields = {
-        "general.denoise_level": _LEVELS,
-        "general.stabilize_strength": _LEVELS,
-        "general.stabilize_crop": _CROPS,
-        "general.subtitle_model": _MODELS,
-        "general.subtitle_format": _FORMATS,
-        "archive.policy": _POLICIES,
-    }
-    for location, choices in enum_fields.items():
-        value = _master_config_value(raw, location)
-        if value is not None and (not isinstance(value, str) or value not in choices):
-            raise ValueError(f"--audio-master: invalid config value at {location}")
-    for location, minimum, maximum in (
-        ("general.fade_duration", 0.0, math.inf),
-        ("general.silence_min_duration", 0.0, math.inf),
-        ("bgm.bgm_volume", 0.0, 1.0),
-        ("watch.poll_interval", 0.0, math.inf),
-    ):
-        value = _master_config_value(raw, location)
-        if value is not None and (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not minimum <= value <= min(maximum, sys.float_info.max)
-            or (location in {"general.silence_min_duration", "watch.poll_interval"} and value == 0)
-        ):
-            raise ValueError(f"--audio-master: invalid config value at {location}")
-    for event in ("on_transcode", "on_merge", "on_upload", "on_error"):
-        location = f"hooks.{event}"
-        value = _master_config_value(raw, location)
-        if value is not None and not (
-            (isinstance(value, str) and bool(value.strip()))
-            or (
-                isinstance(value, list)
-                and all(isinstance(item, str) and item.strip() for item in value)
-            )
-        ):
-            raise ValueError(f"--audio-master: invalid config value at {location}")
-    paths = _master_config_value(raw, "watch.paths")
-    if paths is not None and not (
-        isinstance(paths, list)
-        and all(isinstance(path, str) and path.strip() and "\x00" not in path for path in paths)
-    ):
-        raise ValueError("--audio-master: invalid config value at watch.paths")
 
 
 def load_config(
@@ -540,9 +466,7 @@ def load_config(
         and ("audio_master" in section or "audio_master_manifest" in section)
         for section in sections
     )
-    if strict_audio_master or config_master:
-        _validate_master_config(raw)
-    return _parse_section(AppConfig, raw)
+    return _parse_section(AppConfig, raw, master=strict_audio_master or config_master)
 
 
 def _env_values(section: object) -> Iterator[tuple[str, str]]:

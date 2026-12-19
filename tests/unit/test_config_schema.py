@@ -99,3 +99,44 @@ def test_explicit_env_takes_priority_over_config_and_falsy_values_survive(
     assert default.get() is False
     monkeypatch.delenv(config.ENV_NORMALIZE_AUDIO)
     assert config.get_default_normalize_audio() is True
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        'general.output_dir = " "',
+        'archive.policy = "DELETE"',
+        "general.parallel = true",
+        'watch.paths = ["ok", " "]',
+        'hooks.on_merge = ["demo", 5]',
+        'notification.telegram = "invalid"',
+        'notification.macos.enabled = "no"',
+        '[[general]]\naudio_master = "example.wav"',
+    ],
+)
+def test_master_rejects_invalid_options_instead_of_discarding_them(
+    tmp_path: Path, entry: str
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(entry)
+    with pytest.raises(ValueError, match="--audio-master"):
+        config.load_config(path, strict_audio_master=not entry.startswith("[[general]]"))
+
+
+def test_invalid_table_in_regular_mode_preserves_other_sections(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('notification.telegram = "bad"\narchive.policy = "keep"\n')
+    parsed = config.load_config(path)
+    assert parsed.notification.telegram == config.TelegramConfig()
+    assert parsed.archive.policy == "keep"
+    assert "notification.telegram" in caplog.text
+
+
+def test_pcm_leaves_nonconflicting_fields_on_standard_validation(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('youtube.upload_privacy = "bad"\nnotification.macos.sound = 1\n')
+    parsed = config.load_config(path, strict_audio_master=True)
+    assert parsed.youtube.upload_privacy is None
+    assert parsed.notification.macos.sound is None
