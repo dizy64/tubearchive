@@ -503,17 +503,19 @@ class TestMerger:
         assert len(concat_files) == 0
 
     @patch("tubearchive.domain.media.merger.subprocess.run")
+    @pytest.mark.parametrize("returncode", [0, 1])
     def test_merge_failure_raises_error(
         self,
         mock_run: MagicMock,
+        returncode: int,
         merger: Merger,
         tmp_path: Path,
     ) -> None:
-        """병합 실패 시 RuntimeError."""
+        """병합 오류가 stderr에만 기록돼도 실패로 처리한다."""
         mock_run.side_effect = [
             MagicMock(returncode=0, stdout="48000\n"),
             MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=1, stderr="Error: invalid input", stdout=""),
+            MagicMock(returncode=returncode, stderr="Error: invalid input", stdout=""),
         ]
 
         video_paths = [tmp_path / "video1.mp4", tmp_path / "video2.mp4"]
@@ -555,6 +557,17 @@ class TestMerger:
         run.assert_not_called()
         assert result == output_path
         assert output_path.read_bytes() == video_path.read_bytes() == b"fake video content"
+
+    def test_copy_detects_input_alias(self, merger: Merger, tmp_path: Path) -> None:
+        source = tmp_path / "Source.mp4"
+        source.write_bytes(b"original")
+        alias = tmp_path / "source.mp4"
+        if not alias.exists():
+            alias.hardlink_to(source)
+        with pytest.raises(ValueError, match="입력 파일"):
+            merger.merge([source], alias)
+        assert source.samefile(alias)
+        assert source.read_bytes() == b"original"
 
     def test_failed_copy_does_not_replace_previous_output(
         self, merger: Merger, tmp_path: Path

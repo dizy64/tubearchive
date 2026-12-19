@@ -226,14 +226,13 @@ def test_lost_input_after_first_clip_does_not_record_partial_merge(
         assert MergeJobRepository(conn).get_by_output_path(output) is None
 
 
-def test_copy_merge_losing_second_input_keeps_previous_output(
-    e2e_video_dir: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """재인코딩을 건너뛴 경우 concat이 둘째 입력을 열지 못하면 이전 출력을 보존한다."""
-    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
-
+@pytest.fixture
+def copy_source(e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """스트림 복사 조건을 충족하는 HEVC와 48 kHz AAC 입력."""
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
     first = e2e_video_dir / "a.mp4"
-    second = e2e_video_dir / "b.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -242,9 +241,13 @@ def test_copy_merge_losing_second_input_keeps_previous_output(
             "-f",
             "lavfi",
             "-i",
-            "color=blue:s=3840x2160:r=30000/1001,format=yuv420p10le",
-            "-frames:v",
-            "6",
+            "color=blue:s=3840x2160:r=30000/1001:d=1,format=yuv420p10le",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo:d=1",
+            "-c:a",
+            "aac",
             "-c:v",
             "libx265",
             "-preset",
@@ -264,6 +267,29 @@ def test_copy_merge_losing_second_input_keeps_previous_output(
         check=True,
         timeout=30,
     )
+    return first
+
+
+def test_copy_merge_handles_audio_timestamp_overlap(
+    copy_source: Path, e2e_output_dir: Path
+) -> None:
+    """정상 AAC의 경계 타임스탬프를 FFmpeg가 조정해도 두 클립을 모두 병합한다."""
+    from tubearchive.domain.media.merger import Merger
+
+    output = e2e_output_dir / "merged.mp4"
+    Merger(temp_dir=e2e_output_dir).merge([copy_source, copy_source], output)
+    assert get_video_duration(output) == pytest.approx(2, abs=0.1)
+    assert [s["codec_name"] for s in probe_video(output)["streams"]] == ["hevc", "aac"]
+
+
+def test_copy_merge_losing_second_input_keeps_previous_output(
+    copy_source: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재인코딩을 건너뛴 경우 concat이 둘째 입력을 열지 못하면 이전 출력을 보존한다."""
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    first = copy_source
+    second = first.with_name("b.mp4")
     shutil.copyfile(first, second)
     output = e2e_output_dir / "merged.mp4"
     output.write_bytes(b"previous")
@@ -275,9 +301,6 @@ def test_copy_merge_losing_second_input_keeps_previous_output(
         sort_key="name",
         fade_duration=0.0,
     )
-    temp = e2e_db.parent / "work"
-    temp.mkdir()
-    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
 
     def disconnect(event: ProgressEvent) -> None:
         if isinstance(event, FileDoneEvent) and event.filename == second.name and event.success:
@@ -291,6 +314,43 @@ def test_copy_merge_losing_second_input_keeps_previous_output(
     assert list(e2e_output_dir.iterdir()) == [output]
     with database_session() as conn:
         assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+def test_single_copy_rejects_short_read(
+    copy_source: Path, e2e_output_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.app.cli.context import FileDoneEvent, ProgressEvent
+
+    output = e2e_output_dir / "merged.mp4"
+    output.write_bytes(b"previous")
+    args = make_pipeline_args(
+        [copy_source], output, db_path=e2e_db, monkeypatch=monkeypatch, fade_duration=0.0
+    )
+
+    def truncate(event: ProgressEvent) -> None:
+        if isinstance(event, FileDoneEvent) and event.success:
+            with copy_source.open("r+b") as stream:
+                stream.truncate(copy_source.stat().st_size // 2)
+
+    with pytest.raises(OSError, match="크기"):
+        run_pipeline(args, context=PipelineContext(on_progress=truncate))
+    assert output.read_bytes() == b"previous"
+    with database_session() as conn:
+        assert MergeJobRepository(conn).get_by_output_path(output) is None
+
+
+def test_reencoding_cannot_replace_source(
+    e2e_video_dir: Path, e2e_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = create_test_video(e2e_video_dir / "original.mp4", duration=1, width=320, height=180)
+    before = source.read_bytes()
+    args = make_pipeline_args([source], source, db_path=e2e_db, monkeypatch=monkeypatch)
+    temp = e2e_db.parent / "work"
+    temp.mkdir()
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.get_temp_dir", lambda: temp)
+    with pytest.raises(ValueError, match="입력 파일"):
+        run_pipeline(args)
+    assert source.read_bytes() == before
 
 
 def test_truncated_video_is_not_published(

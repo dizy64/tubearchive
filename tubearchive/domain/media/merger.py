@@ -165,8 +165,8 @@ class Merger:
         Returns:
             FFmpeg 명령어 리스트
         """
-        # concat이 뒤쪽 입력을 열지 못한 경우에도 앞 클립만 쓰고 성공할 수 있다.
-        cmd = [self.ffmpeg_path, "-xerror"]
+        # -xerror는 정상 AAC 클립 경계의 DTS 보정까지 실패시켜 오류 수준 로그만 받는다.
+        cmd = [self.ffmpeg_path, "-loglevel", "error", "-nostats"]
 
         cmd.append("-y" if overwrite else "-n")
 
@@ -243,6 +243,8 @@ class Merger:
         video_paths: list[Path],
         output_path: Path,
         overwrite: bool = True,
+        *,
+        source_sizes: dict[Path, int] | None = None,
     ) -> Path:
         """
         영상 병합 실행.
@@ -254,6 +256,7 @@ class Merger:
             video_paths: 병합할 영상 파일 경로 목록
             output_path: 출력 파일 경로
             overwrite: 덮어쓰기 여부
+            source_sizes: 스캔 시 확인한 원본 경로와 바이트 크기
 
         Returns:
             병합된 파일 경로
@@ -267,8 +270,7 @@ class Merger:
 
         if output_path.exists() and not overwrite:
             raise FileExistsError(output_path)
-        if output_path.resolve() in {path.resolve() for path in video_paths}:
-            raise ValueError("출력 경로가 입력 파일과 같습니다.")
+        source_sizes = source_sizes or {}
 
         # FFmpeg와 단일 파일 복사 모두 실패해도 출력 일부가 남을 수 있다.
         # 같은 파일시스템에서 완성된 파일만 공개하고 작업 중인 파일은 스캔에서 제외한다.
@@ -277,10 +279,18 @@ class Merger:
             (staging / SPLIT_PARTS_MARKER).touch()
             candidate = staging / f".merged{output_path.suffix}"
             if len(video_paths) == 1:
-                shutil.copy2(video_paths[0], candidate)
+                source = video_paths[0]
+                shutil.copy2(source, candidate)
+                if source in source_sizes and candidate.stat().st_size != source_sizes[source]:
+                    raise OSError(f"복사한 영상의 크기가 스캔 시점과 다릅니다: {source}")
             else:
                 self._concat(video_paths, candidate)
             if overwrite:
+                # 변환본의 경로는 원본과 다르며 macOS에서는 대소문자가 달라도 같은 파일일 수 있다.
+                if output_path.exists() and any(
+                    output_path.samefile(path) for path in set(video_paths).union(source_sizes)
+                ):
+                    raise ValueError("출력 경로가 입력 파일과 같습니다.")
                 candidate.replace(output_path)
             else:
                 # 검사 이후 다른 작업이 같은 경로를 만든 경우에도 덮어쓰지 않는다.
@@ -307,7 +317,8 @@ class Merger:
                 text=True,
             )
 
-            if result.returncode != 0:
+            # concat은 뒤쪽 입력을 열지 못해도 오류를 stderr에만 남기고 0으로 끝날 수 있다.
+            if result.returncode != 0 or result.stderr.strip():
                 logger.error(f"FFmpeg merge failed: {result.stderr}")
                 raise RuntimeError(f"FFmpeg merge failed: {result.stderr}")
 

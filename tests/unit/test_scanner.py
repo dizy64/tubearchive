@@ -179,6 +179,14 @@ class TestScanner:
         assert alias.name in caplog.text
         assert [item.path for item in scan_videos([alias])] == [other.resolve()]
 
+    def test_link_to_another_file_is_not_a_split_marker(self, tmp_path: Path) -> None:
+        folder = tmp_path / "source"
+        folder.mkdir()
+        video = folder / "clip.mp4"
+        video.touch()
+        (folder / scanner.SPLIT_PARTS_MARKER).symlink_to(video)
+        assert [item.path for item in scan_videos([tmp_path])] == [video.resolve()]
+
     def test_nested_read_error_does_not_yield_partial_input(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

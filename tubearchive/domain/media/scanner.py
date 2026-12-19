@@ -151,7 +151,8 @@ def _scan_directory(directory: Path) -> list[Path]:
             items = list(entries)
         # 자동 생성된 분할 폴더도 직접 지정하면 입력으로 사용할 수 있다.
         if root != directory and any(
-            e.name == SPLIT_PARTS_MARKER and stat.S_ISREG(e.stat().st_mode) for e in items
+            e.name == SPLIT_PARTS_MARKER and stat.S_ISREG(e.stat(follow_symlinks=False).st_mode)
+            for e in items
         ):
             continue
         for entry in items:
