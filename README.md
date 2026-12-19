@@ -577,7 +577,7 @@ tubearchive ~/Videos/  # 4개 파일 동시 처리
 
 ### 설정 파일 (config.toml)
 
-설정은 **CLI 옵션 > 환경변수 > config.toml > 기본값** 순서로 적용합니다. [기본 설정 예시](tubearchive/default_config.toml)에서 사용할 항목의 주석을 해제하세요.
+설정은 **명시한 CLI 옵션 > 선택한 프리셋 > 환경변수 > TOML 기본 설정 > 내장 기본값** 순서로 적용합니다. 프리셋을 선택하지 않으면 기존 우선순위를 유지합니다. [기본 설정 예시](tubearchive/default_config.toml)에서 사용할 항목의 주석을 해제하세요.
 
 ```bash
 # 기본 설정 파일 생성
@@ -638,7 +638,51 @@ tubearchive --config /path/to/config.toml ~/Videos/
 # on_error = "/path/to/error_hook.sh"
 ```
 
-에러 정책: 파일 없음 → 빈 config, TOML 문법 오류 → warning + 빈 config, 타입 오류 → 해당 필드 무시
+### CLI 프리셋
+
+자주 쓰는 옵션을 `~/.tubearchive/config.toml` 또는 `--config`로 지정한 파일에 묶어 두세요.
+
+```toml
+[presets.travel]
+normalize_audio = true
+stabilize = true
+stabilize_strength = "medium"
+auto_lut = true
+thumbnail = true
+
+[presets.vlog]
+normalize_audio = true
+denoise = true
+bgm_path = "~/Music/vlog_bgm.mp3"
+bgm_volume = 0.15
+
+[presets.drone]
+stabilize = true
+stabilize_strength = "heavy"
+timelapse = "5x"
+timelapse_resolution = "1080p"
+```
+
+```bash
+tubearchive --preset-list
+tubearchive --preset-show travel
+tubearchive --preset travel,drone --dry-run ~/Videos/
+tubearchive --preset vlog --bgm-volume 0.3 ~/Videos/
+```
+
+여러 이름을 쉼표로 구분하거나 `--preset`을 반복할 수 있습니다. `travel,drone`은 썸네일 생성을 유지하면서 손떨림 보정 강도를 `heavy`로 바꿉니다. 같은 키는 뒤에 나온 값이 우선하며 `false`와 `0`도 적용합니다. `--no-auto-lut` 같은 명시적인 CLI 옵션은 프리셋보다 우선합니다. 이름을 모르면 `--preset-list`로 확인하세요.
+
+| 묶음 | 지원하는 키 |
+| --- | --- |
+| 처리와 연결 | `parallel`, `group_sequences`, `fade_duration` |
+| 오디오 | `normalize_audio`, `denoise`, `denoise_level`, `bgm_path`, `bgm_volume`, `bgm_loop` |
+| 영상 | `stabilize`, `stabilize_strength`, `stabilize_crop`, `video_denoise`, `video_denoise_level`, `auto_lut`, `auto_white_balance` |
+| 부가 출력 | `thumbnail`, `thumbnail_quality`, `timelapse`, `timelapse_audio`, `timelapse_resolution` |
+
+- 잡음 제거 수준이나 보정 강도·크롭 옵션은 해당 효과를 켭니다. 같은 프리셋에서 효과를 명시적으로 끄면 꺼진 상태가 우선합니다.
+- CLI는 TOML의 프리셋을 읽고 TUI는 `~/.tubearchive/presets/`의 JSON 파일을 사용합니다. 이름이 같아도 서로 덮어쓰거나 대신 불러오지 않습니다.
+- 조회 명령은 `--config`와 함께 쓸 수 있습니다. 사용하려는 프리셋에 지원하지 않는 키나 잘못된 값이 있으면 처리를 시작하지 않습니다. 업로드, 원본 이동, 백업, 알림, 훅은 프리셋에 넣을 수 없습니다. 일반 설정과 명시적인 명령행 옵션은 계속 적용됩니다.
+- PCM 마스터 모드와는 함께 사용할 수 없습니다. 폴더 감시 중 선택한 프리셋 값은 시작 시점에 고정되므로 프리셋 변경을 적용하려면 감시를 다시 시작하세요.
 
 ### 훅 사용
 

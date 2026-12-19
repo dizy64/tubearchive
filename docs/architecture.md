@@ -90,7 +90,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 **domain/media/timelapse.py**: 타임랩스 생성 엔진
 - `TimelapseGenerator`: 배속 조절 타임랩스 영상 생성 (2x ~ 60x)
 - `generate()`: setpts 기반 비디오 배속, atempo 체인 오디오 가속, 해상도 변환
-- `_parse_resolution()`: 프리셋(4k/1080p/720p) 또는 WIDTHxHEIGHT 형식 파싱
+- `TimelapseGenerator.parse_resolution()`: 프리셋(4k/1080p/720p) 또는 WIDTHxHEIGHT 형식 파싱
 - `RESOLUTION_PRESETS`: 해상도 프리셋 매핑
 - 비디오 코덱: libx264 (호환성 우선), CRF 23, yuv420p
 - 오디오: keep_audio=False면 제거(-an), True면 atempo 체인으로 가속 + AAC 128k
@@ -227,6 +227,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `_parse_section()`은 알려진 필드만 읽는다. 일반 모드에서 잘못된 필드는 경고하고 기본값을 유지한다. 필드의 정규화와 허용값 검사는 섹션 경로에 의존하지 않는다. PCM 모드에서 `pcm=True`로 표시한 옵션은 잘못된 입력을 거부한다. `pcm`에 검증 함수를 지정하면 작업자 수, 훅, 감시 경로의 원래 입력도 확인한다.
 - `apply_config_to_env()`는 명시적으로 매핑한 값만 주입한다. 적용할 문자열에 널 문자가 있으면 보관 정책 등 다른 값을 변경하기 전에 중단한다. 기존 환경변수는 빈 문자열도 보존하고 `overwrite=True`일 때만 덮어쓴다. 기기별 LUT·화이트밸런스 매핑과 훅 목록은 설정 객체에서 직접 사용한다.
 - `ConfigDefaults.bind()`는 설정 필드의 환경변수 이름과 타입, 기본값을 기존 `get_default_*` 호출에 연결한다. `get()`은 호출 시점의 문자열을 변환하고 TOML과 같은 범위·허용값 검사를 거친다. 경로 변환과 작업자 수 검증 등 환경변수에만 필요한 처리는 해당 필드에 지정한다. 업로드에 쓸 재생목록은 환경변수에서 쉼표로 나누고 공백과 빈 항목을 제거한다. 설정을 저장할 때는 TOML의 원래 목록을 유지한다. CLI와 TUI는 같은 검증 경로에서 명시한 옵션을 우선 적용한다.
+- `AppConfig.presets`는 이름별 TOML 원문을 보관한다. [CLI 프리셋](../README.md#cli-프리셋)은 `app/cli/presets.py`에서 선택한 항목만 `parse_preset()`으로 검증해 명시적인 CLI 옵션과 합친다. 비활성화한 효과는 `validate_args()`가 환경변수와 구분한다. 프리셋 자체는 환경변수로 내보내지 않는다.
 - `generate_default_config()`는 패키지의 [기본 템플릿](../tubearchive/default_config.toml)을 읽는다. `save_config()`는 기존 문서의 주석과 다른 설정을 유지하며 YouTube 공개 범위와 재생목록을 갱신한다.
 
 **app/queries/project.py**: 프로젝트 관리 CLI 커맨드
