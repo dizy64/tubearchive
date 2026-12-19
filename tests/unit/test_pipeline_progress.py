@@ -361,3 +361,82 @@ def test_transcode_result_preserves_public_constructor(tmp_path: Path) -> None:
     assert by_position.silence_segments == []
     by_name = TranscodeResult(output_path=output, video_id=1, clip_info=clip)
     assert by_position.job_id is by_name.job_id is None
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_probe_error_finishes_started_clip_and_propagates(tmp_path: Path, workers: int) -> None:
+    from tubearchive.app.cli.context import FileDoneEvent, FileStartEvent
+    from tubearchive.app.cli.pipeline import transcode
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+
+    path = tmp_path / "invalid.mov"
+    path.touch()
+    video = _to_video_file(path)
+    events = []
+    context = PipelineContext(on_progress=events.append)
+    error = ValueError("invalid metadata")
+    opts = transcode.TranscodeOptions()
+    with (
+        patch.object(transcode, "Transcoder"),
+        patch.object(transcode, "detect_metadata", side_effect=error),
+        pytest.raises(ValueError) as caught,
+    ):
+        if workers == 1:
+            transcode._transcode_sequential([video], tmp_path, opts, context)
+        else:
+            transcode._transcode_parallel([video], tmp_path, workers, opts, context)
+
+    assert caught.value is error
+    assert events == [FileStartEvent(path.name, 0, 1), FileDoneEvent(path.name, 0, False)]
+
+
+def test_parallel_results_keep_input_order_when_second_clip_finishes_first(tmp_path: Path) -> None:
+    from threading import Event
+
+    from tubearchive.app.cli.context import FileDoneEvent, FileProgressEvent, FileStartEvent
+    from tubearchive.app.cli.pipeline import transcode
+    from tubearchive.app.cli.pipeline.io_utils import _to_video_file
+    from tubearchive.shared.progress import ProgressInfo
+
+    videos = []
+    for folder in ("a", "b"):
+        path = tmp_path / folder / "clip.mov"
+        path.parent.mkdir()
+        path.touch()
+        videos.append(_to_video_file(path))
+
+    second_done = Event()
+    events = []
+
+    def record(event):
+        events.append(event)
+        if isinstance(event, FileDoneEvent) and event.file_index == 1:
+            second_done.set()
+
+    def encode(video, *, progress_info_callback, **kwargs):
+        index = videos.index(video)
+        if index == 0:
+            assert second_done.wait(timeout=5)
+        progress_info_callback(ProgressInfo(50, 2, 4, 24))
+        return video.path.with_suffix(".mp4"), index + 1, None
+
+    with (
+        patch.object(transcode, "Transcoder") as factory,
+        patch.object(transcode, "detect_metadata", return_value=MagicMock(duration_seconds=4)),
+    ):
+        factory.return_value.__enter__.return_value.transcode_video.side_effect = encode
+        results = transcode._transcode_parallel(
+            videos, tmp_path, 2, transcode.TranscodeOptions(), PipelineContext(on_progress=record)
+        )
+
+    assert [result.video_id for result in results] == [1, 2]
+    assert [result.output_path for result in results] == [
+        v.path.with_suffix(".mp4") for v in videos
+    ]
+    assert [e.file_index for e in events if isinstance(e, FileDoneEvent)] == [1, 0]
+    for i in range(2):
+        assert [e for e in events if e.file_index == i] == [
+            FileStartEvent("clip.mov", i, 2),
+            FileProgressEvent("clip.mov", i, ProgressInfo(50, 2, 4, 24)),
+            FileDoneEvent("clip.mov", i, True),
+        ]
