@@ -252,14 +252,12 @@ class TestYouTubeUploader:
 
         uploader = YouTubeUploader(mock_service)
 
-        with patch("tubearchive.infra.youtube.uploader.MediaFileUpload") as mock_media_upload:
-            mock_media_upload.return_value = MagicMock()
-            result = uploader.upload(
-                video_file,
-                title="Test Title",
-                description="Test Description",
-                privacy="unlisted",
-            )
+        result = uploader.upload(
+            video_file,
+            title="Test Title",
+            description="Test Description",
+            privacy="unlisted",
+        )
 
         assert result.video_id == "uploaded_id"
         assert result.title == "Test Title"
@@ -289,31 +287,26 @@ class TestYouTubeUploader:
         def on_progress(percent: int) -> None:
             progress_values.append(percent)
 
-        uploader = YouTubeUploader(mock_service)
+        uploader = YouTubeUploader(mock_service, chunk_mb=32)
 
-        with patch("tubearchive.infra.youtube.uploader.MediaFileUpload") as mock_media_upload:
-            mock_media_upload.return_value = MagicMock()
-            uploader.upload(
-                video_file,
-                title="Test",
-                on_progress=on_progress,
-            )
+        uploader.upload(
+            video_file,
+            title="Test",
+            on_progress=on_progress,
+        )
 
         assert 50 in progress_values
         assert 100 in progress_values
 
-    @pytest.mark.parametrize("response", [{}, {"id": ""}, {"id": "  "}, {"id": None}])
-    def test_upload_rejects_invalid_video_id(self, tmp_path: Path, response: dict) -> None:
+    @pytest.mark.parametrize("response", [[], {}, {"id": ""}, {"id": "  "}, {"id": None}])
+    def test_upload_rejects_invalid_video_id(self, tmp_path: Path, response: object) -> None:
         from tubearchive.infra.youtube.uploader import YouTubeUploader, YouTubeUploadError
 
         video = tmp_path / "video.mp4"
         video.touch()
         service = MagicMock()
         service.videos.return_value.insert.return_value.next_chunk.return_value = (None, response)
-        with (
-            patch("tubearchive.infra.youtube.uploader.MediaFileUpload"),
-            pytest.raises(YouTubeUploadError, match="ID"),
-        ):
+        with pytest.raises(YouTubeUploadError, match="ID"):
             YouTubeUploader(service).upload(video, title="공연")
 
     def test_upload_with_default_privacy(self, tmp_path: Path) -> None:
@@ -330,9 +323,7 @@ class TestYouTubeUploader:
 
         uploader = YouTubeUploader(mock_service)
 
-        with patch("tubearchive.infra.youtube.uploader.MediaFileUpload") as mock_media_upload:
-            mock_media_upload.return_value = MagicMock()
-            uploader.upload(video_file, title="Test")
+        uploader.upload(video_file, title="Test")
 
         # insert 호출 시 body의 status.privacyStatus 확인
         call_args = mock_service.videos.return_value.insert.call_args
@@ -585,10 +576,8 @@ class TestYouTubeUploadError:
 
         uploader = YouTubeUploader(mock_service)
 
-        with patch("tubearchive.infra.youtube.uploader.MediaFileUpload") as mock_media_upload:
-            mock_media_upload.return_value = MagicMock()
-            with pytest.raises(YouTubeUploadError) as exc_info:
-                uploader.upload(video_file, title="Test")
+        with pytest.raises(YouTubeUploadError) as exc_info:
+            uploader.upload(video_file, title="Test")
 
         assert "quota" in str(exc_info.value).lower() or "403" in str(exc_info.value)
 
@@ -1061,14 +1050,12 @@ class TestScheduleUpload:
 
         uploader = YouTubeUploader(mock_service)
 
-        with patch("tubearchive.infra.youtube.uploader.MediaFileUpload") as mock_media_upload:
-            mock_media_upload.return_value = MagicMock()
-            uploader.upload(
-                video_file,
-                title="Test",
-                privacy="unlisted",
-                publish_at="2050-12-31T18:00:00+09:00",
-            )
+        uploader.upload(
+            video_file,
+            title="Test",
+            privacy="unlisted",
+            publish_at="2050-12-31T18:00:00+09:00",
+        )
 
         # insert 호출 시 body 확인
         call_args = mock_service.videos.return_value.insert.call_args

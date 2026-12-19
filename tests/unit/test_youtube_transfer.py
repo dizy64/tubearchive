@@ -1,0 +1,199 @@
+"""YouTube 업로드 전송 방식과 실제 Google 클라이언트의 재개 동작."""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+from googleapiclient.discovery import build
+from httplib2 import Response
+
+from tubearchive.app.cli.parser import create_parser
+from tubearchive.config import (
+    ENV_UPLOAD_CHUNK_MB,
+    ConfigDefaults,
+    UploadChunk,
+    YouTubeConfig,
+    apply_config_to_env,
+    load_config,
+)
+from tubearchive.infra.youtube.uploader import YouTubeUploader, YouTubeUploadError, get_chunk_size
+
+
+def test_chunk_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENV_UPLOAD_CHUNK_MB, raising=False)
+    assert get_chunk_size() == 32 * 1024**2
+    config = tmp_path / "config.toml"
+    config.write_text('[youtube]\nupload_chunk_mb = "single"\n')
+    with patch.dict("os.environ"):
+        apply_config_to_env(load_config(config))
+        assert get_chunk_size() == -1
+        assert get_chunk_size(64) == 64 * 1024**2
+        os.environ[ENV_UPLOAD_CHUNK_MB] = "256"
+        apply_config_to_env(load_config(config))
+        assert get_chunk_size() == 256 * 1024**2
+        args = create_parser().parse_args(["--upload-chunk", "single"])
+        assert get_chunk_size(args.upload_chunk) == -1
+
+
+@pytest.mark.parametrize("value", ["single", 256, "256", "singel", True, 512])
+def test_upload_chunk_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    import json
+
+    config = tmp_path / "config.toml"
+    config.write_text(f"youtube.upload_chunk_mb = {json.dumps(value)}")
+    expected = value if value in ("single", 256) else None
+    assert load_config(config).youtube.upload_chunk_mb == expected
+    monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, str(value))
+    read = ConfigDefaults[UploadChunk | None].bind(YouTubeConfig, "upload_chunk_mb")
+    assert read() == (256 if value == "256" else expected)
+
+
+def test_chunk_cli_invalid() -> None:
+    with pytest.raises(SystemExit):
+        create_parser().parse_args(["--upload-chunk", "singel"])
+
+
+@pytest.mark.parametrize("failure", [None, "503", "disconnect"])
+def test_single_stream(tmp_path: Path, failure: str | None) -> None:
+    """실제 next_chunk()가 오류 뒤 서버가 받은 바이트 다음부터 전송한다."""
+    video = tmp_path / "video.mp4"
+    original = bytes(range(251)) * 5000
+    video.write_bytes(original)
+    received = bytearray()
+    progress: list[int] = []
+    ranges: list[str] = []
+    session = "https://example.invalid/session"
+    offset = 3 * 256 * 1024
+
+    def respond(uri, method, body=None, headers=None, **kwargs):
+        if method == "POST":
+            return Response({"status": 200, "location": session}), b""
+        assert uri == session and method == "PUT"
+        ranges.append(headers["Content-Range"])
+        if body is None:
+            return Response({"status": 308, "range": f"bytes=0-{offset - 1}"}), b""
+        assert int(headers["Content-Length"]) == len(original) - len(received)
+        while block := body.read(8192):
+            received.extend(block)
+            if failure and len(ranges) == 1 and len(received) == offset + 8192:
+                # 마지막 블록은 클라이언트가 읽었지만 서버가 저장하지 못했다.
+                del received[offset:]
+                if failure == "disconnect":
+                    raise ConnectionResetError
+                return Response({"status": 503}), b""
+        assert any(0 < pct < 100 for pct in progress)
+        assert 100 not in progress
+        return Response({"status": 200}), b'{"id": "video-id"}'
+
+    service = build("youtube", "v3", http=SimpleNamespace(request=respond), static_discovery=True)
+    with patch("tubearchive.infra.youtube.uploader.sleep"):
+        result = YouTubeUploader(service, chunk_mb="single").upload(
+            video, "공연", on_progress=progress.append
+        )
+    size = len(original)
+    expected = [f"bytes 0-{size - 1}/{size}"]
+    if failure:
+        expected.extend([f"bytes */{size}", f"bytes {offset}-{size - 1}/{size}"])
+    assert ranges == expected
+    assert received == original
+    assert progress[0] == 0 and progress[-2:] == [99, 100]
+    assert progress == sorted(set(progress))
+    assert result.video_id == "video-id"
+    assert "단일 요청" in result.transfer_summary
+
+
+def test_missing_id_does_not_report_success(tmp_path: Path) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"test")
+    progress: list[int] = []
+    service = MagicMock()
+    service.videos.return_value.insert.return_value.next_chunk.return_value = (None, {})
+    with pytest.raises(YouTubeUploadError, match="ID"):
+        YouTubeUploader(service).upload(video, "공연", on_progress=progress.append)
+    assert 100 not in progress
+
+
+def test_transfer_summary(tmp_path: Path) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x" * 1_000_000)
+    service = MagicMock()
+    service.videos.return_value.insert.return_value.next_chunk.return_value = (None, {"id": "ok"})
+    with patch("tubearchive.infra.youtube.uploader.monotonic", side_effect=[10.0, 12.0]):
+        result = YouTubeUploader(service, chunk_mb=64).upload(video, "공연")
+    assert "4.0 Mbps" in result.transfer_summary
+    assert "64 MiB" in result.transfer_summary
+    assert "2.0초" in result.transfer_summary
+
+
+def test_repeated_disconnect_is_bounded(tmp_path: Path) -> None:
+    from tubearchive.infra.youtube.uploader import MAX_RETRIES
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"test")
+    service = MagicMock()
+    request = service.videos.return_value.insert.return_value
+    request.resumable_uri = "https://example.invalid/session"
+    request.next_chunk.side_effect = TimeoutError()
+    with (
+        patch("tubearchive.infra.youtube.uploader.sleep") as pause,
+        pytest.raises(YouTubeUploadError, match="Max retries"),
+    ):
+        YouTubeUploader(service, chunk_mb="single").upload(video, "공연")
+    assert request.next_chunk.call_count == MAX_RETRIES + 1
+    assert pause.call_count == MAX_RETRIES
+    service.videos.return_value.insert.assert_called_once()
+
+
+@pytest.mark.parametrize(("value", "expected"), [("single", 1_234_567), ("1", 1024**2)])
+def test_media_without_callback(tmp_path: Path, value: str, expected: int) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x" * 1_234_567)
+    service = MagicMock()
+    insert = service.videos.return_value.insert
+    insert.return_value.next_chunk.return_value = (None, {"id": "ok"})
+    args = create_parser().parse_args(["--upload-chunk", value])
+    YouTubeUploader(service, chunk_mb=args.upload_chunk).upload(video, "공연")
+    media = insert.call_args.kwargs["media_body"]
+    assert media.resumable()
+    assert media.chunksize() == expected
+    assert media.stream().closed
+
+
+def test_single_incomplete_response_cannot_loop_forever(tmp_path: Path) -> None:
+    from tubearchive.infra.youtube.uploader import MAX_RETRIES
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"test")
+    service = MagicMock()
+    request = service.videos.return_value.insert.return_value
+    request.next_chunk.side_effect = [(MagicMock(), None)] * (MAX_RETRIES + 1)
+    with (
+        patch("tubearchive.infra.youtube.uploader.sleep"),
+        pytest.raises(YouTubeUploadError, match="308"),
+    ):
+        YouTubeUploader(service, chunk_mb="single").upload(video, "공연")
+
+
+def test_cli_single_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from tubearchive.app.cli.upload import upload_to_youtube
+    from tubearchive.infra.youtube.uploader import UploadValidation
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x" * 1_000_000)
+    service = MagicMock()
+    service.videos.return_value.insert.return_value.next_chunk.return_value = (None, {"id": "ok"})
+    with (
+        patch("tubearchive.infra.youtube.auth.check_auth_status"),
+        patch("tubearchive.infra.youtube.auth.get_authenticated_service", return_value=service),
+        patch(
+            "tubearchive.infra.youtube.uploader.validate_upload",
+            return_value=UploadValidation(True, video.stat().st_size, 30, [], []),
+        ),
+        patch("tubearchive.infra.youtube.uploader.monotonic", side_effect=[10.0, 12.0]),
+    ):
+        assert upload_to_youtube(video, chunk_mb="single") == "ok"
+    assert "단일 요청 · 2.0초 · 평균 4.0 Mbps" in capsys.readouterr().out

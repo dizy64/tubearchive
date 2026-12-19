@@ -490,6 +490,8 @@ class YouTubePane(Widget):
             )
 
             append("[green bold]✅ 업로드 완료![/]")
+            if result.transfer_summary:
+                append(result.transfer_summary)
             append(f"[link={result.url}]{result.url}[/link]")
 
             if playlist_ids:

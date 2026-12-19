@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast, get_args, get_origin, get_type_hints
+from typing import Any, Literal, cast, get_args, get_origin, get_type_hints
 
 from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 
@@ -141,6 +141,7 @@ def _setting[T](
     env: str | None = None,
     *,
     choices: tuple[str, ...] = (),
+    int_keywords: tuple[str, ...] = (),
     minimum: int | None = None,
     maximum: int | None = None,
     positive: bool = False,
@@ -158,6 +159,7 @@ def _setting[T](
         metadata={
             "env": env,
             "choices": choices,
+            "int_keywords": int_keywords,
             "minimum": minimum,
             "maximum": maximum,
             "positive": positive,
@@ -212,12 +214,17 @@ class BGMConfig:
     bgm_loop: bool | None = _setting(None, ENV_BGM_LOOP, fallback=False, pcm=True)
 
 
+type UploadChunk = int | Literal["single"]
+
+
 @dataclass(frozen=True)
 class YouTubeConfig:
     client_secrets: str | None = _setting(None, ENV_YOUTUBE_CLIENT_SECRETS)
     token: str | None = _setting(None, ENV_YOUTUBE_TOKEN)
     playlist: list[str] = field(default_factory=list, metadata={"env": ENV_YOUTUBE_PLAYLIST})
-    upload_chunk_mb: int | None = _setting(None, ENV_UPLOAD_CHUNK_MB, minimum=1, maximum=256)
+    upload_chunk_mb: int | Literal["single"] | None = _setting(
+        None, ENV_UPLOAD_CHUNK_MB, minimum=1, maximum=256, int_keywords=("single",)
+    )
     upload_privacy: str | None = _setting(None, choices=("public", "unlisted", "private"))
 
 
@@ -389,6 +396,8 @@ def _parse_value(name: str, raw: object, kind: type[object], spec: Mapping[str, 
         return tuple(items) if kind is tuple and items is not None else items
     if kind is dict:
         return _device_map(name, raw, spec.get("value_choices", ()))
+    if kind is int and isinstance(raw, str) and raw in spec.get("int_keywords", ()):
+        return raw
     if kind is float and isinstance(raw, (int, float)) and not isinstance(raw, bool):
         if not -sys.float_info.max <= raw <= sys.float_info.max:
             logger.warning("config: %s 범위 초과", name)
@@ -606,7 +615,7 @@ class ConfigDefaults[T]:
             value: object = raw
             if self.kind is bool:
                 value = parse_env_bool(raw)
-            elif self.kind is int:
+            elif self.kind is int and raw not in self.spec.get("int_keywords", ()):
                 value = int(raw)
             elif self.kind is float:
                 value = float(raw)

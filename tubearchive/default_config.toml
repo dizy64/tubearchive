@@ -35,7 +35,7 @@
 # client_secrets = "~/.tubearchive/client_secrets.json"
 # token = "~/.tubearchive/youtube_token.json"
 # playlist = ["PLxxxxxxxx"]
-# upload_chunk_mb = 32                      # 1-256 (TUBEARCHIVE_UPLOAD_CHUNK_MB)
+# upload_chunk_mb = 32                      # 1-256 MiB 또는 "single" (TUBEARCHIVE_UPLOAD_CHUNK_MB)
 # upload_privacy = "unlisted"               # public/unlisted/private
 
 [archive]

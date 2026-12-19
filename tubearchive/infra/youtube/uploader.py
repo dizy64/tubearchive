@@ -1,21 +1,24 @@
 """YouTube Resumable Upload API를 통한 영상 업로드.
 
-청크 단위 업로드(resumable upload)를 지원하며,
+단일 요청과 청크 단위 전송 모두 재개 가능한 업로드 세션을 사용하며,
 업로드 전 파일 크기·길이 검증을 수행한다.
 """
 
+import io
 import logging
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Buffer, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
+from tubearchive.config import ENV_UPLOAD_CHUNK_MB, UploadChunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
 
 if TYPE_CHECKING:
@@ -32,11 +35,8 @@ YOUTUBE_MAX_DURATION_HOURS = 12
 YOUTUBE_MAX_FILE_SIZE_BYTES = YOUTUBE_MAX_FILE_SIZE_GB * 1024 * 1024 * 1024
 YOUTUBE_MAX_DURATION_SECONDS = YOUTUBE_MAX_DURATION_HOURS * 60 * 60
 
-# 업로드 청크 크기 설정
-# - 환경변수: TUBEARCHIVE_UPLOAD_CHUNK_MB (MB 단위, 1-256)
-# - 기본값: 32MB (고속 네트워크용)
-# - YouTube API 최대: 256MB
-ENV_UPLOAD_CHUNK_MB = "TUBEARCHIVE_UPLOAD_CHUNK_MB"
+# 숫자 범위는 TubeArchive의 설정 정책이다. -1은 내부에서만 쓰는 단일 요청 표시다.
+SINGLE_REQUEST = -1
 DEFAULT_CHUNK_MB = 32
 MIN_CHUNK_MB = 1
 MAX_CHUNK_MB = 256
@@ -89,20 +89,24 @@ def sanitize_description(description: str) -> str:
     return truncated + truncation_marker
 
 
-def get_chunk_size(chunk_mb: int | None = None) -> int:
+def get_chunk_size(chunk_mb: UploadChunk | None = None) -> int:
     """
     청크 크기 결정 (바이트 단위).
 
     우선순위: 인자 > 환경변수 > 기본값
 
     Args:
-        chunk_mb: MB 단위 청크 크기 (None이면 환경변수/기본값 사용)
+        chunk_mb: 청크 크기(MiB) 또는 single (None이면 환경변수/기본값 사용)
 
     Returns:
-        바이트 단위 청크 크기
+        바이트 단위 청크 크기 또는 단일 요청을 의미하는 -1
     """
+    if chunk_mb == "single":
+        return SINGLE_REQUEST
     if chunk_mb is None:
         env_val = os.environ.get(ENV_UPLOAD_CHUNK_MB)
+        if env_val == "single":
+            return SINGLE_REQUEST
         if env_val:
             try:
                 chunk_mb = int(env_val)
@@ -114,10 +118,10 @@ def get_chunk_size(chunk_mb: int | None = None) -> int:
 
     # 범위 제한
     if chunk_mb < MIN_CHUNK_MB:
-        logger.warning(f"Chunk size {chunk_mb}MB too small, using {MIN_CHUNK_MB}MB")
+        logger.warning(f"Chunk size {chunk_mb} MiB too small, using {MIN_CHUNK_MB} MiB")
         chunk_mb = MIN_CHUNK_MB
     elif chunk_mb > MAX_CHUNK_MB:
-        logger.warning(f"Chunk size {chunk_mb}MB too large, using {MAX_CHUNK_MB}MB")
+        logger.warning(f"Chunk size {chunk_mb} MiB too large, using {MAX_CHUNK_MB} MiB")
         chunk_mb = MAX_CHUNK_MB
 
     return chunk_mb * 1024 * 1024
@@ -282,6 +286,7 @@ class UploadResult:
     url: str
     title: str
     scheduled_publish_at: str | None = None
+    transfer_summary: str = ""
 
     @classmethod
     def from_video_id(
@@ -306,19 +311,39 @@ class UploadResult:
         )
 
 
+class _ProgressFile(io.FileIO):
+    """단일 PUT 도중 서버의 중간 응답이 없으므로 읽은 위치로 진행률을 추정한다."""
+
+    def __init__(self, path: Path, on_progress: Callable[[int], None]) -> None:
+        super().__init__(path, "rb")
+        self._size = os.fstat(self.fileno()).st_size
+        self._on_progress = on_progress
+        self._last_percent = 0
+
+    def readinto(self, buffer: Buffer, /) -> int | None:
+        count = super().readinto(buffer)
+        if count and self._size:
+            # 재개 시 이미 표시한 구간을 다시 읽을 수 있다. 완료는 영상 ID 확인 후 알린다.
+            percent = min(99, self.tell() * 100 // self._size)
+            if percent > self._last_percent:
+                self._last_percent = percent
+                self._on_progress(percent)
+        return count
+
+
 class YouTubeUploader:
     """YouTube Resumable Upload 클라이언트.
 
-    인증된 YouTube API 서비스를 받아 청크 단위로 영상을 업로드한다.
+    인증된 YouTube API 서비스를 받아 영상을 스트리밍한다.
     """
 
-    def __init__(self, service: YouTubeResource, chunk_mb: int | None = None) -> None:
+    def __init__(self, service: YouTubeResource, chunk_mb: UploadChunk | None = None) -> None:
         """
         초기화.
 
         Args:
             service: 인증된 YouTube API 서비스
-            chunk_mb: 업로드 청크 크기 (MB, None이면 환경변수/기본값)
+            chunk_mb: 청크 크기(MiB) 또는 single (None이면 환경변수/기본값)
         """
         self.service = service
         self.chunk_size = get_chunk_size(chunk_mb)
@@ -391,30 +416,44 @@ class YouTubeUploader:
             "status": status,
         }
 
-        # 미디어 파일 설정 (resumable upload)
-        chunk_mb = self.chunk_size // (1024 * 1024)
-        logger.info(f"  Chunk size: {chunk_mb}MB")
-        media = MediaFileUpload(
-            str(file_path),
-            chunksize=self.chunk_size,
-            resumable=True,
-            mimetype="video/*",
+        single = self.chunk_size == SINGLE_REQUEST
+        mode = "단일 요청" if single else f"{self.chunk_size // (1024 * 1024)} MiB 청크"
+        logger.info("YouTube 전송 방식: %s", mode)
+        # 소켓 쓰기마다 위치를 조회하지 않고 읽기 버퍼를 채울 때만 진행률을 계산한다.
+        stream = (
+            io.BufferedReader(_ProgressFile(file_path, on_progress), buffer_size=256 * 1024)
+            if single and on_progress
+            else file_path.open("rb")
         )
-
-        # 업로드 요청 생성
-        request = self.service.videos().insert(
-            part="snippet,status",
-            body=body,
-            media_body=media,
-        )
-
-        # 업로드 실행
-        response = self._execute_upload(request, on_progress)
+        with stream:
+            file_size = os.fstat(stream.fileno()).st_size
+            # google-api-python-client 2.204.1의 chunksize=-1 경로는 재개 위치를
+            # Content-Length에서 두 번 뺀다. 재개 테스트 통과 전에는 -1을 직접 넘기지 않는다.
+            media = MediaIoBaseUpload(
+                stream,
+                mimetype="video/*",
+                chunksize=max(1, file_size) if single else self.chunk_size,
+                resumable=True,
+            )
+            request = self.service.videos().insert(
+                part="snippet,status",
+                body=body,
+                media_body=media,
+            )
+            started = monotonic()
+            response = self._execute_upload(request, on_progress)
+            elapsed = monotonic() - started
 
         video_id = response.get("id")
         if not isinstance(video_id, str) or not video_id.strip():
             raise YouTubeUploadError("YouTube 응답에서 영상 ID를 확인할 수 없습니다.")
+        if on_progress:
+            on_progress(100)
         result = UploadResult.from_video_id(video_id, title, publish_at)
+        if elapsed > 0:
+            mbps = file_size * 8 / elapsed / 1_000_000
+            result.transfer_summary = f"{mode} · {elapsed:.1f}초 · 평균 {mbps:.1f} Mbps"
+            logger.info("%s", result.transfer_summary)
 
         logger.info(f"Upload complete: {result.url}")
         if publish_at:
@@ -529,44 +568,39 @@ class YouTubeUploader:
         Raises:
             YouTubeUploadError: 업로드 실패 시
         """
-        response: dict[str, Any] | None = None
         retries = 0
-
-        # 시작 시 0% 표시
         if on_progress:
             on_progress(0)
 
-        while response is None:
+        while True:
+            cause: Exception | None = None
             try:
                 status, response = request.next_chunk()
-
-                if status is not None:
-                    progress_percent = int(status.progress() * 100)
-                    logger.debug(f"Upload progress: {progress_percent}%")
-                    if on_progress:
-                        on_progress(progress_percent)
-                elif response is None:
-                    # 청크 전송 중이지만 status가 None인 경우
-                    logger.debug("Uploading chunk...")
-
-            except HttpError as e:
-                if e.resp.status in RETRIABLE_STATUS_CODES:
-                    retries += 1
-                    if retries > MAX_RETRIES:
-                        raise YouTubeUploadError(
-                            f"Max retries exceeded: {e.resp.status} {e.resp.reason}"
-                        ) from e
-                    logger.warning(
-                        f"Retriable error {e.resp.status}, retry {retries}/{MAX_RETRIES}"
-                    )
+            except HttpError as exc:
+                reason = f"{exc.resp.status} {exc.resp.reason}"
+                if exc.resp.status not in RETRIABLE_STATUS_CODES:
+                    raise YouTubeUploadError(f"Upload failed: {reason}") from exc
+                cause = exc
+            except (ConnectionError, TimeoutError) as exc:
+                # 기존 세션에서만 클라이언트가 서버의 수신 위치를 확인할 수 있다.
+                if not request.resumable_uri:
+                    raise
+                reason = type(exc).__name__
+                cause = exc
+            else:
+                if response is not None:
+                    if not isinstance(response, dict):
+                        raise YouTubeUploadError("YouTube 응답에서 영상 ID를 확인할 수 없습니다.")
+                    return response
+                if self.chunk_size != SINGLE_REQUEST:
+                    if status is not None and on_progress:
+                        on_progress(min(99, int(status.progress() * 100)))
                     continue
-                else:
-                    raise YouTubeUploadError(
-                        f"Upload failed: {e.resp.status} {e.resp.reason}"
-                    ) from e
+                # 단일 요청은 남은 본문 전체를 보냈으므로 308도 재시도에 포함한다.
+                reason = "308 Resume Incomplete"
 
-        # 완료 콜백
-        if on_progress:
-            on_progress(100)
-
-        return response
+            retries += 1
+            if retries > MAX_RETRIES:
+                raise YouTubeUploadError(f"Max retries exceeded: {reason}") from cause
+            logger.warning("Retriable error %s, retry %d/%d", reason, retries, MAX_RETRIES)
+            sleep(min(2 ** (retries - 1), 16))
