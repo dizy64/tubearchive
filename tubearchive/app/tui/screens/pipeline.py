@@ -98,7 +98,9 @@ class _PipelinePrompt(ModalScreen[str | None]):
         border: round $accent; background: $surface; padding: 1 2; overflow-y: auto;
     }
     _PipelinePrompt VerticalScroll { height: auto; max-height: 50vh; }
+    _PipelinePrompt Label { width: 1fr; }
     """
+    AUTO_FOCUS = "Input"
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "취소")]
 
     def __init__(self, message: str) -> None:
@@ -107,7 +109,7 @@ class _PipelinePrompt(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            with VerticalScroll(can_focus=False):
+            with VerticalScroll():
                 yield Label(self.message, markup=False)
             yield Input(placeholder="입력 후 Enter · Esc로 작업 취소")
 

@@ -710,3 +710,28 @@ async def test_rerun_returns_to_options_before_submitting_again(tmp_path: Path) 
             launch.assert_not_called()
         assert pane.query_one("#pipeline-body").display
         assert not pane.query_one("#pipeline-progress").display
+
+
+@pytest.mark.asyncio
+async def test_pipeline_prompt_scrolls_without_hiding_input() -> None:
+    from textual.app import App
+    from textual.containers import VerticalScroll
+    from textual.widgets import Input, Label
+
+    from tubearchive.app.tui.screens.pipeline import _PipelinePrompt
+
+    app = App()
+    async with app.run_test(size=(80, 24)) as pilot:
+        answers = []
+        names = "\n".join(f"{i}. {'A' * 69}{i}.mov" for i in range(1, 21))
+        form = _PipelinePrompt(names)
+        await app.push_screen(form, answers.append)
+        await pilot.pause()
+        listing = form.query_one(VerticalScroll)
+        field = form.query_one(Input)
+        assert field.has_focus and field.region.bottom <= 24
+        await pilot.press("tab", "end")
+        assert listing.scroll_y > 0
+        assert form.query_one(Label).region.height >= 2 * len(names.splitlines())
+        await pilot.press("tab", "d", "o", "n", "e", "enter")
+        assert answers == ["done"]
