@@ -17,8 +17,9 @@ VideoToolbox 하드웨어 가속을 우선 사용하고, 실패 시 libx265로 �
 """
 
 import logging
-from collections.abc import Callable
-from contextlib import nullcontext
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from tubearchive.domain.media.analyzers import SilenceAnalyzer, VidstabAnalyzer
@@ -188,6 +189,20 @@ class Transcoder:
         if existing:
             return int(existing["id"])
         return self.video_repo.insert(video_file, metadata)
+
+    @contextmanager
+    def _transcode_job(self, video_id: int, output_path: Path) -> Iterator[int]:
+        """필터 준비부터 마지막 시도까지 처리한다. 사용자 중단은 재개할 수 있게 둔다."""
+        job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
+        try:
+            yield job_id
+        except Exception as exc:
+            try:
+                self.job_repo.mark_failed(job_id, str(exc), expected_path=output_path)
+            except sqlite3.Error:
+                logger.error("Could not record failure for transcoding job %s", job_id)
+            raise
+        self.job_repo.mark_completed(job_id, output_path)
 
     def _build_transcode_cmd(
         self,
@@ -398,13 +413,11 @@ class Transcoder:
             return existing_path, video_id, None
 
         output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
-        job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
-
-        resolved_external_audio_path = external_audio_path
-        resolved_external_audio_offset = external_audio_offset
-        resolved_external_audio_tempo = 1.0
-        if resolved_external_audio_path is None and external_audio_dir is not None:
-            try:
+        with self._transcode_job(video_id, output_path) as job_id:
+            resolved_external_audio_path = external_audio_path
+            resolved_external_audio_offset = external_audio_offset
+            resolved_external_audio_tempo = 1.0
+            if resolved_external_audio_path is None and external_audio_dir is not None:
                 selected_audio = select_external_audio_candidate(
                     external_audio_dir,
                     video_creation_time=video_file.creation_time,
@@ -421,13 +434,9 @@ class Transcoder:
                     selected_audio.duration_delta_seconds,
                     selected_audio.mtime_delta_seconds,
                 )
-            except AudioSyncError as e:
-                self.job_repo.mark_failed(job_id, str(e))
-                raise
-        if resolved_external_audio_path is not None:
-            logger.info("Using external audio: %s", resolved_external_audio_path)
-            if sync_audio_clap:
-                try:
+            if resolved_external_audio_path is not None:
+                logger.info("Using external audio: %s", resolved_external_audio_path)
+                if sync_audio_clap:
                     if external_audio_drift_correction:
                         try:
                             drift_result = calculate_clap_sync_drift(
@@ -499,145 +508,144 @@ class Transcoder:
                             sync_result.reference_time_seconds,
                             sync_result.external_time_seconds,
                         )
-                except AudioSyncError as e:
-                    self.job_repo.mark_failed(job_id, str(e))
-                    raise
-            logger.info(
-                "External audio report: source=%s mode=%s offset=%.3fs tempo=%.6f",
-                resolved_external_audio_path,
-                external_audio_mode,
-                resolved_external_audio_offset,
-                resolved_external_audio_tempo,
-            )
-
-        audio_analysis_path = resolved_external_audio_path or video_file.path
-        has_processing_audio = metadata.has_audio or resolved_external_audio_path is not None
-        # 5.5 무음 구간 분석 (활성화된 경우)
-        silence_segments: list[SilenceSegment] | None = None
-        silence_remove_filter = ""
-        if trim_silence and not has_processing_audio:
-            logger.info("No audio stream, skipping silence analysis")
-        elif trim_silence:
-            try:
-                silence_segments = SilenceAnalyzer(self.executor).analyze(
-                    audio_analysis_path,
-                    threshold=silence_threshold,
-                    min_duration=silence_min_duration,
+                logger.info(
+                    "External audio report: source=%s mode=%s offset=%.3fs tempo=%.6f",
+                    resolved_external_audio_path,
+                    external_audio_mode,
+                    resolved_external_audio_offset,
+                    resolved_external_audio_tempo,
                 )
-                if silence_segments:
-                    silence_remove_filter = create_silence_remove_filter(
+
+            audio_analysis_path = resolved_external_audio_path or video_file.path
+            has_processing_audio = metadata.has_audio or resolved_external_audio_path is not None
+            # 5.5 무음 구간 분석 (활성화된 경우)
+            silence_segments: list[SilenceSegment] | None = None
+            silence_remove_filter = ""
+            if trim_silence and not has_processing_audio:
+                logger.info("No audio stream, skipping silence analysis")
+            elif trim_silence:
+                try:
+                    silence_segments = SilenceAnalyzer(self.executor).analyze(
+                        audio_analysis_path,
                         threshold=silence_threshold,
                         min_duration=silence_min_duration,
-                        trim_start=True,
-                        trim_end=True,
                     )
-                    logger.info(f"Found {len(silence_segments)} silence segments, will trim")
-            except (FFmpegError, ValueError) as e:
-                logger.warning(f"Silence analysis failed, skipping trim: {e}")
+                    if silence_segments:
+                        silence_remove_filter = create_silence_remove_filter(
+                            threshold=silence_threshold,
+                            min_duration=silence_min_duration,
+                            trim_start=True,
+                            trim_end=True,
+                        )
+                        logger.info(f"Found {len(silence_segments)} silence segments, will trim")
+                except (FFmpegError, ValueError) as e:
+                    logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
-        # 5.8 LUT 해석 (lut_path 직접 지정 > auto_lut 매칭)
-        resolved_lut: str | None = lut_path
-        if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
-            resolved_lut = _resolve_auto_lut(metadata.device_model, device_luts)
-            if resolved_lut:
-                logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
+            # 5.8 LUT 해석 (lut_path 직접 지정 > auto_lut 매칭)
+            resolved_lut: str | None = lut_path
+            if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
+                resolved_lut = _resolve_auto_lut(metadata.device_model, device_luts)
+                if resolved_lut:
+                    logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
 
-        # 5.9 WB 해석 (wb_kelvin 직접 지정 > auto_white_balance 매칭)
-        resolved_wb_kelvin: int | None = wb_kelvin
-        if resolved_wb_kelvin is None and auto_white_balance and metadata.device_model:
-            from tubearchive.infra.ffmpeg.constants import WB_DEVICE_DEFAULTS
+            # 5.9 WB 해석 (wb_kelvin 직접 지정 > auto_white_balance 매칭)
+            resolved_wb_kelvin: int | None = wb_kelvin
+            if resolved_wb_kelvin is None and auto_white_balance and metadata.device_model:
+                from tubearchive.infra.ffmpeg.constants import WB_DEVICE_DEFAULTS
 
-            effective_device_wb = device_wb if device_wb else dict(WB_DEVICE_DEFAULTS)
-            resolved_wb_kelvin = _resolve_auto_wb(metadata.device_model, effective_device_wb)
-            if resolved_wb_kelvin is not None:
-                logger.info(
-                    "Auto-WB matched: %dK for %s", resolved_wb_kelvin, metadata.device_model
+                effective_device_wb = device_wb if device_wb else dict(WB_DEVICE_DEFAULTS)
+                resolved_wb_kelvin = _resolve_auto_wb(metadata.device_model, effective_device_wb)
+                if resolved_wb_kelvin is not None:
+                    logger.info(
+                        "Auto-WB matched: %dK for %s", resolved_wb_kelvin, metadata.device_model
+                    )
+
+            def _build_filters(stabilize_filter: str, include_watermark: bool) -> tuple[str, str]:
+                return create_combined_filter(
+                    source_width=metadata.width,
+                    source_height=metadata.height,
+                    total_duration=metadata.duration_seconds,
+                    is_portrait=metadata.is_portrait,
+                    target_width=target_width,
+                    target_height=target_height,
+                    fade_duration=fade_duration,
+                    fade_in_duration=fade_in_duration,
+                    fade_out_duration=fade_out_duration,
+                    color_transfer=metadata.color_transfer,
+                    stabilize_filter=stabilize_filter,
+                    denoise=denoise,
+                    denoise_level=denoise_level,
+                    silence_remove=silence_remove_filter,
+                    video_denoise=video_denoise,
+                    video_denoise_strength=video_denoise_strength,
+                    wb_kelvin=resolved_wb_kelvin,
+                    lut_path=resolved_lut,
+                    lut_before_hdr=lut_before_hdr,
+                    watermark_text=watermark_text if include_watermark else None,
+                    watermark_position=watermark_position,
+                    watermark_size=watermark_size,
+                    watermark_color=watermark_color,
+                    watermark_alpha=watermark_alpha,
                 )
 
-        def _build_filters(stabilize_filter: str, include_watermark: bool) -> tuple[str, str]:
-            return create_combined_filter(
-                source_width=metadata.width,
-                source_height=metadata.height,
-                total_duration=metadata.duration_seconds,
-                is_portrait=metadata.is_portrait,
-                target_width=target_width,
-                target_height=target_height,
-                fade_duration=fade_duration,
-                fade_in_duration=fade_in_duration,
-                fade_out_duration=fade_out_duration,
-                color_transfer=metadata.color_transfer,
-                stabilize_filter=stabilize_filter,
-                denoise=denoise,
-                denoise_level=denoise_level,
-                silence_remove=silence_remove_filter,
-                video_denoise=video_denoise,
-                video_denoise_strength=video_denoise_strength,
-                wb_kelvin=resolved_wb_kelvin,
-                lut_path=resolved_lut,
-                lut_before_hdr=lut_before_hdr,
-                watermark_text=watermark_text if include_watermark else None,
-                watermark_position=watermark_position,
-                watermark_size=watermark_size,
-                watermark_color=watermark_color,
-                watermark_alpha=watermark_alpha,
+            stabilization = (
+                VidstabAnalyzer(self.executor).transform_filter(
+                    video_file.path,
+                    self.temp_dir,
+                    StabilizeStrength(stabilize_strength),
+                    StabilizeCrop(stabilize_crop),
+                )
+                if stabilize
+                else nullcontext("")
             )
+            # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
+            with stabilization as transform:
+                if transform:
+                    logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
+                watermark_enabled = bool(watermark_text)
+                filters = _build_filters(transform, watermark_enabled)
+                profile = PROFILE_SDR
+                # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
+                retries_left = 2
+                while True:
+                    try:
+                        cmd = self._build_transcode_cmd(
+                            video_file,
+                            metadata,
+                            output_path,
+                            profile,
+                            *filters,
+                            resolved_external_audio_path,
+                            resolved_external_audio_offset,
+                            external_audio_mode,
+                            camera_audio_volume,
+                            resolved_external_audio_tempo,
+                            external_audio_start,
+                            external_audio_duration,
+                        )
+                        self._run_transcode(
+                            cmd, metadata.duration_seconds, job_id, progress_info_callback
+                        )
+                    except FFmpegError as exc:
+                        if retries_left:
+                            retries_left -= 1
+                            if watermark_enabled and is_missing_drawtext_filter(
+                                str(exc), exc.stderr
+                            ):
+                                logger.warning("drawtext unavailable, retrying without watermark")
+                                watermark_enabled = False
+                                filters = _build_filters(transform, False)
+                                continue
+                            if "videotoolbox" in profile.video_codec.lower():
+                                logger.warning("VideoToolbox failed, trying libx265 fallback")
+                                profile = get_fallback_profile()
+                                continue
+                        raise
+                    break
 
-        stabilization = (
-            VidstabAnalyzer(self.executor).transform_filter(
-                video_file.path,
-                self.temp_dir,
-                StabilizeStrength(stabilize_strength),
-                StabilizeCrop(stabilize_crop),
-            )
-            if stabilize
-            else nullcontext("")
-        )
-        # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
-        with stabilization as transform:
-            if transform:
-                logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
-            watermark_enabled = bool(watermark_text)
-            filters = _build_filters(transform, watermark_enabled)
-            profile = PROFILE_SDR
-            # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
-            retries_left = 2
-            while True:
-                try:
-                    cmd = self._build_transcode_cmd(
-                        video_file,
-                        metadata,
-                        output_path,
-                        profile,
-                        *filters,
-                        resolved_external_audio_path,
-                        resolved_external_audio_offset,
-                        external_audio_mode,
-                        camera_audio_volume,
-                        resolved_external_audio_tempo,
-                        external_audio_start,
-                        external_audio_duration,
-                    )
-                    self._run_transcode(
-                        cmd, metadata.duration_seconds, job_id, progress_info_callback
-                    )
-                except FFmpegError as exc:
-                    if retries_left:
-                        retries_left -= 1
-                        if watermark_enabled and is_missing_drawtext_filter(str(exc), exc.stderr):
-                            logger.warning("drawtext unavailable, retrying without watermark")
-                            watermark_enabled = False
-                            filters = _build_filters(transform, False)
-                            continue
-                        if "videotoolbox" in profile.video_codec.lower():
-                            logger.warning("VideoToolbox failed, trying libx265 fallback")
-                            profile = get_fallback_profile()
-                            continue
-                    self.job_repo.mark_failed(job_id, str(exc))
-                    raise
-                self.job_repo.mark_completed(job_id, output_path)
-                logger.info("Transcoding completed with %s: %s", profile.name, output_path)
-                self._completed_job_id = job_id
-                return output_path, video_id, silence_segments
+        self._completed_job_id = job_id
+        logger.info("Transcoding completed with %s: %s", profile.name, output_path)
+        return output_path, video_id, silence_segments
 
     def close(self) -> None:
         """리소스 정리."""

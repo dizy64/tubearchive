@@ -408,3 +408,23 @@ class TestResumeManager:
         job = job_repo.get_by_id(job_id)
         assert job is not None and job.status == JobStatus.COMPLETED
         assert job.temp_file_path == latest
+
+    @pytest.mark.parametrize("finished", [False, True])
+    def test_late_failure_cannot_overwrite_another_run(
+        self,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+        finished: bool,
+    ) -> None:
+        """다른 경로로 재개했거나 이미 완료한 작업은 이전 호출의 오류로 덮지 않는다."""
+        old = tmp_path / "first.mp4"
+        key = job_repo.create(sample_video_id)
+        job_repo.mark_processing(key, old)
+        if finished:
+            job_repo.mark_completed(key, old)
+        else:
+            job_repo.mark_processing(key, tmp_path / "second.mp4")
+        before = job_repo.get_by_id(key)
+        job_repo.mark_failed(key, "earlier attempt failed", expected_path=old)
+        assert job_repo.get_by_id(key) == before

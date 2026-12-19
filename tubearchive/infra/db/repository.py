@@ -345,16 +345,26 @@ class TranscodingJobRepository:
         )
         self.conn.commit()
 
-    def mark_failed(self, job_id: int, error_message: str) -> None:
-        """실패 처리."""
-        now = datetime.now().isoformat()
+    def mark_failed(
+        self, job_id: int, error_message: str, *, expected_path: Path | None = None
+    ) -> None:
+        """출력 경로를 지정하면 해당 경로에서 처리 중인 작업만 실패로 기록한다."""
+        path = str(expected_path) if expected_path is not None else None
         self.conn.execute(
             """
             UPDATE transcoding_jobs
             SET status = ?, error_message = ?, completed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND (? IS NULL OR (status = ? AND temp_file_path = ?))
             """,
-            (JobStatus.FAILED.value, error_message, now, job_id),
+            (
+                JobStatus.FAILED.value,
+                error_message,
+                datetime.now().isoformat(),
+                job_id,
+                path,
+                JobStatus.PROCESSING.value,
+                path,
+            ),
         )
         self.conn.commit()
 
