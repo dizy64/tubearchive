@@ -68,7 +68,7 @@ jobs:
             1. `CLAUDE.md`를 읽고(`AGENTS.md`는 같은 내용) 변경 경로와 관련된 문서만 추가로 읽습니다.
             2. `gh pr view <PR NUMBER> --json title,body,author,baseRefName,headRefName,closingIssuesReferences,files`와 `gh pr diff <PR NUMBER>`로 목적과 변경분을 파악합니다. 기본 `gh pr view` 출력은 이 토큰으로 읽을 수 없는 체크 상태를 조회하므로 항상 `--json` 필드를 지정합니다. PR이 연결하거나 언급한 이슈는 `gh issue view <번호>`로 목적·수용 기준·결정 사항을 확인합니다.
             3. `gh pr view <PR NUMBER> --json comments`와 `gh api repos/<REPO>/pulls/<PR NUMBER>/comments --paginate`로 이전 리뷰를 확인합니다. 이미 남긴 지적이 아직 유효하면 인라인 코멘트를 다시 달지 않고 총평에 남은 지적으로만 표시합니다.
-            4. 지적하기 전에 diff 밖의 호출자·유사 구현·테스트·설정을 읽어 근거를 확인합니다. 빌드와 테스트는 직접 실행하지 않고, CI 결과나 PR 본문의 테스트 기록이 변경 범위를 덮는지 확인합니다.
+            4. 지적하기 전에 diff 밖의 호출자·유사 구현·테스트·설정을 읽어 근거를 확인합니다. 빌드와 테스트는 직접 실행하지 않고, PR 본문의 테스트 기록이 변경 범위를 덮는지 확인합니다.
 
             ## 검토 관점 (앞에 있을수록 우선)
 
@@ -160,8 +160,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           short_sha="${HEAD_SHA:0:7}"
-          if ! gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-              --jq '.[] | select(.user.login == "github-actions[bot]") | .body' | grep -qF "## Claude 리뷰 · $short_sha"; then
+          bodies=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+          if ! grep -qF "## Claude 리뷰 · $short_sha" <<<"$bodies"; then
             echo "::error title=Claude Code Review::현재 HEAD($short_sha)의 리뷰 총평이 게시되지 않았습니다. 리뷰 단계 로그를 확인하세요."
             exit 1
           fi
