@@ -220,18 +220,14 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - `Archiver`: 정책에 따라 원본 파일 이동/삭제, `ArchiveHistoryRepository`를 통해 이력 기록
 - 확인 프롬프트는 CLI 계층(`_prompt_archive_delete_confirmation`)에서 처리
 
-**config.py**: TOML 설정 파일 관리
-- `GeneralConfig`: output_dir, parallel, db_path, denoise, denoise_level, normalize_audio, stabilize, stabilize_strength, stabilize_crop, group_sequences, fade_duration
-- `BGMConfig`: bgm_path, bgm_volume, bgm_loop
-- `ArchiveConfig`: policy (keep/move/delete), destination
-- `YouTubeConfig`: client_secrets, token, playlist, upload_chunk_mb, upload_privacy
-- `ColorGradingConfig`: auto_lut, device_luts (기기 키워드→LUT 경로 매핑)
-- `load_config()`: `~/.tubearchive/config.toml` 파싱 (에러 시 빈 config)
-- `apply_config_to_env()`: 미설정 환경변수에만 config 값 주입
-- `generate_default_config()`: 주석 포함 기본 템플릿 생성
-- TOML 파싱 헬퍼: `_parse_str()`, `_parse_bool()`, `_parse_int()` (타입 안전 파싱)
-- 환경변수 헬퍼: `_get_env_bool()` (공통 bool 환경변수 파싱)
-- ENV 상수: `ENV_OUTPUT_DIR`, `ENV_PARALLEL`, `ENV_DENOISE` 등 (중앙 관리)
+**config.py** — TOML 설정과 환경변수
+
+- `AppConfig`와 하위 dataclass가 설정 스키마다. 일반 필드는 타입과 기본값을 선언하고 `_setting()`에 환경변수 이름, 허용 목록, 범위를 지정한다. 예를 들어 `bgm_volume`의 선언 하나로 TOML 타입과 0–1 범위 검사, 환경변수 매핑을 결정한다.
+- `load_config()`는 기본 파일이 없으면 빈 설정을 반환한다. TOML 문법 오류는 기본 호출에서 경고하고, CLI와 TUI의 `strict_read=True` 호출에서는 오류로 처리한다. `--config`로 지정한 파일은 필수다.
+- `_parse_section()`은 알려진 필드만 읽는다. 일반 모드에서 잘못된 필드는 경고하고 기본값을 유지한다. PCM 모드에서 `pcm=True`로 표시한 옵션은 잘못된 값이 충돌 검사를 우회하지 않도록 오류를 낸다. 훅과 감시 경로는 목록을 걸러내기 전 원래 항목도 확인한다.
+- `apply_config_to_env()`는 명시적으로 매핑한 값만 주입한다. 적용할 문자열에 널 문자가 있으면 보관 정책 등 다른 값을 변경하기 전에 중단한다. 기존 환경변수는 빈 문자열도 보존하고 `overwrite=True`일 때만 덮어쓴다. 기기별 LUT·화이트밸런스 매핑과 훅 목록은 설정 객체에서 직접 사용한다.
+- 기존 `get_default_*` 호출은 `ConfigDefaults.get()`을 통해 매번 환경변수를 읽는다. 숫자, 불리언, 파일 경로, 허용 목록은 각 형식에 맞춰 변환한다. CLI와 TUI는 같은 검증 경로에서 명시한 옵션을 우선 적용한다.
+- `generate_default_config()`는 패키지의 [기본 템플릿](../tubearchive/default_config.toml)을 읽는다. `save_config()`는 기존 문서의 주석과 다른 설정을 유지하며 YouTube 공개 범위와 재생목록을 갱신한다.
 
 **app/queries/project.py**: 프로젝트 관리 CLI 커맨드
 - `cmd_project_list()`: `--project-list` 진입점 (테이블/JSON 출력)
