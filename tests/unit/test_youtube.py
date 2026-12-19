@@ -1325,3 +1325,19 @@ class TestCmdListPlaylists:
             pytest.raises(Exception, match="API error"),
         ):
             cmd_list_playlists()
+
+
+def test_thumbnail_upload_keeps_relative_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.infra.youtube.uploader import YouTubeUploader
+
+    monkeypatch.chdir(tmp_path)
+    original = Path("thumb.jpg")
+    original.write_bytes(b"original")
+    with (
+        patch("tubearchive.infra.ffmpeg.thumbnail._probe_image_size", return_value=(1280, 720)),
+        patch("tubearchive.infra.youtube.uploader.MediaFileUpload"),
+    ):
+        YouTubeUploader(MagicMock()).set_thumbnail("example", original)
+    assert original.read_bytes() == b"original"

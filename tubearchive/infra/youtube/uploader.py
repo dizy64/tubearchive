@@ -431,16 +431,15 @@ class YouTubeUploader:
         if not video_id:
             raise ValueError("video_id is required")
 
-        prepared_thumbnail = prepare_thumbnail_for_youtube(thumbnail_path)
-
-        mimetype = "image/png" if prepared_thumbnail.suffix.lower() == ".png" else "image/jpeg"
-        media = MediaFileUpload(
-            str(prepared_thumbnail),
-            mimetype=mimetype,
-            resumable=False,
-        )
-
+        source = thumbnail_path.expanduser().resolve()
+        prepared_thumbnail = prepare_thumbnail_for_youtube(source)
         try:
+            mimetype = "image/png" if prepared_thumbnail.suffix.lower() == ".png" else "image/jpeg"
+            media = MediaFileUpload(
+                str(prepared_thumbnail),
+                mimetype=mimetype,
+                resumable=False,
+            )
             request = self.service.thumbnails().set(
                 videoId=video_id,
                 media_body=media,
@@ -451,7 +450,7 @@ class YouTubeUploader:
                 f"Failed to set thumbnail for video {video_id}: {e.resp.status} {e.resp.reason}"
             ) from e
         finally:
-            if prepared_thumbnail != thumbnail_path and prepared_thumbnail.exists():
+            if prepared_thumbnail != source:
                 prepared_thumbnail.unlink(missing_ok=True)
 
     def set_captions(

@@ -226,3 +226,17 @@ def test_cli_presets_render_single_upload(
     assert len(thumbnails) == 3
     assert all(path.is_file() and "clip%02d" in path.name for path in thumbnails)
     assert protected.read_bytes() == b"existing"
+
+    from tubearchive.infra.ffmpeg.thumbnail import _probe_image_size, prepare_thumbnail_for_youtube
+
+    sibling = thumbnails[0].with_name(f"{thumbnails[0].stem}_youtube.jpg")
+    sibling.write_bytes(b"existing")
+    prepared = prepare_thumbnail_for_youtube(thumbnails[0])
+    try:
+        width, height = _probe_image_size(prepared)
+        assert width >= 1280 and height >= 720
+        assert sibling.read_bytes() == protected.read_bytes() == b"existing"
+        assert thumbnails[0].is_file()
+    finally:
+        if prepared != thumbnails[0].resolve():
+            prepared.unlink(missing_ok=True)
