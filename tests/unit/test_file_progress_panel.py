@@ -106,3 +106,31 @@ async def test_file_progress_panel_updates_progress_on_event() -> None:
         row = panel.query(_FileRow).first()
         assert row._percent == 50
         assert row._status == "processing"
+
+
+@pytest.mark.asyncio
+async def test_failure_does_not_count_as_completed_and_retry_resets_the_bar() -> None:
+    from textual.app import App, ComposeResult
+    from textual.widgets import ProgressBar
+
+    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel
+
+    class TestApp(App[None]):
+        def compose(self) -> ComposeResult:
+            yield FileProgressPanel()
+
+    async with TestApp().run_test() as pilot:
+        panel = pilot.app.query_one(FileProgressPanel)
+        bar = panel.query_one("#fp-overall-bar", ProgressBar)
+        panel.start()
+        panel.handle_event(FileStartEvent("ok.mov", 0, 2))
+        panel.handle_event(FileDoneEvent("ok.mov", 0, True))
+        panel.handle_event(FileStartEvent("bad.mov", 1, 2))
+        panel.handle_event(FileDoneEvent("bad.mov", 1, False))
+        panel.error("인코딩 오류")
+        await pilot.pause()
+        assert bar.progress == 1 and bar.total == 2
+        panel.start()
+        panel.handle_event(FileStartEvent("again.mov", 0, 1))
+        await pilot.pause()
+        assert bar.progress == 0 and bar.total == 1

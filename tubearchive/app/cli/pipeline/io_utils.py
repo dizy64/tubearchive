@@ -14,12 +14,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from tubearchive.app.cli.context import (
-    FileDoneEvent,
-    FileProgressEvent,
-    FileStartEvent,
-    PipelineContext,
-)
+from tubearchive.app.cli.context import PipelineContext, ProgressEvent
 from tubearchive.domain.media.audio_sync import (
     AudioSyncError,
     probe_media_duration,
@@ -31,20 +26,9 @@ logger = logging.getLogger(__name__)
 _FFPROBE_TIMEOUT_SECONDS = 30
 
 
-def _emit_progress(
-    context: PipelineContext | None,
-    event: FileStartEvent | FileProgressEvent | FileDoneEvent,
-) -> None:
-    """on_progress 콜백을 안전하게 호출한다.
-
-    콜백이 예외를 던져도 파이프라인이 중단되지 않도록 try/except로 감싼다.
-    """
-    if context is None or context.on_progress is None:
-        return
-    try:
-        context.on_progress(event)
-    except Exception:
-        logger.debug("Progress callback raised an exception", exc_info=True)
+def _emit_progress(context: PipelineContext | None, event: ProgressEvent) -> None:
+    if context is not None:
+        context.emit(event)
 
 
 def get_temp_dir() -> Path:

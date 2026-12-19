@@ -239,6 +239,8 @@ def _transcode_single(
     순차 실행은 호출자의 Transcoder와 진행 막대를 재사용한다. 병렬 실행은
     각 워커가 자기 DB 연결을 열고 닫는다. 완료 이벤트는 호출자가 보낸다.
     """
+    if context is not None:
+        context.check_cancelled()
     filename = video_file.path.name
     _emit_progress(
         context,
@@ -676,6 +678,8 @@ def _run_skip_transcoding(
     total = len(video_files)
     with Transcoder(temp_dir=temp_dir, no_resume=no_resume) as transcoder:
         for i, video_file in enumerate(video_files):
+            if context is not None:
+                context.check_cancelled()
             _emit_progress(
                 context,
                 FileStartEvent(

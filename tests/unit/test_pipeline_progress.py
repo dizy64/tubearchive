@@ -47,7 +47,8 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         tmp_path / "clip_tc.mp4", 1, ClipInfo(source.name, 10.0, None, None), job_id=93
     )
     notifier = MagicMock()
-    ctx = PipelineContext(notifier=notifier)
+    stages = []
+    ctx = PipelineContext(notifier=notifier, on_progress=stages.append)
     args = _pipeline_args(source, merged)
     args.keep_temp = True
     with (
@@ -63,6 +64,14 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
 
     mark_merged.assert_called_once_with([(93, result.output_path)])
     assert ctx.merge_job_id == 41
+    assert [(e.stage, e.status) for e in stages] == [
+        ("scan", "running"),
+        ("scan", "done"),
+        ("transcode", "running"),
+        ("transcode", "done"),
+        ("merge", "running"),
+        ("merge", "done"),
+    ]
     events = [call.args[0] for call in notifier.notify.call_args_list]
     assert [event.event_type for event in events] == [
         EventType.TRANSCODE_COMPLETE,
@@ -359,3 +368,38 @@ def test_parallel_results_keep_input_order_when_second_clip_finishes_first(tmp_p
             FileProgressEvent("clip.mov", i, ProgressInfo(50, 2, 4, 24)),
             FileDoneEvent("clip.mov", i, True),
         ]
+
+
+def test_failed_scan_never_reports_completion(tmp_path: Path) -> None:
+    events = []
+    with pytest.raises(OSError):
+        pipeline.run_pipeline(
+            _pipeline_args(tmp_path / "not-found.mp4"), PipelineContext(on_progress=events.append)
+        )
+    assert [(e.stage, e.status) for e in events] == [("scan", "running"), ("scan", "failed")]
+
+
+def test_cancellation_during_scan_stops_before_transcoding(tmp_path: Path) -> None:
+    from threading import Event
+
+    from tubearchive.app.cli.context import PipelineCancelledError
+
+    cancel = Event()
+    events = []
+    source = tmp_path / "clip.mov"
+    source.touch()
+
+    def notify(event):
+        events.append((event.stage, event.status))
+        if event.stage == "scan" and event.status == "running":
+            cancel.set()
+
+    with (
+        patch.object(pipeline, "_prepare_video_assembly") as assemble,
+        pytest.raises(PipelineCancelledError),
+    ):
+        pipeline.run_pipeline(
+            _pipeline_args(source), PipelineContext(on_progress=notify, cancel_event=cancel)
+        )
+    assemble.assert_not_called()
+    assert events == [("scan", "running"), ("scan", "cancelled")]

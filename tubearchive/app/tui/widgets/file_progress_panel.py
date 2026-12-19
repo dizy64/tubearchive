@@ -157,6 +157,7 @@ class FileProgressPanel(Widget):
     def handle_event(self, event: ProgressEvent) -> None:
         if isinstance(event, FileStartEvent):
             self._total_files = event.total_files
+            self._update_overall_bar()
             if self._header is None:
                 self._header = self.query_one("#fp-header", Label)
             self._header.update(f"처리 중: {event.total_files}개 파일")
@@ -177,8 +178,9 @@ class FileProgressPanel(Widget):
             target = self._file_rows.get(event.file_index)
             if target is not None:
                 target.mark_done(event.success)
-            self._done_count += 1
-            self._update_overall_bar()
+            if event.success:
+                self._done_count += 1
+                self._update_overall_bar()
 
     def append_log(self, text: str) -> None:
         if self._log_widget is None:
@@ -198,7 +200,7 @@ class FileProgressPanel(Widget):
         self._files_container.remove_children()
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
-        self._bar.update(total=None)
+        self._bar.update(total=None, progress=0)
         if self._log_widget is None:
             self._log_widget = self.query_one("#fp-log", RichLog)
         self._log_widget.clear()
@@ -223,9 +225,7 @@ class FileProgressPanel(Widget):
             return
         if self._bar is None:
             self._bar = self.query_one("#fp-overall-bar", ProgressBar)
-        if self._bar.total is None:
-            self._bar.update(total=self._total_files)
-        self._bar.update(progress=float(self._done_count))
+        self._bar.update(total=self._total_files, progress=float(self._done_count))
 
 
 def _format_eta(info: ProgressInfo) -> str:

@@ -16,7 +16,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tubearchive.app.cli.context import PipelineContext
+from tubearchive.app.cli.context import PipelineContext, StageEvent
 from tubearchive.app.cli.duplicates import AllVideosSkippedError, DuplicateScan, find_duplicates
 
 # Re-export submodule symbols so ``tubearchive.app.cli.pipeline.<name>`` keeps
@@ -743,7 +743,8 @@ def run_pipeline(
         from tubearchive.app.cli.pipeline.audio_master import run_audio_master_pipeline
 
         return run_audio_master_pipeline(validated_args, generated_subtitle_paths)
-    video_files, scan = _scan_inputs(validated_args)
+    with context.stage("scan"):
+        video_files, scan = _scan_inputs(validated_args)
     # --detect-silence: 분석만 수행 후 종료
     if validated_args.detect_silence:
         _detect_silence_only(video_files, validated_args)
@@ -756,6 +757,8 @@ def run_pipeline(
                 "단일 원본 직접 업로드에는 프리셋이 적용되지 않습니다. "
                 "--upload 없이 먼저 처리한 뒤 결과 파일을 --upload-only로 전송하세요."
             )
+        context.emit(StageEvent("transcode", "skipped"))
+        context.emit(StageEvent("merge", "skipped"))
         source = handle_single_file_upload(video_files[0], validated_args, context)
         if validated_args.split_duration or validated_args.split_size:
             _run_splitting(
@@ -766,76 +769,82 @@ def run_pipeline(
             )
         return source
 
-    assembly = _prepare_video_assembly(validated_args, video_files)
-    results = _run_transcoding(assembly, validated_args, context)
+    with context.stage("transcode"):
+        assembly = _prepare_video_assembly(validated_args, video_files)
+        results = _run_transcoding(assembly, validated_args, context)
 
-    # 템플릿은 병합과 변환 작업 관리에만 포함한다. 이력·백업·보관은 본편 기준이다.
-    start = 1 if assembly.template_intro_file is not None else 0
-    main_results = results[start : start + len(assembly.main_video_files)]
-    main_clips = list(zip(main_results, assembly.main_video_files, strict=True))
+        # 템플릿은 병합과 변환 작업 관리에만 포함한다. 이력·백업·보관은 본편 기준이다.
+        start = 1 if assembly.template_intro_file is not None else 0
+        main_results = results[start : start + len(assembly.main_video_files)]
+        main_clips = list(zip(main_results, assembly.main_video_files, strict=True))
 
-    run_hooks(
-        validated_args.hooks,
-        "on_transcode",
-        context=HookContext(
-            input_paths=tuple(vf.path for vf in assembly.video_files),
-            output_path=results[0].output_path if results else None,
-        ),
-    )
+        run_hooks(
+            validated_args.hooks,
+            "on_transcode",
+            context=HookContext(
+                input_paths=tuple(vf.path for vf in assembly.video_files),
+                output_path=results[0].output_path if results else None,
+            ),
+        )
 
-    if context.notifier:
-        from tubearchive.infra.notification import transcode_complete_event
+        if context.notifier:
+            from tubearchive.infra.notification import transcode_complete_event
 
-        context.notifier.notify(
-            transcode_complete_event(
-                file_count=len(main_results),
-                total_duration=sum(r.clip_info.duration for r in main_results),
+            context.notifier.notify(
+                transcode_complete_event(
+                    file_count=len(main_results),
+                    total_duration=sum(r.clip_info.duration for r in main_results),
+                )
             )
+
+    with context.stage("merge"):
+        final_path = _merge_videos(
+            assembly, results, validated_args, context, overwrite=scan is None
+        )
+        _apply_post_merge_processing(
+            final_path,
+            assembly.temp_dir,
+            validated_args,
+            assembly.main_video_files,
+            main_results,
+            generated_subtitle_paths,
         )
 
-    final_path = _merge_videos(assembly, results, validated_args, context, overwrite=scan is None)
-    _apply_post_merge_processing(
-        final_path,
-        assembly.temp_dir,
-        validated_args,
-        assembly.main_video_files,
-        main_results,
-        generated_subtitle_paths,
-    )
-
-    summary, merge_job_id = save_merge_job_to_db(
-        final_path,
-        [r.clip_info for r in main_results],
-        validated_args.targets,
-        [r.video_id for r in main_results],
-        groups=assembly.groups,
-    )
-    context.merge_job_id = merge_job_id
-    if validated_args.project and merge_job_id is not None:
-        _link_merge_job_to_project(validated_args.project, merge_job_id)
-
-    split_files, timelapse_path = _generate_additional_outputs(
-        final_path, validated_args, merge_job_id, generated_thumbnail_paths
-    )
-    video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
-    if validated_args.backup_remote:
-        original_for_backup = (
-            [path for _, path in video_paths_for_archive] if validated_args.backup_all else []
+        summary, merge_job_id = save_merge_job_to_db(
+            final_path,
+            [r.clip_info for r in main_results],
+            validated_args.targets,
+            [r.video_id for r in main_results],
+            groups=assembly.groups,
         )
-        _run_backup(
-            final_path=final_path,
-            split_files=split_files,
-            timelapse_path=timelapse_path,
-            original_paths_for_backup=original_for_backup,
-            validated_args=validated_args,
-            merge_job_id=merge_job_id,
-            scan=scan,
-        )
+        context.merge_job_id = merge_job_id
+        if validated_args.project and merge_job_id is not None:
+            _link_merge_job_to_project(validated_args.project, merge_job_id)
 
-    _record_merged_jobs(results, main_clips, scan)
-    if not validated_args.keep_temp:
-        _cleanup_temp(assembly.temp_dir, results, final_path)
-    _archive_originals(video_paths_for_archive, validated_args)
+        split_files, timelapse_path = _generate_additional_outputs(
+            final_path, validated_args, merge_job_id, generated_thumbnail_paths
+        )
+        video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
+        if validated_args.backup_remote:
+            context.check_cancelled()
+            original_for_backup = (
+                [path for _, path in video_paths_for_archive] if validated_args.backup_all else []
+            )
+            _run_backup(
+                final_path=final_path,
+                split_files=split_files,
+                timelapse_path=timelapse_path,
+                original_paths_for_backup=original_for_backup,
+                validated_args=validated_args,
+                merge_job_id=merge_job_id,
+                scan=scan,
+            )
+
+        _record_merged_jobs(results, main_clips, scan)
+        if not validated_args.keep_temp:
+            _cleanup_temp(assembly.temp_dir, results, final_path)
+        context.check_cancelled()
+        _archive_originals(video_paths_for_archive, validated_args)
     _print_summary(summary)
     return final_path
 
