@@ -34,6 +34,16 @@ jobs:
             exit 1
           fi
 
+      # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB를 켜면 Claude Code는 셸 명령을 bubblewrap 샌드박스에서만 실행한다. 샌드박스 의존성을 설치하고, Ubuntu 24.04가 AppArmor로 막는 비특권 user namespace를 이 잡 VM에서만 허용한다.
+      - name: Prepare subprocess sandbox
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - uses: actions/checkout@v6
         with:
           fetch-depth: 1
