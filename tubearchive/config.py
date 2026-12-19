@@ -215,6 +215,8 @@ class BGMConfig:
 
 
 type UploadChunk = int | Literal["single"]
+MIN_CHUNK_MB = 1
+MAX_CHUNK_MB = 512
 
 
 @dataclass(frozen=True)
@@ -223,7 +225,11 @@ class YouTubeConfig:
     token: str | None = _setting(None, ENV_YOUTUBE_TOKEN)
     playlist: list[str] = field(default_factory=list, metadata={"env": ENV_YOUTUBE_PLAYLIST})
     upload_chunk_mb: int | Literal["single"] | None = _setting(
-        None, ENV_UPLOAD_CHUNK_MB, minimum=1, maximum=256, int_keywords=("single",)
+        None,
+        ENV_UPLOAD_CHUNK_MB,
+        minimum=MIN_CHUNK_MB,
+        maximum=MAX_CHUNK_MB,
+        int_keywords=("single",),
     )
     upload_privacy: str | None = _setting(None, choices=("public", "unlisted", "private"))
 

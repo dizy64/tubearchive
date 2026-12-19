@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
-from tubearchive.config import ENV_UPLOAD_CHUNK_MB, UploadChunk
+from tubearchive.config import ENV_UPLOAD_CHUNK_MB, MAX_CHUNK_MB, MIN_CHUNK_MB, UploadChunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
 
 if TYPE_CHECKING:
@@ -37,9 +37,6 @@ YOUTUBE_MAX_DURATION_SECONDS = YOUTUBE_MAX_DURATION_HOURS * 60 * 60
 
 # 숫자 범위는 TubeArchive의 설정 정책이다. -1은 내부에서만 쓰는 단일 요청 표시다.
 SINGLE_REQUEST = -1
-DEFAULT_CHUNK_MB = 32
-MIN_CHUNK_MB = 1
-MAX_CHUNK_MB = 256
 
 # YouTube 카테고리 ID (https://developers.google.com/youtube/v3/docs/videoCategories)
 YOUTUBE_CATEGORY_PEOPLE_BLOGS = "22"
@@ -93,7 +90,7 @@ def get_chunk_size(chunk_mb: UploadChunk | None = None) -> int:
     """
     청크 크기 결정 (바이트 단위).
 
-    우선순위: 인자 > 환경변수 > 기본값
+    우선순위: 인자 > 환경변수(설정 파일 포함) > 단일 요청
 
     Args:
         chunk_mb: 청크 크기(MiB) 또는 single (None이면 환경변수/기본값 사용)
@@ -105,16 +102,13 @@ def get_chunk_size(chunk_mb: UploadChunk | None = None) -> int:
         return SINGLE_REQUEST
     if chunk_mb is None:
         env_val = os.environ.get(ENV_UPLOAD_CHUNK_MB)
-        if env_val == "single":
+        if not env_val or env_val == "single":
             return SINGLE_REQUEST
-        if env_val:
-            try:
-                chunk_mb = int(env_val)
-            except ValueError:
-                logger.warning(f"{ENV_UPLOAD_CHUNK_MB}={env_val} is not valid, using default")
-                chunk_mb = DEFAULT_CHUNK_MB
-        else:
-            chunk_mb = DEFAULT_CHUNK_MB
+        try:
+            chunk_mb = int(env_val)
+        except ValueError:
+            logger.warning("%s 값 오류, 기본값 single 사용", ENV_UPLOAD_CHUNK_MB)
+            return SINGLE_REQUEST
 
     # 범위 제한
     if chunk_mb < MIN_CHUNK_MB:

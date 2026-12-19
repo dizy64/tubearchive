@@ -352,4 +352,4 @@ with database_session() as conn:
   - `TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS`: OAuth 클라이언트 시크릿 경로
   - `TUBEARCHIVE_YOUTUBE_TOKEN`: 토큰 파일 경로
   - `TUBEARCHIVE_YOUTUBE_PLAYLIST`: 기본 플레이리스트 ID (쉼표로 여러 개 지정 가능)
-  - `TUBEARCHIVE_UPLOAD_CHUNK_MB`: 청크 크기(1–256 MiB, 기본 32) 또는 `single`
+  - `TUBEARCHIVE_UPLOAD_CHUNK_MB`: 기본값 `single` 또는 청크 크기(1–512 MiB)

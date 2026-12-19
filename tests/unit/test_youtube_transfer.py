@@ -23,12 +23,12 @@ from tubearchive.infra.youtube.uploader import YouTubeUploader, YouTubeUploadErr
 
 def test_chunk_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_UPLOAD_CHUNK_MB, raising=False)
-    assert get_chunk_size() == 32 * 1024**2
+    assert get_chunk_size() == -1
     config = tmp_path / "config.toml"
-    config.write_text('[youtube]\nupload_chunk_mb = "single"\n')
+    config.write_text("[youtube]\nupload_chunk_mb = 512\n")
     with patch.dict("os.environ"):
         apply_config_to_env(load_config(config))
-        assert get_chunk_size() == -1
+        assert get_chunk_size() == 512 * 1024**2
         assert get_chunk_size(64) == 64 * 1024**2
         os.environ[ENV_UPLOAD_CHUNK_MB] = "256"
         apply_config_to_env(load_config(config))
@@ -37,7 +37,7 @@ def test_chunk_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         assert get_chunk_size(args.upload_chunk) == -1
 
 
-@pytest.mark.parametrize("value", ["single", 256, "256", "singel", True, 512])
+@pytest.mark.parametrize("value", ["single", 256, "256", "singel", True, 512, 513])
 def test_upload_chunk_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
 ) -> None:
@@ -45,11 +45,17 @@ def test_upload_chunk_schema(
 
     config = tmp_path / "config.toml"
     config.write_text(f"youtube.upload_chunk_mb = {json.dumps(value)}")
-    expected = value if value in ("single", 256) else None
+    expected = value if value in ("single", 256, 512) else None
     assert load_config(config).youtube.upload_chunk_mb == expected
     monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, str(value))
     read = ConfigDefaults[UploadChunk | None].bind(YouTubeConfig, "upload_chunk_mb")
     assert read() == (256 if value == "256" else expected)
+
+
+@pytest.mark.parametrize("value", ["", "bad"])
+def test_empty_or_invalid_env_uses_single(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv(ENV_UPLOAD_CHUNK_MB, value)
+    assert get_chunk_size() == -1
 
 
 def test_chunk_cli_invalid() -> None:
@@ -58,9 +64,12 @@ def test_chunk_cli_invalid() -> None:
 
 
 @pytest.mark.parametrize("failure", [None, "503", "disconnect"])
-def test_single_stream(tmp_path: Path, failure: str | None) -> None:
+def test_single_stream(
+    tmp_path: Path, failure: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """실제 next_chunk()가 오류 뒤 서버가 받은 바이트 다음부터 전송한다."""
     video = tmp_path / "video.mp4"
+    monkeypatch.delenv(ENV_UPLOAD_CHUNK_MB, raising=False)
     original = bytes(range(251)) * 5000
     video.write_bytes(original)
     received = bytearray()
@@ -91,9 +100,7 @@ def test_single_stream(tmp_path: Path, failure: str | None) -> None:
 
     service = build("youtube", "v3", http=SimpleNamespace(request=respond), static_discovery=True)
     with patch("tubearchive.infra.youtube.uploader.sleep"):
-        result = YouTubeUploader(service, chunk_mb="single").upload(
-            video, "공연", on_progress=progress.append
-        )
+        result = YouTubeUploader(service).upload(video, "공연", on_progress=progress.append)
     size = len(original)
     expected = [f"bytes 0-{size - 1}/{size}"]
     if failure:
@@ -148,7 +155,10 @@ def test_repeated_disconnect_is_bounded(tmp_path: Path) -> None:
     service.videos.return_value.insert.assert_called_once()
 
 
-@pytest.mark.parametrize(("value", "expected"), [("single", 1_234_567), ("1", 1024**2)])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("single", 1_234_567), ("1", 1024**2), ("512", 512 * 1024**2), ("513", 512 * 1024**2)],
+)
 def test_media_without_callback(tmp_path: Path, value: str, expected: int) -> None:
     video = tmp_path / "video.mp4"
     video.write_bytes(b"x" * 1_234_567)

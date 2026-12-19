@@ -627,7 +627,7 @@ tubearchive --config /path/to/config.toml ~/Videos/
 # client_secrets = "~/.tubearchive/client_secrets.json"
 # token = "~/.tubearchive/youtube_token.json"
 # playlist = ["PLxxxxxxxx"]
-# upload_chunk_mb = 32                  # 1-256 MiB 또는 "single"
+# upload_chunk_mb = "single"            # 단일 요청 또는 1–512 MiB
 # upload_privacy = "unlisted"           # public/unlisted/private
 
 [hooks]
@@ -864,7 +864,7 @@ tubearchive --split-duration 1h --upload ~/Videos/
 | `--upload-title TITLE` | 직접 입력한 제목을 그대로 사용 (분할 시 파트 번호 추가) | 파일명 또는 디렉토리명 |
 | `--set-thumbnail PATH` | 업로드 썸네일 이미지 경로 (jpg/jpeg/png) | - |
 | `--upload-privacy` | 공개 설정 (public/unlisted/private) | unlisted |
-| `--upload-chunk` | 청크 크기(1–256 MiB) 또는 `single` | 32 |
+| `--upload-chunk` | 단일 요청(`single`) 또는 청크 크기(1–512 MiB) | `single` |
 | `--playlist ID` | 업로드 후 플레이리스트에 추가 (여러 번 사용 가능) | - |
 | `--list-playlists` | 내 플레이리스트 목록 조회 | - |
 
@@ -872,7 +872,9 @@ tubearchive --split-duration 1h --upload ~/Videos/
 
 #### 전송 방식 선택
 
-기본값은 32 MiB입니다. 대용량 영상을 보낼 때 청크마다 응답을 기다리는 시간을 줄이려면 `tubearchive --upload-only video.mp4 --upload-chunk single`을 사용하세요. 정상 전송 시 세션을 만든 뒤 영상 본문을 한 번의 요청으로 스트리밍합니다. 파일 전체를 메모리에 올리지 않습니다. 중간 응답을 받으면서 전송하려면 `--upload-chunk 256`처럼 크기를 지정하세요. 두 방식 모두 영상 한 편으로 게시됩니다.
+기본값은 단일 요청(`single`)입니다. 정상 전송 시 세션을 만든 뒤 영상 본문을 한 번의 요청으로 스트리밍합니다. 파일 전체를 메모리에 올리지 않습니다. 청크마다 서버의 수신 확인을 받으려면 `tubearchive --upload-only video.mp4 --upload-chunk 512`처럼 크기를 지정하세요. 두 방식 모두 영상 한 편으로 게시됩니다.
+
+CLI 옵션, 환경변수, 설정 파일 순으로 우선합니다. 기존 설정에 청크 크기를 지정했다면 그대로 적용됩니다. 이번 업로드만 단일 요청으로 보내려면 `--upload-chunk single`을 지정하세요.
 
 단일 요청의 진행률은 파일을 읽은 위치로 추정하며, YouTube가 영상 ID를 반환해야 100%가 됩니다. 일시적인 서버 오류나 연결 끊김이 발생하면 실행 중인 세션에서 서버가 받은 위치를 확인하고 재시도합니다. 프로그램 종료 후 재실행할 때는 이전 세션을 이어 쓰지 않습니다.
 
@@ -958,7 +960,7 @@ tubearchive ~/Videos/ --upload
 | `TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS` | OAuth 클라이언트 시크릿 경로 | `~/.tubearchive/client_secrets.json` |
 | `TUBEARCHIVE_YOUTUBE_TOKEN` | OAuth 토큰 저장 경로 | `~/.tubearchive/youtube_token.json` |
 | `TUBEARCHIVE_YOUTUBE_PLAYLIST` | 기본 플레이리스트 ID (쉼표로 여러 개 지정) | - |
-| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 청크 크기(1–256 MiB) 또는 `single` | 32 |
+| `TUBEARCHIVE_UPLOAD_CHUNK_MB` | 단일 요청(`single`) 또는 청크 크기(1–512 MiB) | `single` |
 
 ```bash
 # 환경 변수 설정 (~/.zshrc 또는 ~/.bashrc에 추가)

@@ -988,8 +988,8 @@ upload_chunk_mb = 0
         assert config.youtube.upload_chunk_mb is None
 
     def test_upload_chunk_mb_boundary_valid(self, tmp_path: Path) -> None:
-        """upload_chunk_mb 경계값 1, 256 정상."""
-        for val in (1, 256):
+        """upload_chunk_mb 경계값 1, 512와 기존 256 정상."""
+        for val in (1, 256, 512):
             config_file = tmp_path / "config.toml"
             config_file.write_text(f"""\
 [youtube]
