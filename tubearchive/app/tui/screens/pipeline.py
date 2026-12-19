@@ -19,7 +19,7 @@ from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import BindingType
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Input, Label
@@ -97,6 +97,7 @@ class _PipelinePrompt(ModalScreen[str | None]):
         width: 72; max-width: 98%; height: auto; max-height: 90%;
         border: round $accent; background: $surface; padding: 1 2; overflow-y: auto;
     }
+    _PipelinePrompt VerticalScroll { height: auto; max-height: 50vh; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "취소")]
 
@@ -106,7 +107,8 @@ class _PipelinePrompt(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(self.message, markup=False)
+            with VerticalScroll(can_focus=False):
+                yield Label(self.message, markup=False)
             yield Input(placeholder="입력 후 Enter · Esc로 작업 취소")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

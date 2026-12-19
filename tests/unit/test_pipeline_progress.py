@@ -534,6 +534,8 @@ def test_tui_order_and_delete_prompts_do_not_read_terminal(tmp_path: Path) -> No
         assert [item.path.name for item in videos] == ["b.mov", "a.mov"]
         pipeline._archive_originals([(1, videos[0].path)], args, context=context)
     assert prompt.call_count == 3
+    assert "1. a.mov" in prompt.call_args_list[0].args[0]
+    assert "1. b.mov" in prompt.call_args_list[1].args[0]
     assert "삭제" in prompt.call_args.args[0]
     archiver.assert_not_called()
 
