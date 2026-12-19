@@ -845,12 +845,16 @@ tubearchive --split-duration 1h --upload ~/Videos/
 |------|------|--------|
 | `--upload` | 병합 완료 후 YouTube에 업로드 | - |
 | `--upload-only FILE` | 지정된 파일을 YouTube에 업로드 (병합 없이) | - |
-| `--upload-title TITLE` | 영상 제목 | 파일명 또는 디렉토리명 |
+| `--upload-title TITLE` | 직접 입력한 제목을 그대로 사용 (분할 시 파트 번호 추가) | 파일명 또는 디렉토리명 |
 | `--set-thumbnail PATH` | 업로드 썸네일 이미지 경로 (jpg/jpeg/png) | - |
 | `--upload-privacy` | 공개 설정 (public/unlisted/private) | unlisted |
 | `--upload-chunk MB` | 업로드 청크 크기 MB (1-256) | 32 |
 | `--playlist ID` | 업로드 후 플레이리스트에 추가 (여러 번 사용 가능) | - |
 | `--list-playlists` | 내 플레이리스트 목록 조회 | - |
+
+`--upload`와 `--upload-only` 모두 직접 지정한 제목을 우선합니다. 파일명이나 폴더명에서 자동으로 만든 제목만 앞의 날짜를 한국어 형식으로 변환합니다.
+
+분할 영상은 업로드 전에 모든 파트가 있는지 확인합니다. 업로드 중 일부만 성공하면 해당 파트의 YouTube ID를 보존합니다. 모든 파트가 성공해야 완료 알림을 보내고 `on_upload` 훅을 실행합니다.
 
 #### 플레이리스트에 추가
 

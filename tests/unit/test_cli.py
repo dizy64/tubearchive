@@ -33,6 +33,7 @@ from tubearchive.config import (
     AppConfig,
     HooksConfig,
 )
+from tubearchive.domain.models.job import JobStatus
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.shared import truncate_path
 from tubearchive.shared.validators import ValidationError
@@ -2256,7 +2257,7 @@ class TestUploadAfterPipeline:
 
         # MergeJobRepository mock
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
+        mock_repo.get_by_output_path.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2291,7 +2292,7 @@ class TestUploadAfterPipeline:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
+        mock_repo.get_by_output_path.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2332,7 +2333,7 @@ class TestUploadAfterPipeline:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
+        mock_repo.get_by_output_path.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2391,7 +2392,7 @@ class TestUploadAfterPipeline:
             patch(
                 "tubearchive.app.cli.upload.MergeJobRepository",
                 return_value=MagicMock(
-                    get_latest=MagicMock(
+                    get_by_output_path=MagicMock(
                         return_value=MagicMock(
                             id=2,
                             title="title",
@@ -2405,7 +2406,9 @@ class TestUploadAfterPipeline:
                 "tubearchive.app.cli.upload.SplitJobRepository",
                 return_value=MagicMock(
                     get_by_merge_job_id=MagicMock(
-                        return_value=[MagicMock(id=5, output_files=[split_file])]
+                        return_value=[
+                            MagicMock(id=5, output_files=[split_file], status=JobStatus.COMPLETED)
+                        ]
                     )
                 ),
             ),
@@ -2440,7 +2443,7 @@ class TestUploadAfterPipeline:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
+        mock_repo.get_by_output_path.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2483,7 +2486,7 @@ class TestUploadAfterPipeline:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = None
+        mock_repo.get_by_output_path.return_value = None
 
         output_path = tmp_path / "output.mp4"
         output_path.touch()
@@ -2653,7 +2656,7 @@ class TestUploadSplitFiles:
         mock_conn.close = MagicMock()
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = MagicMock(
+        mock_repo.get_by_output_path.return_value = MagicMock(
             id=1,
             title="Video",
             summary_markdown="desc",
@@ -2711,7 +2714,7 @@ class TestUploadSplitFiles:
         )
 
         mock_repo = MagicMock()
-        mock_repo.get_latest.return_value = MagicMock(
+        mock_repo.get_by_output_path.return_value = MagicMock(
             id=1,
             title="Video",
             summary_markdown="desc",
@@ -2720,6 +2723,7 @@ class TestUploadSplitFiles:
 
         mock_split_job = MagicMock()
         mock_split_job.output_files = [f1, f2]
+        mock_split_job.status = JobStatus.COMPLETED
 
         mock_split_repo = MagicMock()
         mock_split_repo.get_by_merge_job_id.return_value = [mock_split_job]
