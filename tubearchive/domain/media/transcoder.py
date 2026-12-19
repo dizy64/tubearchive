@@ -594,6 +594,8 @@ class Transcoder:
         )
         # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
         with stabilization as transform:
+            if transform:
+                logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
             watermark_enabled = bool(watermark_text)
             filters = _build_filters(transform, watermark_enabled)
             profile = PROFILE_SDR

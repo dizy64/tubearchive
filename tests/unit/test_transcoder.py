@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -333,11 +334,13 @@ class TestTranscoderVidstab:
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """fileformat 옵션 미지원 시 1회 재시도 후 안정화를 계속 진행한다."""
         from tubearchive.infra.ffmpeg.executor import FFmpegError
 
         with (
+            caplog.at_level(logging.INFO, logger="tubearchive.domain.media.transcoder"),
             patch(
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
@@ -380,17 +383,20 @@ class TestTranscoderVidstab:
         assert second_call_kwargs["include_fileformat"] is False
         assert mock_transcoder.executor.run_analysis.call_count == 2
         mock_transform.assert_called_once()
+        assert caplog.messages.count("Vidstab: strength=heavy, crop=crop") == 1
 
     def test_vidstab_analysis_failure_skips_stabilization(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """vidstab detect 실패 시 graceful degradation (스킵 + warning)."""
         from tubearchive.infra.ffmpeg.executor import FFmpegError
 
         with (
+            caplog.at_level(logging.INFO, logger="tubearchive.domain.media.transcoder"),
             patch(
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
@@ -415,6 +421,7 @@ class TestTranscoderVidstab:
         mock_combined.assert_called_once()
         stabilize_arg = mock_combined.call_args.kwargs["stabilize_filter"]
         assert stabilize_arg == ""
+        assert "Vidstab: strength=" not in caplog.text
 
     @pytest.mark.parametrize("failure", [None, "filter", "analysis_interrupt", "encode"])
     def test_trf_temp_file_cleanup(
