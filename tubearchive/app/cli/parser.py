@@ -33,6 +33,10 @@ def _non_blank(value: str) -> str:
     return value
 
 
+def _split_value(value: str) -> str:
+    return _non_blank(value).strip()
+
+
 def create_parser() -> argparse.ArgumentParser:
     """
     CLI 파서 생성.
@@ -594,7 +598,7 @@ def create_parser() -> argparse.ArgumentParser:
     # 영상 분할 옵션
     parser.add_argument(
         "--split-duration",
-        type=_non_blank,
+        type=_split_value,
         default=None,
         metavar="DURATION",
         help="시간 기준 분할 (예: 1h, 30m, 1h30m), YouTube 12시간 제한 대응",
@@ -602,7 +606,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--split-size",
-        type=_non_blank,
+        type=_split_value,
         default=None,
         metavar="SIZE",
         help="파일 크기 기준 분할 (예: 10G, 256M), YouTube 256GB 제한 대응",

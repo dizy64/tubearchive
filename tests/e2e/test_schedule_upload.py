@@ -324,7 +324,15 @@ class TestScheduleUploadIntegration:
         assert output_path.stat().st_size > 0
 
 
-@pytest.mark.parametrize("option,value", [("--split-duration", "1s"), ("--split-size", "10M")])
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("--split-duration", "1s"),
+        ("--split-size", "10M"),
+        ("--split-duration", " 1s "),
+        ("--split-size", " 10M "),
+    ],
+)
 def test_single_upload_uses_only_new_segments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, value: str
 ) -> None:

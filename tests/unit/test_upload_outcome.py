@@ -48,8 +48,8 @@ def _record_merge(video: Path, *, split: bool = False) -> int:
 
 
 @pytest.mark.parametrize("mode", ["only", "merged", "no-job", "split"])
-def test_explicit_title_is_preserved(video: Path, send: MagicMock, mode: str) -> None:
-    title = "20260810 합주 | 원문 유지"
+@pytest.mark.parametrize("title", ["20260810 합주 | 원문 유지", " 앞뒤 공백 "])
+def test_explicit_title_is_preserved(video: Path, send: MagicMock, mode: str, title: str) -> None:
     job_id = _record_merge(video, split=mode == "split") if mode in ("merged", "split") else None
     flag = "--upload-only" if mode == "only" else "--upload"
     args = create_parser().parse_args([flag, str(video), "--upload-title", title])
