@@ -179,6 +179,28 @@ def test_report_conservatively_keeps_failed_and_different_audio(
     assert "확인 불가" in out and "자동 제외 안 함" in out
 
 
+def test_duplicate_output_checks_hardlinks_before_transcoding(source: Path) -> None:
+    from tubearchive.app.cli.pipeline import run_pipeline
+    from tubearchive.app.cli.validators import ValidatedArgs
+
+    output = source.with_name("merged.mp4")
+    args = ValidatedArgs([source], output, None, False, False, False, skip_duplicates=True)
+    with (
+        patch("tubearchive.domain.media.scanner.scan_fingerprint", return_value=fingerprint()),
+        patch.object(Path, "hardlink_to", side_effect=PermissionError("not supported")) as link,
+        patch(
+            "tubearchive.app.cli.pipeline._prepare_video_assembly", side_effect=AssertionError
+        ) as prepare,
+    ):
+        invoke("--skip-duplicates", "--dry-run", "-o", str(output), str(source))
+        link.assert_not_called()
+        with pytest.raises(OSError, match="하드 링크"):
+            run_pipeline(args)
+        prepare.assert_not_called()
+    assert not output.exists()
+    assert not list(source.parent.glob(".tubearchive-*"))
+
+
 def test_skipping_one_input_cannot_replace_existing_merge(source: Path) -> None:
     output = source.with_name("previous.mp4")
     output.write_bytes(b"merged")

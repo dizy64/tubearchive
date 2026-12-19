@@ -223,6 +223,17 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
             timelapse_output_path(output, args.timelapse_speed, args.output_dir),
             allow_overwrite=False,
         )
+    if not args.dry_run:
+        # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
+            probe = Path(folder) / "probe"
+            probe.touch()
+            try:
+                (probe.parent / "link").hardlink_to(probe)
+            except OSError as exc:
+                raise OSError(
+                    f"--skip-duplicates: 하드 링크 생성 실패: {output.parent} ({exc})"
+                ) from exc
     return scan
 
 

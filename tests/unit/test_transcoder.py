@@ -897,6 +897,34 @@ class TestTranscoderFallback:
         assert mock_build_cmd.call_args_list[1].args[4] == "vf_no_wm"
         mock_transcoder.job_repo.mark_completed.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "diagnostic",
+        [
+            "Error opening input: No such file or directory",
+            "Error during demuxing: Input/output error",
+            "corrupt input packet in stream 0",
+            "Error while decoding stream #0:0: Invalid data found when processing input",
+            "Error submitting packet to decoder: Invalid data found when processing input",
+        ],
+    )
+    def test_input_failure_does_not_retry_with_another_encoder(
+        self,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        diagnostic: str,
+    ) -> None:
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        error = FFmpegError("failed", stderr=diagnostic)
+        mock_transcoder.executor.run.side_effect = error
+        with pytest.raises(FFmpegError) as raised:
+            mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        assert raised.value is error
+        mock_transcoder.executor.run.assert_called_once()
+        mock_transcoder.job_repo.mark_failed.assert_called_once()
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
+
     def test_missing_drawtext_detects_exception_message_without_stderr(
         self,
         mock_transcoder: MagicMock,

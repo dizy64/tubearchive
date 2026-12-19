@@ -41,7 +41,11 @@ from tubearchive.infra.ffmpeg.effects import (
     create_silence_remove_filter,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
-from tubearchive.infra.ffmpeg.parsers import SilenceSegment, is_missing_drawtext_filter
+from tubearchive.infra.ffmpeg.parsers import (
+    SilenceSegment,
+    is_input_error,
+    is_missing_drawtext_filter,
+)
 from tubearchive.infra.ffmpeg.profiles import PROFILE_SDR, EncodingProfile, get_fallback_profile
 from tubearchive.shared.progress import ProgressInfo
 
@@ -640,6 +644,8 @@ class Transcoder:
                             progress_info_callback,
                         )
                     except FFmpegError as exc:
+                        if is_input_error(exc.stderr):
+                            raise
                         if retries_left:
                             retries_left -= 1
                             if watermark_enabled and is_missing_drawtext_filter(
