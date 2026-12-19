@@ -11,8 +11,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from tubearchive.app.cli.validators import ValidatedArgs
     from tubearchive.infra.notification.notifier import Notifier
 
+from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext, StageEvent
 from tubearchive.config import HooksConfig, UploadChunk, get_default_youtube_playlist
 from tubearchive.domain.media.hooks import HookContext, run_hooks
 from tubearchive.domain.media.splitter import probe_duration
@@ -64,6 +66,8 @@ def upload_to_youtube(
     thumbnail: Path | None = None,
     subtitle_path: Path | None = None,
     subtitle_language: str | None = None,
+    *,
+    context: PipelineContext | None = None,
 ) -> str | None:
     """
     영상을 YouTube에 업로드.
@@ -109,7 +113,12 @@ def upload_to_youtube(
     if validation.warnings:
         # 경고가 있으면 사용자 확인
         try:
-            response = safe_input("\n계속 업로드하시겠습니까? (y/N): ").lower()
+            if context and context.prompt:
+                response = context.prompt(
+                    validation.get_summary() + "\n계속 업로드하시겠습니까? (y/N)"
+                ).lower()
+            else:
+                response = safe_input("\n계속 업로드하시겠습니까? (y/N): ").lower()
             if response not in ("y", "yes"):
                 print("업로드가 취소되었습니다.")
                 return None
@@ -158,6 +167,9 @@ def upload_to_youtube(
             if percent == last_percent:
                 return  # 중복 업데이트 방지
             last_percent = percent
+            if context is not None and context.on_progress is not None:
+                context.emit(StageEvent("upload", "running", percent))
+                return
 
             filled = int(bar_width * percent / 100)
             bar = "█" * filled + "░" * (bar_width - filled)
@@ -171,6 +183,8 @@ def upload_to_youtube(
                 sys.stdout.write("\n")
                 sys.stdout.flush()
 
+        if context is not None:
+            context.check_cancelled()
         result = uploader.upload(
             file_path=file_path,
             title=video_title,
@@ -250,6 +264,7 @@ def upload_to_youtube(
 def _resolve_upload_thumbnail(
     explicit_thumbnail: Path | None,
     generated_thumbnail_paths: list[Path] | None = None,
+    context: PipelineContext | None = None,
 ) -> Path | None:
     """업로드용 썸네일 경로를 결정한다.
 
@@ -276,6 +291,14 @@ def _resolve_upload_thumbnail(
         size_mb = path.stat().st_size / (1024 * 1024)
         print(f"  {i}. {path.name} ({size_mb:.1f}MB)")
 
+    if context and context.prompt:
+        names = "\n".join(f"{i}. {p.name}" for i, p in enumerate(generated_thumbnail_paths, 1))
+        choice = context.prompt(f"썸네일 번호를 입력하세요 (0: 건너뛰기)\n{names}")
+        if not choice or choice == "0":
+            return None
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(generated_thumbnail_paths):
+            raise ValueError("올바른 썸네일 번호가 아닙니다.")
+        return generated_thumbnail_paths[int(choice) - 1]
     selected = _interactive_select(generated_thumbnail_paths, "선택: ")
     if selected is None:
         return None
@@ -416,6 +439,8 @@ def _upload_split_files(
     thumbnail: Path | None = None,
     subtitle_path: Path | None = None,
     subtitle_language: str | None = None,
+    *,
+    context: PipelineContext | None = None,
 ) -> list[str]:
     """분할 파일을 순차적으로 YouTube에 업로드한다.
 
@@ -465,6 +490,8 @@ def _upload_split_files(
     total = len(split_files)
     uploaded_ids: list[str] = []
     for i, split_file in enumerate(split_files):
+        if context is not None:
+            context.check_cancelled()
         part_title = f"{title} (Part {i + 1}/{total})" if title else None
 
         # 챕터 리매핑된 설명 생성
@@ -494,9 +521,12 @@ def _upload_split_files(
                 thumbnail=thumbnail,
                 subtitle_path=subtitle_path,
                 subtitle_language=subtitle_language,
+                context=context,
             )
             # 경고 확인 단계에서 취소했다면 이후 파트도 보내지 않는다.
             if video_id is None:
+                if context is not None:
+                    raise PipelineCancelledError("분할 영상 업로드를 취소했습니다.")
                 break
             if split_job_id is not None:
                 try:
@@ -506,6 +536,8 @@ def _upload_split_files(
                 except Exception as e:
                     logger.warning(f"Failed to save youtube_id for part {i + 1}: {e}")
             uploaded_ids.append(video_id)
+        except PipelineCancelledError:
+            raise
         except Exception as e:
             logger.error(f"Part {i + 1}/{total} upload failed: {e}")
             print(f"  ⚠️  Part {i + 1} 업로드 실패: {e}")
@@ -580,7 +612,7 @@ def _get_or_create_project_playlist(
 
 def _upload_after_pipeline(
     output_path: Path,
-    args: argparse.Namespace,
+    args: argparse.Namespace | ValidatedArgs,
     notifier: Notifier | None = None,
     publish_at: str | None = None,
     generated_thumbnail_paths: list[Path] | None = None,
@@ -590,6 +622,7 @@ def _upload_after_pipeline(
     hooks: HooksConfig | None = None,
     *,
     merge_job_id: int | None = None,
+    context: PipelineContext | None = None,
 ) -> list[str]:
     """파이프라인 완료 후 YouTube 업로드를 수행한다.
 
@@ -613,6 +646,7 @@ def _upload_after_pipeline(
     thumbnail = _resolve_upload_thumbnail(
         explicit_thumbnail=explicit_thumbnail,
         generated_thumbnail_paths=generated_thumbnail_paths,
+        context=context,
     )
     if thumbnail is not None:
         logger.info(
@@ -651,6 +685,8 @@ def _upload_after_pipeline(
         if not part.is_file():
             raise FileNotFoundError(f"분할 영상 파일을 찾을 수 없습니다: {part}")
 
+    if context is not None:
+        context.check_cancelled()
     playlist_ids = resolve_playlist_ids(args.playlist)
 
     # 프로젝트 플레이리스트 자동 생성/사용
@@ -671,12 +707,13 @@ def _upload_after_pipeline(
             privacy=args.upload_privacy,
             merge_job_id=merge_job_id,
             playlist_ids=playlist_ids,
-            chunk_mb=args.upload_chunk,
+            chunk_mb=getattr(args, "upload_chunk", None),
             split_job_id=split_job.id,
             publish_at=publish_at,
             thumbnail=thumbnail,
             subtitle_path=subtitle_path,
             subtitle_language=subtitle_language,
+            context=context,
         )
     else:
         video_id = upload_to_youtube(
@@ -687,16 +724,22 @@ def _upload_after_pipeline(
             publish_at=publish_at,
             merge_job_id=merge_job_id,
             playlist_ids=playlist_ids,
-            chunk_mb=args.upload_chunk,
+            chunk_mb=getattr(args, "upload_chunk", None),
             thumbnail=thumbnail,
             subtitle_path=subtitle_path,
             subtitle_language=subtitle_language,
+            context=context,
         )
         if video_id:
             uploaded_ids = [video_id]
 
     # 성공한 파트의 ID는 보존하되 전체 성공 시에만 완료를 알린다.
     if len(uploaded_ids) != (len(split_files) or 1):
+        # 진행 화면에서는 일부 성공을 전체 완료로 표시하지 않는다.
+        if context is not None:
+            if not split_files:
+                raise PipelineCancelledError("업로드를 취소했습니다.")
+            raise RuntimeError(f"분할 업로드 실패 ({len(uploaded_ids)}/{len(split_files)}개 완료)")
         return uploaded_ids
 
     if notifier:

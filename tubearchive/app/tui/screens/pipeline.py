@@ -12,15 +12,22 @@ import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from threading import Event
+from typing import ClassVar
 
+from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
+from textual.binding import BindingType
 from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, Label
+from textual.widgets import Button, Input, Label
 
-from tubearchive.app.cli.context import PipelineContext
+from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext, ProgressEvent
+from tubearchive.app.cli.main import upload_pipeline_output
 from tubearchive.app.cli.pipeline import run_pipeline
+from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.app.tui.models import TuiOptionState
 from tubearchive.app.tui.widgets.audio_analysis_panel import AudioAnalysisPanel
 from tubearchive.app.tui.widgets.audio_browser import AudioBrowserPane
@@ -81,6 +88,34 @@ class _TuiLogHandler(logging.Handler):
 # ---------------------------------------------------------------------------
 
 
+class _UploadPrompt(ModalScreen[str]):
+    """업로드 확인과 썸네일 번호를 터미널 입력 대신 화면에서 받는다."""
+
+    DEFAULT_CSS = """
+    _UploadPrompt { align: center middle; }
+    _UploadPrompt > Vertical {
+        width: 72; max-width: 98%; height: auto; max-height: 90%;
+        border: round $accent; background: $surface; padding: 1 2; overflow-y: auto;
+    }
+    """
+    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "취소")]
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.message, markup=False)
+            yield Input(placeholder="입력 후 Enter")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def action_cancel(self) -> None:
+        self.dismiss("")
+
+
 class PipelinePane(Widget):
     """파이프라인 실행 패널.
 
@@ -134,6 +169,7 @@ class PipelinePane(Widget):
         self.initial_path = initial_path
         self._initial_state = initial_state
         self._pipeline_active: bool = False
+        self._cancel = Event()
 
     def compose(self) -> ComposeResult:
         with Vertical():
@@ -222,7 +258,10 @@ class PipelinePane(Widget):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "run-button":
-            self._launch_pipeline()
+            if self._pipeline_active:
+                self.request_cancel()
+            else:
+                self._launch_pipeline()
         elif event.button.id == "analyze-button":
             self._launch_audio_analysis()
 
@@ -256,11 +295,21 @@ class PipelinePane(Widget):
         )
         self.query_one("#analyze-button", Button).disabled = not can_analyze
 
+    def request_cancel(self) -> None:
+        self._cancel.set()
+        self.query_one("#run-button", Button).disabled = True
+        self.query_one("#pipeline-status", Label).update(
+            "취소 요청됨 · 진행 중인 작업이 끝나면 중단합니다."
+        )
+
     def _show_progress_view(self) -> None:
         """옵션 뷰 → 진행률 뷰로 전환."""
         self.query_one("#pipeline-body").display = False
         self.query_one("#pipeline-progress").display = True
-        self.query_one("#run-button", Button).disabled = True
+        self._cancel.clear()
+        run = self.query_one("#run-button", Button)
+        run.label = "작업 취소"
+        run.disabled = False
         self.query_one("#analyze-button", Button).disabled = True
 
     def _launch_audio_analysis(self) -> None:
@@ -389,13 +438,15 @@ class PipelinePane(Widget):
 
         target_label = targets[0].name if targets else "?"
         panel = self.query_one(FileProgressPanel)
-        panel.start(f"처리 중: {target_label}")
+        panel.start(f"처리 중: {target_label}", upload=validated_args.upload)
         self.query_one("#pipeline-status", Label).update("실행 중...")
 
         self._run_pipeline_worker(validated_args, notifier)
 
     @work(thread=True, exclusive=True)
-    def _run_pipeline_worker(self, validated_args: object, notifier: Notifier | None) -> None:
+    def _run_pipeline_worker(
+        self, validated_args: ValidatedArgs, notifier: Notifier | None
+    ) -> None:
         """worker 스레드에서 run_pipeline() 실행.
 
         stdout/stderr를 캡처하고 logging 핸들러를 임시 추가해
@@ -409,12 +460,20 @@ class PipelinePane(Widget):
         def _safe_append(text: str) -> None:
             self.app.call_from_thread(panel.append_log, text)
 
-        def _on_progress(event: object) -> None:
+        def _on_progress(event: ProgressEvent) -> None:
             self.app.call_from_thread(panel.handle_event, event)
+
+        def _prompt(message: str) -> str:
+            reply: str = self.app.call_from_thread(
+                self.app.push_screen_wait, _UploadPrompt(message)
+            )
+            return reply
 
         writer = _TuiWriter(_safe_append)
         log_handler = _TuiLogHandler(_safe_append)
-        context = PipelineContext(notifier=notifier, on_progress=_on_progress)
+        context = PipelineContext(
+            notifier=notifier, on_progress=_on_progress, cancel_event=self._cancel, prompt=_prompt
+        )
 
         root_logger = logging.getLogger()
         prev_level = root_logger.level
@@ -422,8 +481,21 @@ class PipelinePane(Widget):
         root_logger.addHandler(log_handler)
         try:
             with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
-                output_path = run_pipeline(validated_args, context=context)  # type: ignore[arg-type]
+                thumbnails: list[Path] = []
+                subtitles: list[Path] = []
+                output_path = run_pipeline(
+                    validated_args,
+                    context=context,
+                    generated_thumbnail_paths=thumbnails,
+                    generated_subtitle_paths=subtitles,
+                )
+                if validated_args.upload:
+                    upload_pipeline_output(
+                        output_path, validated_args, context, thumbnails, subtitles
+                    )
             self.app.call_from_thread(self._on_pipeline_done, output_path)
+        except PipelineCancelledError, KeyboardInterrupt:
+            self.app.call_from_thread(self._on_pipeline_cancelled)
         except Exception as exc:
             self.app.call_from_thread(self._on_pipeline_error, str(exc))
         finally:
@@ -445,11 +517,16 @@ class PipelinePane(Widget):
         panel = self.query_one(FileProgressPanel)
         output_str = str(output_path) if output_path != Path() else "(완료)"
         panel.finish(output_str)
-        self.query_one("#pipeline-status", Label).update(f"완료: {output_str}")
+        self.query_one("#pipeline-status", Label).update(f"완료: {escape(output_str)}")
+        self._reset_after_pipeline()
+
+    def _on_pipeline_cancelled(self) -> None:
+        self.query_one(FileProgressPanel).cancel()
+        self.query_one("#pipeline-status", Label).update("작업 취소됨")
         self._reset_after_pipeline()
 
     def _on_pipeline_error(self, message: str) -> None:
         panel = self.query_one(FileProgressPanel)
         panel.error(message)
-        self.query_one("#pipeline-status", Label).update(f"[red]오류: {message}[/]")
+        self.query_one("#pipeline-status", Label).update(f"[red]오류: {escape(message)}[/]")
         self._reset_after_pipeline()

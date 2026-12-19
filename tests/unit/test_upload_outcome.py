@@ -345,3 +345,45 @@ def test_split_uses_real_parent_before_creating_parts(tmp_path: Path) -> None:
         parts = _run_splitting(merged, args, None)
     assert len(parts) == 1 and parts[0].parent.parent.samefile(parent)
     assert [item.path for item in scan_videos([parent])] == [merged.resolve()]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [("all", "done"), ("partial", "failed"), ("cancel", "cancelled")],
+)
+def test_pipeline_upload_status_requires_all_ids(
+    video: Path, send: MagicMock, scenario: str, expected: str
+) -> None:
+    from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext
+    from tubearchive.app.cli.main import upload_pipeline_output
+    from tubearchive.app.cli.validators import ValidatedArgs
+
+    args = ValidatedArgs(
+        targets=[video],
+        output=video,
+        output_dir=None,
+        no_resume=True,
+        keep_temp=False,
+        dry_run=False,
+        upload=True,
+        upload_privacy="private",
+    )
+    events = []
+    job = _record_merge(video, split=True)
+    ctx = PipelineContext(merge_job_id=job, on_progress=events.append)
+    if scenario == "partial":
+        send.side_effect = [MagicMock(video_id="ok"), RuntimeError("fail")]
+
+    with patch("tubearchive.infra.youtube.uploader.validate_upload") as validate:
+        validate.return_value.warnings = ["확인 필요"] if scenario == "cancel" else []
+        with patch("tubearchive.app.cli.main.safe_input", return_value="n"):
+            if scenario == "all":
+                upload_pipeline_output(video, args, ctx, [], [])
+                assert send.call_count == 2
+                assert send.call_args.kwargs["privacy"] == "private"
+            else:
+                error = PipelineCancelledError if scenario == "cancel" else RuntimeError
+                with pytest.raises(error):
+                    upload_pipeline_output(video, args, ctx, [], [])
+                assert send.call_count == (0 if scenario == "cancel" else 2)
+    assert [(e.stage, e.status) for e in events] == [("upload", "running"), ("upload", expected)]

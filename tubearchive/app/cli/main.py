@@ -186,7 +186,7 @@ def cmd_init_config() -> None:
 
 
 # --- context.py re-exports ---
-from tubearchive.app.cli.context import PipelineContext  # noqa: E402
+from tubearchive.app.cli.context import PipelineCancelledError, PipelineContext  # noqa: E402
 
 # --- parser.py re-exports ---
 from tubearchive.app.cli.parser import (  # noqa: E402, F401
@@ -292,6 +292,32 @@ def _read_cli_config(value: str | None, *, master: bool = False) -> tuple[Path, 
     return config_path, load_config(
         config_path, strict_audio_master=master, strict_read=True, required=value is not None
     )
+
+
+def upload_pipeline_output(
+    output: Path,
+    options: ValidatedArgs,
+    context: PipelineContext,
+    thumbnails: list[Path],
+    subtitles: list[Path],
+    *,
+    cli_args: argparse.Namespace | None = None,
+) -> None:
+    """CLI와 TUI가 같은 병합 이력과 부가 파일로 업로드를 마칠 때까지 기다린다."""
+    with context.stage("upload"):
+        _upload_after_pipeline(
+            output,
+            cli_args if cli_args is not None else options,
+            merge_job_id=context.merge_job_id,
+            context=context,
+            notifier=context.notifier,
+            publish_at=options.schedule,
+            generated_thumbnail_paths=thumbnails,
+            subtitle_path=subtitles[0] if subtitles else None,
+            subtitle_language=options.subtitle_lang,
+            explicit_thumbnail=options.set_thumbnail,
+            hooks=options.hooks,
+        )
 
 
 def main() -> None:
@@ -548,26 +574,21 @@ def main() -> None:
             generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
             generated_subtitle_paths=pipeline_generated_subtitle_paths,
         )
-        subtitle_path = (
-            pipeline_generated_subtitle_paths[0] if pipeline_generated_subtitle_paths else None
-        )
+        if validated_args.upload:
+            upload_pipeline_output(
+                output_path,
+                validated_args,
+                context,
+                pipeline_generated_thumbnail_paths,
+                pipeline_generated_subtitle_paths,
+                cli_args=args,
+            )
         print("\n✅ 완료!")
         print(f"📹 출력 파일: {output_path}")
 
-        if validated_args.upload:
-            _upload_after_pipeline(
-                output_path,
-                args,
-                merge_job_id=context.merge_job_id,
-                notifier=notifier,
-                publish_at=validated_args.schedule,
-                generated_thumbnail_paths=pipeline_generated_thumbnail_paths,
-                subtitle_path=subtitle_path,
-                subtitle_language=validated_args.subtitle_lang,
-                explicit_thumbnail=validated_args.set_thumbnail,
-                hooks=config.hooks,
-            )
-
+    except PipelineCancelledError as exc:
+        logger.info("%s", exc)
+        sys.exit(130)
     except AllVideosSkippedError as exc:
         print(str(exc))
         return

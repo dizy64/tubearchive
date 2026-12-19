@@ -49,6 +49,7 @@ StageStatus = Literal["running", "done", "failed", "cancelled", "skipped"]
 class StageEvent:
     stage: Stage
     status: StageStatus
+    percent: int | None = None
 
 
 ProgressEvent = FileStartEvent | FileProgressEvent | FileDoneEvent | StageEvent
@@ -66,6 +67,7 @@ class PipelineContext:
     on_progress: Callable[[ProgressEvent], None] | None = field(default=None)
     merge_job_id: int | None = None
     cancel_event: Event | None = None
+    prompt: Callable[[str], str] | None = None
 
     def emit(self, event: ProgressEvent) -> None:
         if self.on_progress is not None:

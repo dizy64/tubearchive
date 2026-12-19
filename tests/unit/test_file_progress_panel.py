@@ -134,3 +134,43 @@ async def test_failure_does_not_count_as_completed_and_retry_resets_the_bar() ->
         panel.handle_event(FileStartEvent("again.mov", 0, 1))
         await pilot.pause()
         assert bar.progress == 0 and bar.total == 1
+
+
+@pytest.mark.asyncio
+async def test_stage_speed_disk_and_pending_server_confirmation() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from textual.app import App, ComposeResult
+    from textual.widgets import Label
+
+    from tubearchive.app.cli.context import StageEvent
+    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel, _FileRow
+    from tubearchive.shared.progress import ProgressInfo
+
+    class TestApp(App[None]):
+        def compose(self) -> ComposeResult:
+            yield FileProgressPanel()
+
+    async with TestApp().run_test(size=(100, 30)) as pilot:
+        panel = pilot.app.query_one(FileProgressPanel)
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(used=3 << 30, total=10 << 30)):
+            panel.start(upload=True)
+            panel.handle_event(StageEvent("scan", "done"))
+            panel.handle_event(StageEvent("transcode", "running"))
+            panel.handle_event(FileStartEvent("공연.mov", 0, 1))
+            info = ProgressInfo(50, 1, 2, 42.5)
+            panel.handle_event(FileProgressEvent("공연.mov", 0, info))
+            await pilot.pause()
+            assert "42.5 fps" in str(panel.query_one(_FileRow).render())
+            metrics = str(panel.query_one("#fp-metrics", Label).render())
+            assert "3.0 GB" in metrics and "10.0 GB" in metrics
+        panel.handle_event(FileDoneEvent("공연.mov", 0, True))
+        panel.handle_event(StageEvent("transcode", "done"))
+        panel.handle_event(StageEvent("merge", "done"))
+        panel.handle_event(StageEvent("upload", "running", 100))
+        stages = panel.query_one("#fp-stages", Label)
+        assert "업로드 확인 중" in str(stages.render())
+        panel.handle_event(StageEvent("upload", "cancelled"))
+        assert "업로드 취소" in str(stages.render())
+        assert "업로드 완료" not in str(stages.render())
