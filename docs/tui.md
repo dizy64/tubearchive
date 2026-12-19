@@ -30,6 +30,10 @@ uv run tubearchive tui ~/Videos/Trip2026/
 | History | 트랜스코딩/병합/업로드 이력 조회 |
 | YouTube | 인증 상태, 플레이리스트, 업로드 옵션 확인 |
 
+## YouTube 전송 방식
+
+기본 청크 크기는 32 MiB입니다. 단일 요청으로 스트리밍하려면 `TUBEARCHIVE_UPLOAD_CHUNK_MB=single tubearchive tui`로 시작하거나 설정 파일의 `[youtube]` 아래에 `upload_chunk_mb = "single"`을 지정하세요. 단일 요청 진행률은 파일을 읽은 위치 기준이고, 영상 ID를 받은 뒤에만 완료로 표시합니다. YouTube 탭의 업로드 로그에서 전송 방식과 소요 시간, 평균 Mbps를 확인할 수 있습니다.
+
 ## 단축키
 
 | 키 | 동작 |
