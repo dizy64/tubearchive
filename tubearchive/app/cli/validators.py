@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tubearchive.app.cli.audio_master_options import validate_audio_master_options
-from tubearchive.app.cli.parser import parse_schedule_datetime
+from tubearchive.app.cli.parser import DEFAULT_DUPLICATE_THRESHOLD, parse_schedule_datetime
 from tubearchive.config import (
     HooksConfig,
     get_default_auto_lut,
@@ -159,6 +159,8 @@ class ValidatedArgs:
     upload_privacy: str = "unlisted"
     playlist: list[str] | None = None
     has_preset: bool = False
+    skip_duplicates: bool = False
+    duplicate_threshold: float = DEFAULT_DUPLICATE_THRESHOLD
 
 
 class PresetError(ValueError):
@@ -169,6 +171,7 @@ def direct_upload_if_single(args: ValidatedArgs) -> bool:
     """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
     return (
         args.upload
+        and not args.skip_duplicates
         and args.external_audio_path is None
         and args.external_audio_dir is None
         and args.template_intro is None
@@ -325,6 +328,11 @@ def validate_args(
     watch_paths_raw = watch_arg if watch_arg is not None else list(get_default_watch_paths())
     watch_mode = bool(watch_paths_raw)
     has_preset = bool(getattr(args, "preset", None))
+    skip_duplicates = bool(getattr(args, "skip_duplicates", False))
+    if watch_mode and skip_duplicates:
+        raise ValueError(
+            "감시 중 출력명이 겹칩니다. --skip-duplicates 실행 전 감시 경로를 해제하세요."
+        )
     if watch_mode and has_preset and args.dry_run:
         raise PresetError("--preset --dry-run 실행 전 CLI와 설정의 감시 경로를 해제하세요.")
     watch_paths: list[Path] = []
@@ -746,7 +754,10 @@ def validate_args(
         targets=targets,
         output=output,
         output_dir=output_dir,
-        no_resume=args.no_resume,
+        # 중단된 임시 변환본에는 원본 지문이 없어 지금의 원본과 같은지 보장할 수 없다.
+        no_resume=args.no_resume or skip_duplicates,
+        skip_duplicates=skip_duplicates,
+        duplicate_threshold=getattr(args, "duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD),
         keep_temp=args.keep_temp,
         dry_run=args.dry_run,
         denoise=denoise_flag,

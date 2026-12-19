@@ -524,6 +524,25 @@ class TestMerger:
         with pytest.raises(RuntimeError, match="FFmpeg merge failed"):
             merger.merge(video_paths, output_path)
 
+    def test_partial_merge_rejects_existing_single_output(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "one.mp4"
+        source.write_bytes(b"one")
+        out = tmp_path / "previous.mp4"
+        out.write_bytes(b"earlier")
+        with pytest.raises(FileExistsError):
+            merger.merge([source], out, overwrite=False)
+        assert out.read_bytes() == b"earlier"
+
+    def test_partial_merge_never_prompts_for_overwrite(
+        self, merger: Merger, tmp_path: Path
+    ) -> None:
+        cmd = merger.build_merge_command(
+            tmp_path / "list.txt", tmp_path / "out.mp4", overwrite=False
+        )
+        assert "-n" in cmd and "-y" not in cmd
+
     def test_merge_with_single_file(self, merger: Merger, tmp_path: Path) -> None:
         """단일 파일은 복사만 (subprocess 호출 없음)."""
         video_path = tmp_path / "single.mp4"

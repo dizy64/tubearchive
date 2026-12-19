@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from tubearchive.domain.media.fingerprint import Fingerprint, frame_hash
 from tubearchive.domain.models.video import VideoFile
 from tubearchive.shared.validators import VIDEO_EXTENSIONS
 
@@ -170,10 +171,19 @@ def scan_videos(targets: list[Path]) -> list[VideoFile]:
     # VideoFile 객체 생성
     videos = [_create_video_file(path) for path in video_paths]
 
-    # 생성 시간 순 정렬
-    videos.sort(key=lambda v: v.creation_time)
+    # 생성 시간이 같은 복사본도 조회와 실행에서 같은 파일을 먼저 선택한다.
+    videos.sort(key=lambda v: (v.creation_time, v.path))
 
     return videos
+
+
+def scan_fingerprint(path: Path) -> Fingerprint:
+    """명시적인 중복 스캔에서만 영상 프레임과 오디오 스트림을 읽는다."""
+    from tubearchive.infra.ffmpeg.sampling import sample_video
+
+    duration_ms, frames, streams = sample_video(path)
+    hashes, colors = zip(*(frame_hash(frame) for frame in frames), strict=True)
+    return Fingerprint(duration_ms, hashes, b"".join(colors), streams)
 
 
 def _is_video_file(path: Path) -> bool:

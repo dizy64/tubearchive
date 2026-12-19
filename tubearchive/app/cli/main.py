@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from tubearchive.app.cli.audio_master_options import audio_master_requested
+from tubearchive.app.cli.duplicates import AllVideosSkippedError, handle_duplicate_options
 from tubearchive.app.cli.presets import handle_presets
 
 if TYPE_CHECKING:
@@ -341,6 +342,8 @@ def main() -> None:
     master_mode = audio_master_requested(args)
     try:
         config_path, config = _read_cli_config(args.config, master=master_mode)
+        if handle_duplicate_options(args, config, parser.provided_options, master=master_mode):
+            return
         if handle_presets(args, config, parser.provided_options, master=master_mode):
             return
     except ValueError as exc:
@@ -571,6 +574,9 @@ def main() -> None:
                 hooks=config.hooks,
             )
 
+    except AllVideosSkippedError as exc:
+        print(str(exc))
+        return
     except PresetError as e:
         parser.error(str(e))
     except (FileNotFoundError, ValueError, ValidationError) as e:

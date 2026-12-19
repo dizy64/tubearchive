@@ -18,7 +18,9 @@ from tubearchive.infra.db.repository import (
 logger = logging.getLogger(__name__)
 
 
-def _mark_transcoding_jobs_merged(results: list[tuple[int, Path]]) -> None:
+def _mark_transcoding_jobs_merged(
+    results: list[tuple[int, Path]], *, fingerprints: dict[int, str] | None = None
+) -> None:
     """임시 파일 정리 전에 이번 병합에 사용한 작업만 merged로 갱신한다."""
     if not results:
         return
@@ -27,9 +29,17 @@ def _mark_transcoding_jobs_merged(results: list[tuple[int, Path]]) -> None:
 
         with database_session() as conn:
             job_repo = TranscodingJobRepository(conn)
-            count = job_repo.mark_merged_results(results)
+            if fingerprints is None:
+                count = job_repo.mark_merged_results(results)
+            else:
+                with job_repo.transaction():
+                    count = job_repo.mark_merged_results(results, fingerprints=fingerprints)
+                    if count != len(results):
+                        raise ValueError("중복 확인에 필요한 병합 작업 이력이 불일치합니다.")
         logger.debug(f"Marked {count} transcoding jobs as merged")
     except Exception:
+        if fingerprints is not None:
+            raise
         logger.warning("Failed to mark transcoding jobs as merged", exc_info=True)
 
 

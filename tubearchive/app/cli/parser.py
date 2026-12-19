@@ -30,6 +30,41 @@ from tubearchive.infra.ffmpeg.constants import WB_PRESETS
 logger = logging.getLogger(__name__)
 
 
+# 처리 파이프라인과 별도로 실행되는 관리·조회 명령.
+NON_PIPELINE_COMMANDS = {
+    "--detect-silence",
+    "--init-config",
+    "--reset-build",
+    "--reset-upload",
+    "--fix-device-models",
+    "--export-db",
+    "--import-db",
+    "--run-hook",
+    "--notify-test",
+    "--upload-only",
+    "--setup-youtube",
+    "--youtube-auth",
+    "--list-playlists",
+    "--project-list",
+    "--project-detail",
+    "--status",
+    "--status-detail",
+    "--stats",
+    "--catalog",
+    "--search",
+    "--device",
+}
+
+DEFAULT_DUPLICATE_THRESHOLD = 0.95
+
+
+def _duplicate_threshold(value: str) -> float:
+    threshold = float(value)
+    if not 0 < threshold <= 1:
+        raise argparse.ArgumentTypeError("중복 유사도는 0보다 크고 1 이하여야 합니다.")
+    return threshold
+
+
 def _non_blank(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("공백이 아닌 값을 입력하세요.")
@@ -549,6 +584,27 @@ def create_parser() -> CLIArgumentParser:
         action="store_true",
         default=False,
         help="영상 간 페이드 효과 비활성화 (--fade-duration 0과 동일)",
+    )
+
+    duplicates = parser.add_mutually_exclusive_group()
+    duplicates.add_argument(
+        "--check-duplicates",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="중복 영상 그룹과 이전 처리 시각만 확인 (읽기 전용)",
+    )
+    duplicates.add_argument(
+        "--skip-duplicates",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="중복 영상을 제외하고 남은 입력을 새로 처리",
+    )
+    parser.add_argument(
+        "--duplicate-threshold",
+        type=_duplicate_threshold,
+        default=argparse.SUPPRESS,
+        metavar="RATIO",
+        help=f"영상 유사도 기준 (기본 {DEFAULT_DUPLICATE_THRESHOLD}, 단독 사용 시 조회)",
     )
 
     parser.add_argument(

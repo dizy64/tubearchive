@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tubearchive.app.cli.context import PipelineContext
+from tubearchive.app.cli.duplicates import AllVideosSkippedError, DuplicateScan, find_duplicates
 
 # Re-export submodule symbols so ``tubearchive.app.cli.pipeline.<name>`` keeps
 # exposing every public/private name it did before the package split.
@@ -48,6 +49,8 @@ from tubearchive.app.cli.pipeline.postprocess import (
     _generate_thumbnails,
     _generate_timelapse,
     _print_quality_report,
+    subtitle_burn_path,
+    timelapse_output_path,
 )
 from tubearchive.app.cli.pipeline.single_file import (
     handle_single_file_upload,
@@ -91,6 +94,7 @@ from tubearchive.domain.services.external_audio import (
 )
 from tubearchive.infra.db.repository import SplitJobRepository
 from tubearchive.shared.progress import format_size
+from tubearchive.shared.validators import validate_output_path
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +198,27 @@ def _resolve_output_path(validated_args: ValidatedArgs) -> Path:
     output_filename = get_output_filename(validated_args.targets)
     output_dir = validated_args.output_dir or Path.cwd()
     return output_dir / output_filename
+
+
+def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> DuplicateScan:
+    """실행과 dry-run이 같은 입력과 출력 충돌을 검사한다."""
+    if not videos:
+        raise ValueError("No video files found")
+    scan = find_duplicates(videos, args.duplicate_threshold, skip=True)
+    if not scan.retained:
+        raise AllVideosSkippedError("모두 중복이어서 처리할 영상이 없습니다.")
+
+    # 지문 이력의 근거인 이전 병합본과 제외한 원본을 새 결과로 덮어쓰지 않는다.
+    output = _resolve_output_path(args)
+    validate_output_path(output, allow_overwrite=False)
+    if args.subtitle and args.subtitle_burn:
+        validate_output_path(subtitle_burn_path(output), allow_overwrite=False)
+    if args.timelapse_speed:
+        validate_output_path(
+            timelapse_output_path(output, args.timelapse_speed, args.output_dir),
+            allow_overwrite=False,
+        )
+    return scan
 
 
 def _is_file_in_use(path: Path) -> bool:
@@ -604,6 +629,10 @@ def run_pipeline(
         logger.info(f"  - {video_file.path.name}")
 
     video_files = _apply_ordering(video_files, validated_args)
+    scan = None
+    if validated_args.skip_duplicates:
+        scan = _scan_for_deduplication(video_files, validated_args)
+        video_files = scan.retained
 
     has_external_audio = validated_args.external_audio_path or validated_args.external_audio_dir
     if (
@@ -618,7 +647,7 @@ def run_pipeline(
         _detect_silence_only(video_files, validated_args)
         return Path()  # 빈 경로 반환
 
-    # 단일 파일 + --upload 시 빠른 경로
+    # 중복을 빼고 하나만 남아도 처리 결과와 해당 영상의 병합 이력을 남긴다.
     if len(video_files) == 1 and direct_upload_if_single(validated_args):
         if validated_args.has_preset:
             raise PresetError(
@@ -712,6 +741,7 @@ def run_pipeline(
     final_path = Merger(temp_dir=temp_dir).merge(
         [r.output_path for r in results],
         output_path,
+        overwrite=scan is None,
     )
     logger.info(f"Final output: {final_path}")
 
@@ -811,7 +841,21 @@ def run_pipeline(
             )
             continue
         merged_outputs.append((result.job_id, result.output_path))
-    _mark_transcoding_jobs_merged(merged_outputs)
+    if scan is not None:
+        try:
+            scan.check_sources()
+        except OSError, ValueError:
+            # 병합은 끝났으나 원본이 교체됐다. 다음 실행에서 이전 변환본을 재사용하지 않는다.
+            _mark_transcoding_jobs_merged(merged_outputs, fingerprints={})
+            raise
+        fingerprints = {
+            r.job_id: scan.fingerprints[vf.path]
+            for r, vf in zip(main_results, main_video_files, strict=True)
+            if r.job_id is not None and vf.path in scan.fingerprints
+        }
+        _mark_transcoding_jobs_merged(merged_outputs, fingerprints=fingerprints)
+    else:
+        _mark_transcoding_jobs_merged(merged_outputs)
     if not validated_args.keep_temp:
         _cleanup_temp(temp_dir, results, final_path)
 
@@ -843,6 +887,8 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     video_files = scan_videos(validated_args.targets)
     original_count = len(video_files)
     video_files = _apply_ordering(video_files, validated_args, allow_interactive=False)
+    if validated_args.skip_duplicates:
+        video_files = _scan_for_deduplication(video_files, validated_args).retained
     output_str = str(_resolve_output_path(validated_args))
 
     print("\n=== Dry Run Execution Plan ===")

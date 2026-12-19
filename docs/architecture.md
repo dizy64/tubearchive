@@ -46,6 +46,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 ### 핵심 컴포넌트
 
 **app/cli/pipeline/** (패키지, + **main.py** re-export): CLI 파이프라인 오케스트레이터 (아래 함수들은 `__init__` 또는 transcode/postprocess/persistence/archive/io_utils/single_file 서브모듈에 분산되어 있으나 패키지 `__init__`이 전부 re-export)
+- [중복 영상 확인과 제외](../README.md#중복-영상-확인과-제외)는 필터링·정렬 후 템플릿과 시퀀스 조립 전에 실행한다. `infra/ffmpeg/sampling.py`가 영상 길이의 10%, 30%, 50%, 70%, 90%에서 프레임을 읽는다. `domain/media/fingerprint.py`가 32×32 프레임의 저주파 DCT 계수로 지문을 만들고 평균 색 및 압축 스트림 일치 여부를 비교한다. `app/cli/duplicates.py`는 현재 입력과 이전 병합 이력을 묶어 보고한다.
 - `run_pipeline()`: 메인 파이프라인 (스캔→그룹핑→[스킵판정]→트랜스코딩→병합→후처리→저장→[분할]). 본체는 단계별 헬퍼로 분해되어 오케스트레이션만 담당
   - `_prepare_video_assembly()`(__init__): 템플릿 삽입+시퀀스 그룹핑+fade_map+외부 오디오 세그먼트 → `_VideoAssembly` 반환
   - `_build_transcode_options()`(transcode): `ValidatedArgs`+fade_map+세그먼트 → `TranscodeOptions`
@@ -311,7 +312,7 @@ scan_videos() → group_sequences() → reorder_with_groups()
 - DB 스키마 버전 간 안전한 마이그레이션 실행
 
 **infra/db/**: SQLite Resume 시스템 + Repository 패턴
-- `videos`: 원본 영상 메타데이터
+- `videos`: 원본 영상 메타데이터와 선택적 `phash`. 중복 제외 실행에서 작업 ID와 임시 경로가 일치하는 병합본의 지문만 상태와 함께 확정한다. 같은 경로를 지문 없이 다시 처리하면 이전 지문은 무효화한다.
 - `transcoding_jobs`: 작업 상태 (pending→processing→completed/failed)
 - `merge_jobs`: 병합 이력, YouTube 챕터 정보, `youtube_id` 저장
 - `split_jobs`: 영상 분할 이력 (merge_job FK, 분할 기준/값, 출력 파일 목록, `youtube_ids` JSON 배열, `error_message`)

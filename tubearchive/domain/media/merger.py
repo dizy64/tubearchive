@@ -164,8 +164,7 @@ class Merger:
         """
         cmd = [self.ffmpeg_path]
 
-        if overwrite:
-            cmd.append("-y")
+        cmd.append("-y" if overwrite else "-n")
 
         cmd.extend(
             [
@@ -265,7 +264,12 @@ class Merger:
         # 단일 파일은 복사만
         if len(video_paths) == 1:
             logger.info(f"Single file, copying: {video_paths[0]} -> {output_path}")
-            shutil.copy2(video_paths[0], output_path)
+            if overwrite:
+                shutil.copy2(video_paths[0], output_path)
+            else:
+                with video_paths[0].open("rb") as source, output_path.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                shutil.copystat(video_paths[0], output_path)
             return output_path
 
         # 병합 전 샘플레이트 일치 검증
