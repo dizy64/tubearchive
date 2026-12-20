@@ -925,16 +925,18 @@ class TestTranscoderFallback:
         mock_transcoder.executor.run.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("mode", "offset", "clap", "has_audio", "reencode"),
+        ("mode", "offset", "sync", "has_audio", "reencode"),
         [
-            ("mix", -0.3, False, True, True),
-            ("mix", 0.0, True, True, True),
-            ("replace", 0.3, False, True, False),
-            ("mix", 0.0, False, True, False),
-            ("mix", 0.3, False, False, False),
+            ("mix", -0.3, "off", True, True),
+            ("mix", 0.0, "clap", True, True),
+            ("replace", 0.3, "off", True, False),
+            ("mix", 0.0, "off", True, True),
+            ("mix", 0.3, "off", False, False),
+            ("replace", 0.0, "drift", True, True),
+            ("replace", 0.0, "clap", True, False),
         ],
     )
-    def test_resume_reencodes_only_legacy_mixes_with_offset(
+    def test_resume_reencodes_legacy_mixes_and_drift(
         self,
         tmp_path: Path,
         mock_transcoder: MagicMock,
@@ -942,12 +944,12 @@ class TestTranscoderFallback:
         video_file: MagicMock,
         mode: str,
         offset: float,
-        clap: bool,
+        sync: str,
         has_audio: bool,
         reencode: bool,
     ) -> None:
-        """입력 시각만 보정하던 완료본 중 믹싱 오프셋의 영향을 받는 것만 다시 변환한다."""
-        from tubearchive.domain.media.audio_sync import AudioSyncOffset
+        """믹싱 음량이나 드리프트 보정이 달라지는 이전 완료본만 다시 변환한다."""
+        from tubearchive.domain.media.audio_sync import AudioSyncDrift, AudioSyncOffset
 
         recording = tmp_path / "concert.wav"
         recording.touch()
@@ -957,14 +959,22 @@ class TestTranscoderFallback:
             "external_audio_path": recording,
             "external_audio_mode": mode,
             "external_audio_offset": offset,
-            "sync_audio_clap": clap,
+            "sync_audio_clap": sync != "off",
+            "external_audio_drift_correction": sync == "drift",
         }
 
         def legacy_settings(settings: dict[str, object]) -> str:
-            # 0.11.2의 파일명은 같은 설정에서 샘플 보정 표식만 빠진다.
-            return json.dumps({k: v for k, v in settings.items() if k != "mix_offset"})
+            # 0.11.3은 믹싱 오프셋 보정 여부만 구분한다.
+            legacy = {k: v for k, v in settings.items() if k not in {"mix_gain", "drift_alignment"}}
+            if mode == "mix" and has_audio and (offset or sync != "off"):
+                legacy["mix_offset"] = "samples"
+            return json.dumps(legacy)
 
         with (
+            patch(
+                "tubearchive.domain.media.transcoder.calculate_clap_sync_drift",
+                return_value=AudioSyncDrift(0.3, 1.01, 0.9, 0.5, 0.202, 1.5, 1.212),
+            ),
             patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),
             patch(
                 "tubearchive.domain.media.transcoder.calculate_clap_sync_offset",

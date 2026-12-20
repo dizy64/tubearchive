@@ -193,7 +193,7 @@ class TestFFmpegExecutor:
         ("video_filter", "tempo", "offset", "external_filter"),
         [
             ("scale=3840:2160", 1.0, 0.0, "anull"),
-            (None, 1.002, 0.0, "atempo=1.002"),
+            (None, 1.0000025, 0.0, "atempo=1.0000025"),
             (None, 1.002, 0.012345, "atempo=1.002,adelay=12.345:all=1"),
             (
                 "scale=3840:2160",

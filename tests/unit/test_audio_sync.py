@@ -14,6 +14,7 @@ from tubearchive.domain.media.audio_sync import (
     ExternalAudioSegment,
     WavInfo,
     _score_external_audio_candidate,
+    calculate_clap_sync_drift,
     calculate_external_audio_segments,
     calculate_external_audio_segments_from_timestamps,
     calculate_external_audio_segments_from_wav_dir,
@@ -78,16 +79,36 @@ def test_estimate_clap_sync_offset_raises_when_no_clear_transient() -> None:
         estimate_clap_sync_offset(reference, external, sample_rate=1000)
 
 
-def test_estimate_clap_sync_with_drift_returns_tempo_ratio() -> None:
-    """두 개 이상 clap 후보가 있으면 외부 오디오 tempo 보정 비율을 추정한다."""
+@pytest.mark.parametrize("end", [9300, 9500, 9700])
+def test_estimate_clap_sync_with_drift_aligns_both_peaks(end: int) -> None:
+    """속도를 바꾼 녹음에 오프셋을 적용하면 두 피크가 모두 기준 시각으로 이동한다."""
     reference = _multi_pulse_samples(length=12000, pulse_indexes=(2000, 10000))
-    external = _multi_pulse_samples(length=12000, pulse_indexes=(1500, 9700))
+    external = _multi_pulse_samples(length=12000, pulse_indexes=(1500, end))
 
     result = estimate_clap_sync_with_drift(reference, external, sample_rate=1000)
 
-    assert result.offset_seconds == pytest.approx(0.5, abs=0.03)
-    assert result.tempo_ratio == pytest.approx(8.2 / 8.0, rel=0.01)
+    assert result.tempo_ratio == pytest.approx((end - 1500) / 8000)
+    assert 1.5 / result.tempo_ratio + result.offset_seconds == pytest.approx(2.0)
+    assert end / 1000 / result.tempo_ratio + result.offset_seconds == pytest.approx(10.0)
     assert result.confidence >= 0.8
+
+
+@pytest.mark.parametrize(("peak", "amplitude"), [(None, 0.0), (1200, 1.0), (1480, 0.085)])
+def test_drift_rejects_missing_unrelated_or_weak_adjusted_peak(
+    peak: int | None, amplitude: float
+) -> None:
+    """속도 보정 후 같은 기준음을 신뢰할 수 없으면 두 원본 피크로 계산한 시각을 유지한다."""
+    reference = _multi_pulse_samples(length=12000, pulse_indexes=(2000, 10000))
+    external = _multi_pulse_samples(length=12000, pulse_indexes=(1500, 9700))
+    adjusted = [0.0] * 1700 if peak is None else _pulse_samples(1700, peak, amplitude)
+    with patch(
+        "tubearchive.domain.media.audio_sync.extract_mono_pcm_samples",
+        side_effect=[reference, external, adjusted],
+    ):
+        drift = calculate_clap_sync_drift(Path("camera.mp4"), Path("mic.wav"))
+
+    assert drift.offset_seconds == pytest.approx(2.0 - 1.5 / 1.025)
+    assert drift.tempo_ratio == pytest.approx(1.025)
 
 
 def test_score_external_audio_candidate_prefers_duration_and_time_match() -> None:

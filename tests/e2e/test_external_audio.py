@@ -343,6 +343,83 @@ def test_mix_offset_moves_only_external_pulse(
     assert max(map(abs, pcm[int(1.5 * rate) :])) < 0.01
 
 
+@pytest.mark.parametrize(("duration", "offset"), [(1.0, 0.0), (2.0, -0.5)])
+def test_mix_keeps_camera_level_after_external_audio_ends(
+    tmp_path: Path, duration: float, offset: float
+) -> None:
+    """녹음이 짧거나 앞당겨져 먼저 끝나도 내장음의 크기가 바뀌지 않는다."""
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    camera = create_external_wav(tmp_path / "camera.wav", frequency=440)
+    video = create_video_from_audio_segment(
+        tmp_path / "clip.mp4",
+        camera,
+        source_start=0,
+        duration=2.0,
+        creation_time_utc=datetime(2026, 1, 1),
+    )
+    external = create_pulse_audio(tmp_path / "mic.wav", duration=duration, pulses=(0.85,))
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=external,
+            external_audio_mode="mix",
+            external_audio_offset=offset,
+            camera_audio_volume=0.4,
+        )
+
+    assert_clip_timing(output, expected_frames=60)
+    # 두 측정 구간에서 외부음은 각각 무음과 입력 종료 상태다.
+    _, before = measure_audio(output, start=0.55, duration=0.2)
+    frequency, after = measure_audio(output, start=1.7, duration=0.2)
+    assert frequency == pytest.approx(440, abs=5)
+    assert after == pytest.approx(before, rel=0.05)
+
+
+@pytest.mark.parametrize(
+    ("mode", "pulses"),
+    [("mix", (4.0, 6.04)), ("replace", (2.5, 4.46))],
+)
+def test_drift_aligns_both_pulses_with_manual_offset(
+    tmp_path: Path, mode: str, pulses: tuple[float, float]
+) -> None:
+    """속도가 다른 녹음을 맞춘 뒤 두 기준음에 수동 보정이 한 번씩 적용된다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_pulse_video(tmp_path / "camera.mp4", duration=7.0, pulses=(3.0, 5.0))
+    recording = create_pulse_audio(tmp_path / "mic.wav", duration=7.0, pulses=pulses)
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=recording,
+            external_audio_mode=mode,
+            camera_audio_volume=0,
+            sync_audio_clap=True,
+            external_audio_drift_correction=True,
+            external_audio_offset=0.1,
+        )
+
+    assert_clip_timing(output, expected_frames=210)
+    streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+    rate = 8000
+    pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+    for second in (3, 5):
+        start = next(
+            i for i in range((second - 1) * rate, (second + 1) * rate) if abs(pcm[i]) > 0.1
+        )
+        video_time = start / rate + streams["audio"] - streams["video"]
+        assert video_time == pytest.approx(second + 0.1, abs=0.01)
+
+
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 
