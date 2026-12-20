@@ -12,7 +12,7 @@
 | 반복 작업 관리하기 | [설정 파일](#설정-파일-configtoml) · [프리셋](#cli-프리셋) · [프로젝트](#프로젝트-관리) · [중단 후 재개](#resume-재시작) |
 | 개발 및 문제 해결 | [개발](#개발) · [트러블슈팅](#트러블슈팅) · [모듈 구조](architecture.md) |
 
-저장소 안에서는 `uv run tubearchive`로 실행할 수 있습니다. 설치한 버전에서 지원하는 옵션은 `tubearchive --help`로 확인하세요.
+저장소 디렉토리에서는 `uv run tubearchive`로 바로 실행할 수 있습니다. 현재 설치된 버전의 전체 옵션은 `tubearchive --help`로 확인하세요.
 
 ## 주요 기능
 
@@ -821,9 +821,9 @@ tubearchive --reset-upload /path/to/output.mp4 # 특정 파일 지정
 
 ### 출력 요약 및 YouTube 정보
 
-일반 병합을 마치면 터미널에 **SUMMARY (Copy & Paste)** 항목이 표시됩니다. 클립별 파일명, 기종, 시각, 길이와 YouTube 챕터를 복사할 수 있습니다. 별도 `*_summary.md` 파일은 생성하지 않습니다.
+일반 병합이 끝나면 터미널의 **SUMMARY (Copy & Paste)** 부분에서 각 클립의 파일명, 기종, 길이와 YouTube 챕터 목록을 복사할 수 있습니다. `촬영시간` 열에는 macOS의 파일 생성 시각이 표시되므로 복사한 영상은 실제 촬영 시각과 다를 수 있습니다. 별도의 `*_summary.md` 파일은 만들지 않습니다.
 
-예를 들어 6초짜리 클립 세 개를 연결하면 다음과 같이 각 클립의 시작 시각이 표시됩니다.
+예를 들어 6초짜리 클립 세 개를 이어 붙이면 각 클립의 시작 시각이 다음과 같이 출력됩니다.
 
 ```text
 0:00 01_ferry
@@ -831,7 +831,7 @@ tubearchive --reset-upload /path/to/output.mp4 # 특정 파일 지정
 0:12 03_sunset
 ```
 
-병합 이력에는 출력 경로, 클립별 시작 시각과 길이, 전체 재생 시간, 파일 크기 및 YouTube 설명이 저장됩니다. `tubearchive --status`에서 작업 ID를 찾고 `tubearchive --status-detail ID`로 해당 작업을 조회하세요.
+병합 이력에는 출력 경로, 클립별 시작 시각과 길이, 전체 재생 시간, 파일 크기, YouTube 설명이 함께 저장됩니다. 나중에 다시 보려면 `tubearchive --status`로 작업 ID를 확인한 뒤 `tubearchive --status-detail ID`로 조회하세요.
 
 ### YouTube 업로드
 

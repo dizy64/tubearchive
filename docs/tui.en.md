@@ -21,35 +21,35 @@ uv run tubearchive tui ~/Videos/Trip/
 
 ### 1. Choose the source and destination
 
-Run `tubearchive tui ~/Videos/Trip/`. The folder is already selected. To use only some clips, click **전체 삭제** (Clear all) to clear the selection, then choose each file and click **추가** (Add). Clearing the list leaves the originals on disk.
+Run `tubearchive tui ~/Videos/Trip/` to open the dashboard with `Trip` already selected. If you only want specific clips, click **전체 삭제** (Clear all) to empty the list, then pick each file from the tree and click **추가** (Add). Clearing the list leaves your original files untouched on disk.
 
-Under **General**, enter `~/Movies` in **출력 디렉토리** (output directory) and enable **Dry Run**. In these screenshots, `/tmp/TubeDemo` is the demo home directory.
+Under **General**, enter `~/Movies` in **출력 디렉토리** (output directory) and turn on **Dry Run**. In the screenshots below, `/tmp/TubeDemo` serves as the demo home directory.
 
 ![One input folder selected, with a separate output directory and Dry Run enabled](../assets/readme/tui-pipeline.png)
 
 ### 2. Check the order and output path
 
-Click **실행** (Run). When **실행 계획 또는 분석** appears, check that the log lists all three clips in the expected order and shows the right `Output` path. Use `--sort name` or `--reorder` in the CLI to change the order. The folder is scanned again on the next run, so preview it again if the files change.
+Click **실행** (Run). When **실행 계획 또는 분석** (Execution plan or analysis) appears, check that the log lists all three clips in the right order and points to the expected `Output` path. To change the order, use `--sort name` or `--reorder` from the CLI. TubeArchive rescans the folder when you run the actual merge, so re-run the preview if the folder contents change.
 
 ![Dry run listing the three clips in order and the path to Trip.mp4](../assets/readme/tui-plan.png)
 
 ### 3. Read the progress display
 
-Click **다시 실행** (Run again) to return to settings. Turn off **Dry Run** and click **실행**. Here, `54%` refers to the second clip. The bar below shows `33%` because only one of the three clips has finished transcoding.
+Click **다시 실행** (Run again) to return to the options panel, turn off **Dry Run**, and click **실행**. In the screenshot below, `54%` tracks the second clip currently encoding, while the bottom bar shows `33%` because one of the three clips has finished transcoding.
 
-![The first file is complete, the second is encoding and the merge is waiting](../assets/readme/tui-progress.png)
+![The first file is complete, the second is encoding, and the merge is waiting](../assets/readme/tui-progress.png)
 
 ### 4. Locate the finished video
 
-Wait for **병합 완료** (merge complete) and the path to `~/Movies/Trip.mp4`. **업로드 생략** (upload skipped) is expected for a local merge. Click **다시 실행** to return to settings.
+Wait for **병합 완료** (merge complete) and the output path matching `~/Movies/Trip.mp4`. For a local merge without upload, **업로드 생략** (upload skipped) is expected. Click **다시 실행** to return to the options panel for another job.
 
 ![Completed merge with the output path and chapter timestamps](../assets/readme/tui-complete.png)
 
 ## Progress and cancellation
 
-- `--progress simple` prints plain text. `--progress rich` shows per-file progress in the terminal. `--tui` opens the dashboard and waits for you to click **실행**.
-- **작업 취소** (Cancel) or `q` requests a stop after the current operation. Files already processed and videos already uploaded stay in place.
-- If YouTube upload is enabled, check the file and visibility before confirming with `y`. Press Esc at the prompt to cancel.
+- `--progress simple` prints plain text, `--progress rich` displays per-file progress in the terminal, and `--tui` opens the dashboard without starting until you click **실행**.
+- **작업 취소** (Cancel) or `q` requests a stop once the current operation finishes. Already processed files and uploaded videos remain intact.
+- When YouTube upload is enabled, review the target file and visibility before confirming with `y`, or press `Esc` at the prompt to cancel.
 
 ## Tabs
 
