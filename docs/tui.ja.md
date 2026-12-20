@@ -1,6 +1,6 @@
 # TubeArchive TUI ガイド
 
-[README に戻る](../README.ja.md) | [한국어](tui.md) | [English](tui.en.md)
+[README（韓国語）](../README.md) | [README (English)](../README.en.md) | [한국어](tui.md) | [English](tui.en.md)
 
 TubeArchive TUI は、映像選択、オプション調整、進捗確認、プロジェクト/統計/履歴/YouTube 管理をターミナル内で行うダッシュボードです。
 

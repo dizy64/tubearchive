@@ -11,14 +11,42 @@ TubeArchive TUI는 파일 선택, 옵션 조정, 진행률 확인, 프로젝트/
 tubearchive tui
 
 # 특정 촬영 폴더를 열어서 시작
-tubearchive tui ~/Videos/Trip2026/
+tubearchive tui ~/Videos/Trip/
 
 # 기존 설정 파일 지정
-tubearchive tui ~/Videos/Trip2026/ --config /path/to/config.toml
+tubearchive tui ~/Videos/Trip/ --config /path/to/config.toml
 
 # 개발 환경에서 실행
-uv run tubearchive tui ~/Videos/Trip2026/
+uv run tubearchive tui ~/Videos/Trip/
 ```
+
+## 화면으로 따라 하는 첫 병합
+
+### 1. 입력과 출력 폴더 선택
+
+`tubearchive tui ~/Videos/Trip/`으로 열면 왼쪽 목록에 `Trip`이 추가됩니다. 폴더 전체 대신 파일 일부만 쓰려면 **전체 삭제**로 선택 목록을 비운 뒤 필요한 파일을 하나씩 선택하고 **추가**를 누르세요. 원본 파일은 그대로 남습니다.
+
+오른쪽 **General**에서 **출력 디렉토리**를 `~/Movies`로 지정하고 **Dry Run**을 켭니다. 아래 예제에서 `/tmp/TubeDemo`는 시연용 홈 폴더입니다.
+
+![입력 폴더 하나와 출력 디렉토리 설정](../assets/readme/tui-pipeline.png)
+
+### 2. 순서와 저장 경로 확인
+
+**실행**을 누릅니다. **실행 계획 또는 분석**이 표시되면 로그에서 파일 수와 순서, `Output`을 확인하세요. 폴더 안의 클립 세 개가 모두 포함됐는지 확인합니다. 순서가 다르면 [파일명 정렬이나 수동 정렬](cli.md#파일-필터링-및-정렬)을 사용하세요. 실제 실행 시 폴더를 다시 읽으므로 파일을 변경했다면 계획도 다시 확인하세요.
+
+![세 클립의 순서와 Trip.mp4 경로가 표시된 실행 계획](../assets/readme/tui-plan.png)
+
+### 3. 변환과 병합 진행률 읽기
+
+**다시 실행**을 누르면 옵션으로 돌아갑니다. **Dry Run**을 끄고 **실행**을 누르세요. 아래에서 `54%`는 두 번째 클립의 진행률입니다. 전체 파일 세 개 중 첫 번째만 변환을 마쳐 아래 막대는 `33%`입니다.
+
+![두 번째 파일 변환 중. 첫 번째 파일 완료, 병합 대기 상태](../assets/readme/tui-progress.png)
+
+### 4. 완성본 확인
+
+**병합 완료**와 `~/Movies/Trip.mp4`에 해당하는 경로를 확인하세요. 업로드를 끈 예제에서는 **업로드 생략**이 정상입니다. 다른 작업을 시작하려면 **다시 실행**을 누르세요.
+
+![병합을 마친 Trip.mp4와 클립별 시작 시각](../assets/readme/tui-complete.png)
 
 ## 진행 화면 선택
 
@@ -48,7 +76,7 @@ Pipeline 탭은 스캔, 변환, 병합, 업로드를 별도로 표시합니다. 
 | Pipeline | 파일/폴더 선택, 인코딩 옵션 조정, 파이프라인 실행 |
 | Projects | 프로젝트 목록과 날짜별 작업 상태 확인 |
 | Stats | 전체 처리 통계, 기기별 분포, 아카이브 통계 확인 |
-| History | 트랜스코딩/병합/업로드 이력 조회 |
+| History | 기기와 상태로 영상 카탈로그 검색 |
 | YouTube | 인증 상태, 플레이리스트, 업로드 옵션 확인 |
 
 ## YouTube 전송 방식
@@ -64,9 +92,9 @@ Pipeline 탭은 스캔, 변환, 병합, 업로드를 별도로 표시합니다. 
 | `3` | Stats 탭 |
 | `4` | History 탭 |
 | `5` | YouTube 탭 |
-| `r` | 현재 탭 새로고침 |
+| `r` | Projects, Stats, History, YouTube 새로고침 |
 | `t` | 테마 전환 |
-| `q` | 종료 |
+| `q` | 작업 중에는 취소 요청, 대기 중에는 종료 |
 
 ## 외부 오디오 선택
 
@@ -77,3 +105,4 @@ Pipeline 탭의 외부 오디오 패널에서 오디오 파일이나 후보 폴�
 | 단일 파일 | `--external-audio ... --external-audio-scope single` | 영상 1개에 외부 오디오 파일 1개 적용 |
 | 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 녹음에서 여러 클립의 구간 자동 매칭 |
 | 후보 폴더 | `--external-audio-dir ...` | 폴더 안의 오디오 파일 중 길이/시각 기반 후보 자동 선택 |
+| 긴 녹음 폴더 | `--external-audio-dir ... --external-audio-scope long` | 여러 WAV에서 클립별 구간 매칭, **사전 분석** 사용 가능 |

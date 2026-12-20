@@ -1,178 +1,88 @@
 <p align="center">
-  <img src="assets/readme/tubearchive-logo.svg" alt="TubeArchive logo" width="760">
-</p>
-
-<h1 align="center">TubeArchive</h1>
-
-<p align="center">
-  <a href="README.md">한국어</a> | English | <a href="README.ja.md">日本語</a>
-</p>
-
-[![CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml/badge.svg)](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
-
-**TubeArchive** is a macOS video archiving tool for creators who work with footage from Nikon, GoPro, DJI, iPhone, and other cameras. It standardizes mixed 4K clips to HEVC 10-bit, merges them, applies optional audio/video processing, and can prepare the result for YouTube.
-
-Use the CLI for repeatable automation, or launch the TUI dashboard to choose files, adjust options, and review project status from one terminal screen.
-
-```bash
-# Interactive dashboard
-tubearchive tui ~/Videos/Trip2026/
-
-# Automated CLI merge
-tubearchive ~/Videos/Trip2026/ --normalize-audio --thumbnail
-```
-
-## TUI Preview
-
-<p align="center">
-  <img src="assets/readme/tui-pipeline.svg" alt="TubeArchive TUI Pipeline tab screenshot">
+  <img src="assets/readme/tubearchive-logo.svg" width="480" alt="TubeArchive">
 </p>
 
 <p align="center">
-  <img src="assets/readme/tui-stats.svg" alt="TubeArchive TUI Stats tab screenshot">
+  <a href="README.md">한국어</a> · <strong>English</strong>
 </p>
 
-The TUI includes a file browser, external audio picker, encoding options, presets, projects, statistics, history, and YouTube tabs. It runs directly in your terminal with `tubearchive tui`; no local web server is required.
+# TubeArchive
 
-## Features
+**Turn footage from different cameras into one 4K MP4 on your Mac.** TubeArchive places portrait clips over a blurred background and joins split GoPro and DJI recordings into continuous shots. The default encoding profile is 10-bit HEVC at 29.97 fps.
 
-- **Interactive TUI**: select files, tune options, save presets, monitor progress, and inspect projects/statistics/history.
-- **Smart video scanning**: current directory, explicit files, or full directories.
-- **Portrait video layout**: blurred background plus centered foreground for vertical footage.
-- **Resume support**: SQLite-backed job tracking and automatic continuation after interruption.
-- **VideoToolbox acceleration**: fast HEVC encoding on Apple Silicon Macs.
-- **Device detection**: Nikon N-Log, iPhone, GoPro, DJI, and generic sources.
-- **Sequence grouping**: GoPro/DJI split files are detected and joined as one shooting sequence.
-- **Audio processing**: EBU R128 loudness normalization, denoise, silence trimming, BGM mixing, and external microphone sync.
-- **Video processing**: stabilization, LUT color grading, timelapse generation, splitting, and thumbnail extraction.
-- **YouTube workflow**: OAuth upload, chapter timestamps, playlist integration, and thumbnail selection.
-- **Project history**: track merge jobs, uploads, archive actions, and device statistics.
+Pick files and settings in the terminal dashboard or repeat a job with one command. This example joins three clips from a trip. The dashboard uses Korean labels, shown alongside their English meanings below.
 
-## Output Profile
+[Install](#install) · [First merge](#first-merge) · [Command line](#command-line) · [Dashboard guide](docs/tui.en.md) · [CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
 
-The default re-encoding profile is **HEVC 50 Mbps 10-bit (p010le), 29.97 fps**.
-
-Starting with 0.6.3, TubeArchive skips re-encoding only when all clips report limited range (`color_range=tv`) and meet the other merge requirements. A single clip with full (`pc`) or unknown range triggers re-encoding for the entire batch, which can take longer. If full-range footage lacks range metadata, re-encoding may still produce incorrect brightness.
-
-| Device | Detection signal | Output profile |
-|--------|------------------|----------------|
-| Nikon (N-Log) | `color_transfer: arib-std-b67` / `smpte2084` | SDR BT.709 with HDR-to-SDR conversion |
-| iPhone | SDR source metadata | SDR BT.709 |
-| GoPro | SDR source metadata | SDR BT.709 |
-| DJI | SDR source metadata | SDR BT.709 |
-| Other | Automatic detection | SDR BT.709 |
-
-## Requirements
-
-- macOS 12+ with VideoToolbox support
-- Python 3.14+
-- FFmpeg 6.0+ with `hevc_videotoolbox`
-- `uv` for Python package management
-- `exiftool` is recommended for DSLR/mirrorless camera model detection
+![Pipeline with three clips in Trip, the output directory set to ~/Movies and Dry Run enabled.](assets/readme/tui-pipeline.png)
 
 ## Install
 
+### Requirements
+
+You need macOS 12 or later, Python 3.14+, uv, FFmpeg 6+ with VideoToolbox support, and ffprobe. These commands assume Homebrew and Git are installed. ExifTool helps identify camera models.
+
 ```bash
-# System dependencies
-brew install ffmpeg exiftool
-
-# uv and Python
-curl -LsSf https://astral.sh/uv/install.sh | sh
+brew install uv ffmpeg exiftool
 uv python install 3.14
-
-# Project setup
 git clone https://github.com/dizy64/tubearchive.git
 cd tubearchive
-uv sync
-```
-
-Install as a global CLI tool:
-
-```bash
-uv tool install .
+uv tool install . --python 3.14
 uv tool update-shell
 ```
 
-## Usage
+Open a new terminal and run `tubearchive --version` to verify the installation. To skip the global install, use `uv run tubearchive` from the repository.
+
+## First merge
+
+Replace `~/Videos/Trip/` with the folder containing your clips. Opening the dashboard leaves the files untouched until you start a job.
 
 ```bash
-# Launch the TUI dashboard
-tubearchive tui ~/Videos/Trip2026/
-
-# Merge every supported video in a folder
-tubearchive ~/Videos/Trip2026/
-
-# Merge specific files in creation-time order
-tubearchive video1.mp4 video2.mov video3.mts
-
-# Preview the plan without transcoding
-tubearchive --dry-run ~/Videos/Trip2026/
-
-# Normalize audio and generate thumbnails
-tubearchive --normalize-audio --thumbnail ~/Videos/Trip2026/
-
-# Use an external microphone recording and clap-sync it
-tubearchive --external-audio ~/Audio/mic.wav --sync-audio-clap video.mp4
-
-# Upload the merged result to YouTube
-tubearchive --upload ~/Videos/Trip2026/
+tubearchive tui ~/Videos/Trip/
 ```
 
-Run from the repository without global installation:
+1. **Check the selection.** The folder is already listed under **선택된 파일/폴더** (selected files and folders). **준비됨 (1개)** means one folder is selected. To pick individual files, select each in the tree and click **추가** (Add).
+2. **Choose a destination.** Under **General → 출력 디렉토리** (output directory), enter `~/Movies`. The example produces `~/Movies/Trip.mp4`. Choose a different folder if the file already exists.
+3. **Preview the order.** Enable **Dry Run** and click **실행** (Run). Check the three clips and the `Output` path in the [execution plan](assets/readme/tui-plan.png). This step creates no MP4.
+4. **Start the merge.** Click **다시 실행** (Run again) to return to settings, turn off **Dry Run**, then click **실행**. Once the [transcoding bar](assets/readme/tui-progress.png) reaches 100%, wait for **병합 완료** (merge complete) and the output path.
+
+![Completed merge with the Trip.mp4 path at the top and the three chapter timestamps in the log.](assets/readme/tui-complete.png)
+
+Each clip is six seconds long. The timestamps `0:00`, `0:06` and `0:12` in the log mark where each clip starts in the finished video. By default, TubeArchive keeps the originals. YouTube upload is optional.
+
+## Command line
+
+TubeArchive sorts by **file creation time** on macOS. Copying files between drives can change that order. If you number your clips like `01_ferry.mp4`, use `--sort name` to follow the filenames.
+
+Preview the order and output path first.
 
 ```bash
-uv run tubearchive tui ~/Videos/Trip2026/
-uv run tubearchive ~/Videos/Trip2026/
+tubearchive --dry-run --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Trip/
 ```
 
-## TUI Guide
-
-For detailed launch modes, tabs, and keyboard shortcuts, see the [TUI guide](docs/tui.en.md).
-
-## Configuration
-
-Create the default config file:
+Then merge with the same sort order. The `--progress rich` display shows encoding speed and estimated time remaining for each file.
 
 ```bash
-tubearchive --init-config
+tubearchive --progress rich --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Trip/
 ```
 
-TubeArchive reads `~/.tubearchive/config.toml`. Precedence is:
+## Common tasks
 
-```text
-CLI options > environment variables > config.toml > defaults
-```
+| Goal | How to do it |
+| --- | --- |
+| Find duplicates | Run `tubearchive --check-duplicates ~/Videos/Trip/` to review candidates. |
+| Sync a separate recording | Supply the recording with `--external-audio`. Add `--external-audio-scope long` for one recording spanning several clips. |
+| Resume a job | Run the same command again. TubeArchive reuses eligible completed clips and restarts an interrupted clip from its first frame. |
+| Save settings | Run `tubearchive --init-config` to create `~/.tubearchive/config.toml`. Select a named preset with `--preset NAME`. |
+| Upload to YouTube | Run `tubearchive --setup-youtube` for setup instructions. Check visibility before using `--upload-only` with your finished file. |
 
-Common environment variables:
+## Further reading
 
-| Variable | Purpose |
-|----------|---------|
-| `TUBEARCHIVE_OUTPUT_DIR` | Default output directory |
-| `TUBEARCHIVE_DB_PATH` | SQLite database path |
-| `TUBEARCHIVE_PARALLEL` | Parallel transcode count |
-| `TUBEARCHIVE_NORMALIZE_AUDIO` | Enable loudness normalization |
-| `TUBEARCHIVE_AUTO_LUT` | Enable device-based LUT matching |
-| `TUBEARCHIVE_YOUTUBE_PLAYLIST` | Default YouTube playlist IDs |
+- [Terminal dashboard](docs/tui.en.md) covers the screens, shortcuts, cancellation and external audio controls.
+- Run `tubearchive --help` for the full option list. The [CLI guide](docs/cli.md) covers codecs, color grading, splitting, uploads and troubleshooting in Korean.
+- [RecorderSync PCM master](docs/audio-master.md) explains how to attach a finished soundtrack without re-encoding video (Korean).
+- [Development and tests](docs/cli.md#개발) · [Architecture](docs/architecture.md) · [Sample configuration](tubearchive/default_config.toml)
 
-## YouTube Setup
+## License
 
-```bash
-# Show current auth status and setup guidance
-tubearchive --setup-youtube
-
-# Upload an existing video without merging
-tubearchive --upload-only merged_output.mp4
-```
-
-You need a Google Cloud OAuth desktop client JSON at `~/.tubearchive/client_secrets.json`. The first upload opens a browser authorization flow and stores the token at `~/.tubearchive/youtube_token.json`.
-
-## Development
-
-```bash
-uv run pytest tests/unit/ -v
-uv run mypy tubearchive/
-uv run ruff check tubearchive/ tests/
-uv run ruff format --check tubearchive/ tests/
-```
-
-For the complete command reference, see the Korean [README.md](README.md).
+MIT
