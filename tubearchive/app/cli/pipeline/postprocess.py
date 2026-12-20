@@ -54,6 +54,12 @@ def _apply_post_merge_processing(
             restrict_replacement_mode(final_path.stat(), normalized_path)
             shutil.move(str(normalized_path), str(final_path))
             logger.info(f"Loudnorm applied: {final_path}")
+        elif (
+            validated_args.upload
+            and len(main_video_files) == 1
+            and validated_args.normalize_audio_requested
+        ):
+            raise ValueError("--normalize-audio를 적용하지 못해 업로드를 중단합니다.")
         else:
             logger.info("Loudnorm skipped (no audio or analysis failed); keeping merged output")
 

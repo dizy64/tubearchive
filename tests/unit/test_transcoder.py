@@ -778,6 +778,47 @@ class TestTranscoderFallback:
         meta.has_audio = True
         return meta
 
+    @pytest.mark.parametrize(
+        ("option", "message"),
+        [
+            ("--watermark", "drawtext"),
+            ("--trim-silence", "analysis failed"),
+            ("--stabilize", "안정화"),
+        ],
+    )
+    def test_single_upload_never_retries_without_requested_edit(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        option: str,
+        message: str,
+    ) -> None:
+        from tubearchive.app.cli.parser import create_parser
+        from tubearchive.app.cli.pipeline import run_pipeline
+        from tubearchive.app.cli.validators import validate_args
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        argv = [str(video_file.path), "--upload", option, "-o", str(tmp_path / "out.mp4")]
+        args = validate_args(create_parser().parse_args(argv))
+        mock_transcoder.executor.run_analysis.side_effect = FFmpegError("analysis failed")
+        mock_transcoder.executor.run.side_effect = FFmpegError("No such filter: drawtext")
+        with (
+            patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path),
+            patch(
+                "tubearchive.app.cli.pipeline.transcode.Transcoder", return_value=mock_transcoder
+            ),
+            patch(
+                "tubearchive.app.cli.pipeline.transcode.detect_metadata", return_value=mock_metadata
+            ),
+            pytest.raises((FFmpegError, ValueError), match=message),
+        ):
+            run_pipeline(args)
+        assert mock_transcoder.executor.run.call_count == (1 if args.watermark else 0)
+        mock_transcoder.job_repo.mark_failed.assert_called_once()
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
+
     def test_previous_stream_copy_is_not_a_transcoded_result(
         self,
         tmp_path: Path,

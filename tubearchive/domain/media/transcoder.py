@@ -384,6 +384,7 @@ class Transcoder:
         watermark_alpha: float = 1.0,
         progress_info_callback: Callable[[ProgressInfo], None] | None = None,
         codec: str = "hevc",
+        require_edits: bool = False,
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
         """
         단일 영상 트랜스코딩.
@@ -391,6 +392,7 @@ class Transcoder:
         Args:
             video_file: 입력 영상 파일
             codec: 출력 영상 코덱
+            require_edits: 편집을 적용할 수 없을 때 해당 효과를 생략하지 않고 중단
             target_width: 타겟 너비
             target_height: 타겟 높이
             fade_duration: 페이드 기본 지속 시간
@@ -662,6 +664,8 @@ class Transcoder:
             silence_segments: list[SilenceSegment] | None = None
             silence_remove_filter = ""
             if trim_silence and not has_processing_audio:
+                if require_edits:
+                    raise ValueError("오디오가 없어 무음 구간을 제거할 수 없습니다.")
                 logger.info("No audio stream, skipping silence analysis")
             elif trim_silence:
                 try:
@@ -679,6 +683,8 @@ class Transcoder:
                         )
                         logger.info(f"Found {len(silence_segments)} silence segments, will trim")
                 except (FFmpegError, ValueError) as e:
+                    if require_edits:
+                        raise
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
             stabilization = (
@@ -693,6 +699,8 @@ class Transcoder:
             )
             # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
             with stabilization as transform:
+                if require_edits and stabilize and not transform:
+                    raise ValueError("영상 안정화 분석에 실패했습니다.")
                 if transform:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
@@ -733,6 +741,8 @@ class Transcoder:
                             if watermark_enabled and is_missing_drawtext_filter(
                                 str(exc), exc.stderr
                             ):
+                                if require_edits:
+                                    raise
                                 logger.warning("drawtext unavailable, retrying without watermark")
                                 watermark_enabled = False
                                 filters = build_filters(

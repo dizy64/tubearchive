@@ -581,9 +581,8 @@ def _scan_inputs(
     return video_files, scan
 
 
-def _resume_disabled(args: ValidatedArgs, count: int) -> bool:
-    # 같은 경로에 새 영상이 들어와도 이전 완료본이 전송되지 않도록 한다.
-    return args.no_resume or (args.upload and count == 1 and not direct_upload_if_single(args))
+def _single_processed_upload(args: ValidatedArgs, count: int) -> bool:
+    return count == 1 and args.upload and not direct_upload_if_single(args)
 
 
 def _run_transcoding(
@@ -596,8 +595,9 @@ def _run_transcoding(
         validated_args, assembly.fade_map, assembly.external_audio_segments
     )
 
-    if _resume_disabled(validated_args, len(assembly.main_video_files)):
-        transcode_opts = replace(transcode_opts, no_resume=True)
+    if _single_processed_upload(validated_args, len(assembly.main_video_files)):
+        # 같은 경로의 이전 완료본이나 요청한 편집이 빠진 결과가 전송되지 않도록 한다.
+        transcode_opts = replace(transcode_opts, no_resume=True, require_edits=True)
 
     if validated_args.stabilize:
         logger.info(
@@ -966,7 +966,10 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     if validated_args.codec:
         print(f"Video codec: {validated_args.codec}")
     print("Temp dir: /tmp/tubearchive/<uuid>")
-    print(f"Resume enabled: {not _resume_disabled(validated_args, len(video_files))}")
+    no_resume = validated_args.no_resume or _single_processed_upload(
+        validated_args, len(video_files)
+    )
+    print(f"Resume enabled: {not no_resume}")
     print(f"Keep temp files: {validated_args.keep_temp}")
     print(f"Parallel workers: {validated_args.parallel}")
     print(f"Denoise enabled: {validated_args.denoise}")

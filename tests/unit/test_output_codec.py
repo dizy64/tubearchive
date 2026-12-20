@@ -62,6 +62,70 @@ def test_upload_transcodes_when_codec_requested(codec: str) -> None:
     assert not direct_upload_if_single(validate_args(parse(["--upload", "--codec", codec])))
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--watermark"],
+        ["--trim-silence"],
+        ["--bgm", "music.wav"],
+        ["--normalize-audio"],
+        ["--fade-duration", "0.5"],
+        ["--denoise-level", "light"],
+        ["--video-denoise"],
+        ["--stabilize-strength", "medium"],
+        ["--lut", "look.cube"],
+        ["--auto-lut"],
+        ["--wb-kelvin", "5000"],
+        ["--auto-wb"],
+        ["--subtitle", "--subtitle-burn"],
+    ],
+)
+def test_single_upload_processes_edits_without_codec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "music.wav").touch()
+    (tmp_path / "look.cube").touch()
+    args = validate_args(create_parser().parse_args(["--upload", *options]))
+    assert args.codec is None
+    assert not direct_upload_if_single(args)
+
+
+def test_single_upload_keeps_original_with_defaults_and_upload_metadata() -> None:
+    args = validate_args(
+        create_parser().parse_args(["--upload", "--upload-title", "공연", "--no-fade"])
+    )
+    assert direct_upload_if_single(args)
+
+
+def test_upload_cannot_skip_burn_without_subtitles() -> None:
+    with pytest.raises(ValueError, match="--subtitle"):
+        validate_args(create_parser().parse_args(["--upload", "--subtitle-burn"]))
+
+
+def test_empty_bgm_does_not_allow_original_upload() -> None:
+    with pytest.raises(FileNotFoundError, match="BGM"):
+        validate_args(create_parser().parse_args(["--upload", "--bgm", ""]))
+
+
+def test_explicit_normalization_cannot_be_skipped_for_single_upload(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline.postprocess import _apply_post_merge_processing
+    from tubearchive.domain.media.scanner import scan_videos
+
+    source = tmp_path / "source.mp4"
+    source.touch()
+    output = tmp_path / "out.mp4"
+    args = validate_args(create_parser().parse_args(["--upload", "--normalize-audio"]))
+    with (
+        patch(
+            "tubearchive.app.cli.pipeline.postprocess._apply_post_merge_loudnorm",
+            return_value=output,
+        ),
+        pytest.raises(ValueError, match="--normalize-audio"),
+    ):
+        _apply_post_merge_processing(output, tmp_path, args, scan_videos([source]), [], None)
+
+
 def test_master_copy_rejects_configured_codec(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TUBEARCHIVE_CODEC", "vp9")
     args = create_parser().parse_args(
@@ -160,6 +224,9 @@ def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> N
         ("av1", ["--upload"]),
         (None, ["--upload", "--external-audio", "rec.wav"]),
         (None, ["--upload", "--template-intro", "intro.mp4"]),
+        (None, ["--upload", "--watermark"]),
+        (None, ["--upload", "--trim-silence"]),
+        (None, ["--upload", "--bgm", "rec.wav"]),
         (None, []),
         (None, ["--dry-run"]),
     ],
@@ -286,7 +353,7 @@ def test_array_of_tables_cannot_mask_codec(tmp_path: Path) -> None:
         load_config(config)
 
 
-@pytest.mark.parametrize("option", ["--codec", "--external-audio", "--template-outro"])
+@pytest.mark.parametrize("option", ["--codec", "--external-audio", "--template-outro", "--bgm"])
 def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path, option: str) -> None:
     from tubearchive.app.cli.watch import _run_watch_pipeline
 
@@ -294,7 +361,7 @@ def test_watch_uses_distinct_outputs_for_converted_uploads(tmp_path: Path, optio
     watch.mkdir()
     value = "vp9"
     if option != "--codec":
-        extra = tmp_path / ("rec.wav" if option == "--external-audio" else "outro.mp4")
+        extra = tmp_path / ("outro.mp4" if option == "--template-outro" else "rec.wav")
         extra.touch()
         value = str(extra)
     parsed = create_parser().parse_args(

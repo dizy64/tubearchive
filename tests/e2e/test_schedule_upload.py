@@ -7,6 +7,7 @@ YouTube 업로드는 mock으로 처리하여 실제 API 호출 없이 검증.
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +16,7 @@ import pytest
 from tubearchive.app.cli.main import create_parser, parse_schedule_datetime, validate_args
 from tubearchive.infra.youtube.uploader import UploadResult
 
-from .conftest import create_test_video
+from .conftest import create_bgm_audio, create_test_video
 
 # ffmpeg 없으면 전체 모듈 스킵
 pytestmark = [
@@ -322,6 +323,40 @@ class TestScheduleUploadIntegration:
         # 병합 파일 생성 확인
         assert output_path.exists()
         assert output_path.stat().st_size > 0
+
+
+@pytest.mark.parametrize("option", [None, "--trim-silence", "--bgm", "--watermark"])
+def test_single_upload_without_codec_sends_only_requested_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str | None
+) -> None:
+    from tubearchive.app.cli.main import main
+
+    source = create_test_video(tmp_path / "source.mp4", duration=1, width=320, height=180)
+    original = source.read_bytes()
+    output = tmp_path / "edited.mp4"
+    config = tmp_path / "empty.toml"
+    config.touch()
+    argv = ["tubearchive", str(source), "--config", str(config), "--upload", "-o", str(output)]
+    if option:
+        argv.append(option)
+    if option == "--bgm":
+        argv.append(str(create_bgm_audio(tmp_path / "music.mp3", duration=2)))
+    monkeypatch.setattr("sys.argv", argv)
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.io_utils.TEMP_ROOT", tmp_path / "work")
+    with patch("tubearchive.app.cli.upload.upload_to_youtube", return_value="local-id") as send:
+        if option == "--watermark" and "drawtext" not in subprocess.check_output(
+            ["ffmpeg", "-hide_banner", "-filters"], text=True, timeout=10
+        ):
+            with pytest.raises(SystemExit) as error:
+                main()
+            assert error.value.code == 1
+            send.assert_not_called()
+        else:
+            main()
+            send.assert_called_once()
+            assert send.call_args.kwargs["file_path"] == (output if option else source)
+            assert output.is_file() == bool(option)
+    assert source.read_bytes() == original
 
 
 @pytest.mark.parametrize(

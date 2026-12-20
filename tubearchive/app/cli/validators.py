@@ -166,6 +166,9 @@ class ValidatedArgs:
     duplicate_threshold: float = DEFAULT_DUPLICATE_THRESHOLD
     # 미지정 상태를 보존해 단일 파일 원본 업로드와 명시적 HEVC 변환을 구분한다.
     codec: str | None = None
+    # 일반 처리에서는 정규화와 페이드가 기본으로 켜져 있어 명시한 경우만 구분한다.
+    normalize_audio_requested: bool = False
+    fade_requested: bool = False
 
 
 class PresetError(ValueError):
@@ -182,6 +185,23 @@ def _check_watch_destination(watch_paths: list[Path], directory: Path) -> None:
 
 def direct_upload_if_single(args: ValidatedArgs) -> bool:
     """영상이 한 개일 때 변환을 건너뛰고 원본을 전송하는 조건."""
+    # 프리셋 효과만으로 기존 단일 원본 업로드 금지 검사를 우회하지 않는다.
+    if not args.has_preset and (
+        args.watermark
+        or args.trim_silence
+        or args.bgm_path is not None
+        or args.normalize_audio_requested
+        or args.fade_requested
+        or args.denoise
+        or args.video_denoise
+        or args.stabilize
+        or args.lut_path is not None
+        or args.auto_lut
+        or args.wb_kelvin is not None
+        or args.auto_white_balance
+        or (args.subtitle and args.subtitle_burn)
+    ):
+        return False
     return (
         args.upload
         and args.codec is None
@@ -416,7 +436,8 @@ def validate_args(
         denoise_flag = False
 
     # normalize_audio 설정 (CLI 인자 > 환경 변수 > 기본값)
-    normalize_audio = bool(getattr(args, "normalize_audio", False)) or get_default_normalize_audio()
+    normalize_audio_requested = bool(getattr(args, "normalize_audio", False))
+    normalize_audio = normalize_audio_requested or get_default_normalize_audio()
     if audio_master is not None or "normalize_audio" in disabled:
         normalize_audio = False
 
@@ -517,10 +538,10 @@ def validate_args(
 
     # fade_duration 설정 (--no-fade > CLI 인자 > 환경 변수 > 기본값)
     no_fade = bool(getattr(args, "no_fade", False))
+    fade_duration_arg = getattr(args, "fade_duration", None)
     if no_fade:
         fade_duration = 0.0
     else:
-        fade_duration_arg = getattr(args, "fade_duration", None)
         fade_duration = (
             fade_duration_arg if fade_duration_arg is not None else get_default_fade_duration()
         )
@@ -588,13 +609,17 @@ def validate_args(
         subtitle_lang = subtitle_lang.strip().lower() or None
 
     subtitle_burn = bool(getattr(args, "subtitle_burn", False))
+    if upload and subtitle_burn and not subtitle:
+        raise ValueError(
+            "업로드할 영상에 자막을 입히려면 --subtitle-burn과 --subtitle을 함께 지정하세요."
+        )
     if not subtitle_burn:
         subtitle_burn = get_default_subtitle_burn()
 
     # BGM 옵션 검증 (CLI 인자 > 환경 변수 > 기본값)
     bgm_path_arg = getattr(args, "bgm", None)
     bgm_path: Path | None = None
-    if bgm_path_arg:
+    if bgm_path_arg is not None:
         preset_bgm = getattr(args, "preset_bgm", False)
         try:
             bgm_path = expand_path(bgm_path_arg, "--bgm")
@@ -796,6 +821,7 @@ def validate_args(
         denoise=denoise_flag,
         denoise_level=resolved_denoise_level,
         normalize_audio=normalize_audio,
+        normalize_audio_requested=normalize_audio_requested,
         audio_master=audio_master,
         audio_master_manifest=audio_master_manifest,
         external_audio_path=external_audio_path,
@@ -812,6 +838,7 @@ def validate_args(
         external_audio_clip_adjustments=external_audio_clip_adjustments,
         group_sequences=group_sequences,
         fade_duration=fade_duration,
+        fade_requested=fade_duration_arg is not None and fade_duration > 0,
         upload=upload,
         parallel=parallel,
         thumbnail=thumbnail,

@@ -107,6 +107,7 @@ class TranscodeOptions:
     watermark_alpha: float = 0.85
     no_resume: bool = False
     codec: str = "hevc"
+    require_edits: bool = False
 
 
 @dataclass(frozen=True)
@@ -285,6 +286,7 @@ def _transcode_single(
             video_file,
             metadata=metadata,
             codec=opts.codec,
+            require_edits=opts.require_edits,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,
