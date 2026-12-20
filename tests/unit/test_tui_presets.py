@@ -253,6 +253,16 @@ def test_env_overrides_config_parallel(monkeypatch: pytest.MonkeyPatch, _clean_e
     assert state.parallel == 8
 
 
+@pytest.mark.parametrize("volume", ["1.5", "-0.1", "nan", "inf"])
+def test_invalid_bgm_volume_env_keeps_default(
+    monkeypatch: pytest.MonkeyPatch, _clean_env: None, volume: str
+) -> None:
+    from tubearchive.config import AppConfig
+
+    monkeypatch.setenv("TUBEARCHIVE_BGM_VOLUME", volume)
+    assert state_from_config(AppConfig()).bgm_volume == TuiOptionState().bgm_volume
+
+
 def test_env_overrides_config_bgm_volume(monkeypatch: pytest.MonkeyPatch, _clean_env: None) -> None:
     """환경변수 BGM_VOLUME이 config.toml을 덮어쓴다."""
     from tubearchive.config import AppConfig, BGMConfig, apply_config_to_env
