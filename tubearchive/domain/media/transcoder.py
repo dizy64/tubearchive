@@ -547,11 +547,15 @@ class Transcoder:
             and external_audio_mode == "mix"
         ):
             settings["mix_gain"] = "fixed"
+        if (
+            resolved_external_audio_path is not None
+            and sync_audio_clap
+            and external_audio_drift_correction
+        ):
+            settings["drift_alignment"] = "after_atempo"
         # PCM 피크는 첫 샘플 기준이다. mix는 amix의 첫 입력인 카메라의 시작 시각을 이미 따른다.
         clap_start_offset = 0.0
         if resolved_external_audio_path is not None and sync_audio_clap:
-            if external_audio_drift_correction:
-                settings["drift_alignment"] = "after_atempo"
             if metadata.audio_stream_count > 1:
                 settings["clap_track"] = "0:a:0"
             if external_audio_mode == "replace":
