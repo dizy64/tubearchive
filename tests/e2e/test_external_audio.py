@@ -291,6 +291,58 @@ def test_resume_after_recorder_file_replaced(tmp_path: Path, use_directory: bool
     assert estimate_audio_frequency(first) == pytest.approx(550, abs=25)
 
 
+@pytest.mark.parametrize(
+    ("offset", "segment_start", "clap", "expected_gap"),
+    [
+        (-0.3, None, False, 0.2),
+        (0.0, None, False, 0.5),
+        (0.3, None, False, 0.8),
+        (-0.3, 1.0, False, 0.2),
+        (0.15, None, True, 0.15),
+    ],
+)
+def test_mix_offset_moves_only_external_pulse(
+    tmp_path: Path,
+    offset: float,
+    segment_start: float | None,
+    clap: bool,
+    expected_gap: float,
+) -> None:
+    """내장음은 고정하고, 선택한 외부음에 자동·수동 보정 합계를 한 번만 적용한다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_pulse_video(tmp_path / "clip.mp4", duration=2.0, pulses=(0.2,))
+    # 긴 녹음에서는 1초부터 3초까지만 선택한다. 3.05초의 소리는 앞당겨도 들어오면 안 된다.
+    pulses = (0.7,) if segment_start is None else (1.7, 3.05)
+    external = create_pulse_audio(tmp_path / "mic.wav", duration=3.5, pulses=pulses)
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=external,
+            external_audio_mode="mix",
+            camera_audio_volume=0.4,
+            external_audio_offset=offset,
+            external_audio_start=segment_start,
+            external_audio_duration=2.0 if segment_start is not None else None,
+            sync_audio_clap=clap,
+        )
+
+    assert_clip_timing(output, expected_frames=60)
+    rate = 8000
+    pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+    # AAC 인코더 지연은 두 펄스에 공통이므로 상대 시각으로 비교한다.
+    camera = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.08)
+    recorder = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.3)
+    assert camera / rate == pytest.approx(0.2, abs=0.03)
+    assert (recorder - camera) / rate == pytest.approx(expected_gap, abs=0.005)
+    assert max(map(abs, pcm[int(1.5 * rate) :])) < 0.01
+
+
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 

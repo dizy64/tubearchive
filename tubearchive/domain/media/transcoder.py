@@ -540,6 +540,14 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
+        # 믹싱 오프셋을 외부음 샘플에 반영한 완료본만 재사용하도록 파일명에 쓰는 키를 구분한다.
+        if (
+            resolved_external_audio_path is not None
+            and metadata.has_audio
+            and external_audio_mode == "mix"
+            and (external_audio_offset or sync_audio_clap)
+        ):
+            settings["mix_offset"] = "samples"
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -922,6 +923,65 @@ class TestTranscoderFallback:
             )
         assert output.name != previous.name
         mock_transcoder.executor.run.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("mode", "offset", "clap", "has_audio", "reencode"),
+        [
+            ("mix", -0.3, False, True, True),
+            ("mix", 0.0, True, True, True),
+            ("replace", 0.3, False, True, False),
+            ("mix", 0.0, False, True, False),
+            ("mix", 0.3, False, False, False),
+        ],
+    )
+    def test_resume_reencodes_only_legacy_mixes_with_offset(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        mode: str,
+        offset: float,
+        clap: bool,
+        has_audio: bool,
+        reencode: bool,
+    ) -> None:
+        """입력 시각만 보정하던 완료본 중 믹싱 오프셋의 영향을 받는 것만 다시 변환한다."""
+        from tubearchive.domain.media.audio_sync import AudioSyncOffset
+
+        recording = tmp_path / "concert.wav"
+        recording.touch()
+        mock_metadata.has_audio = has_audio
+        mock_transcoder.executor.probe_clip_timing.return_value.has_excess_audio = False
+        options = {
+            "external_audio_path": recording,
+            "external_audio_mode": mode,
+            "external_audio_offset": offset,
+            "sync_audio_clap": clap,
+        }
+
+        def legacy_settings(settings: dict[str, object]) -> str:
+            # 0.11.2의 파일명은 같은 설정에서 샘플 보정 표식만 빠진다.
+            return json.dumps({k: v for k, v in settings.items() if k != "mix_offset"})
+
+        with (
+            patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),
+            patch(
+                "tubearchive.domain.media.transcoder.calculate_clap_sync_offset",
+                return_value=AudioSyncOffset(0.3, 0.9, 0.5, 0.2),
+            ),
+        ):
+            with patch("tubearchive.domain.media.transcoder.json") as legacy_json:
+                legacy_json.dumps.side_effect = legacy_settings
+                previous = self._completed_clip(
+                    tmp_path, mock_transcoder, video_file, mock_metadata, **options
+                )
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, **options
+            )
+
+        assert (output.name != previous.name) is reencode
+        assert mock_transcoder.executor.run.call_count == int(reencode)
 
     def test_resume_rebuilds_clip_with_excess_silence(
         self,

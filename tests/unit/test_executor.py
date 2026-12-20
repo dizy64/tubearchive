@@ -179,8 +179,10 @@ class TestFFmpegExecutor:
             has_audio=False,
             external_audio_path=Path("/input/mic.wav"),
             external_audio_mode=mode,
+            external_audio_offset=-0.42,
         )
 
+        assert cmd[cmd.index("-itsoffset") + 1] == "-0.42"
         assert "apad" in cmd[cmd.index("-af") + 1]
         assert "-shortest" in cmd
         assert "0:v:0" in cmd
@@ -188,11 +190,26 @@ class TestFFmpegExecutor:
         assert "-vf" not in cmd
 
     @pytest.mark.parametrize(
-        ("video_filter", "tempo", "external_filter"),
-        [("scale=3840:2160", 1.0, "anull"), (None, 1.002, "atempo=1.002")],
+        ("video_filter", "tempo", "offset", "external_filter"),
+        [
+            ("scale=3840:2160", 1.0, 0.0, "anull"),
+            (None, 1.002, 0.0, "atempo=1.002"),
+            (None, 1.002, 0.012345, "atempo=1.002,adelay=12.345:all=1"),
+            (
+                "scale=3840:2160",
+                1.002,
+                -0.012345,
+                "atempo=1.002,atrim=start=0.012345,asetpts=PTS-STARTPTS",
+            ),
+        ],
     )
     def test_build_command_with_external_audio_mix_uses_amix(
-        self, executor: FFmpegExecutor, video_filter: str | None, tempo: float, external_filter: str
+        self,
+        executor: FFmpegExecutor,
+        video_filter: str | None,
+        tempo: float,
+        offset: float,
+        external_filter: str,
     ) -> None:
         """mix 모드는 외부 오디오와 카메라 오디오를 amix로 합성한다."""
         cmd = executor.build_transcode_command(
@@ -202,7 +219,7 @@ class TestFFmpegExecutor:
             video_filter=video_filter,
             external_audio_path=Path("/input/mic.wav"),
             external_audio_mode="mix",
-            external_audio_offset=0.42,
+            external_audio_offset=offset,
             external_audio_tempo=tempo,
             camera_audio_volume=0.12,
             audio_filter="afade=t=in:st=0:d=0.5",
@@ -211,8 +228,8 @@ class TestFFmpegExecutor:
         assert "-filter_complex" in cmd
         filter_complex = cmd[cmd.index("-filter_complex") + 1]
         assert "[0:a:0]volume=0.12" in filter_complex
-        assert cmd[cmd.index("-itsoffset") + 1] == "0.42"
-        assert f"[1:a:0]{external_filter}" in filter_complex
+        assert "-itsoffset" not in cmd
+        assert f"[1:a:0]{external_filter}[external_a]" in filter_complex
         assert "0:v:0" in cmd
         if video_filter:
             assert cmd[cmd.index("-vf") + 1] == video_filter
@@ -221,6 +238,19 @@ class TestFFmpegExecutor:
         assert "-af" not in cmd
         assert "-shortest" in cmd
         assert "[a_out]" in cmd
+
+    @pytest.mark.parametrize("offset", [float("nan"), float("inf"), float("-inf")])
+    def test_mix_rejects_nonfinite_offset(self, executor: FFmpegExecutor, offset: float) -> None:
+        """NaN의 부호 비교가 모두 거짓이어도 오프셋을 조용히 무시하지 않는다."""
+        with pytest.raises(ValueError, match="external_audio_offset"):
+            executor.build_transcode_command(
+                input_path=Path("video.mp4"),
+                output_path=Path("output.mp4"),
+                profile=PROFILE_SDR,
+                external_audio_path=Path("mic.wav"),
+                external_audio_mode="mix",
+                external_audio_offset=offset,
+            )
 
     def test_mix_keeps_portrait_graph_separate(self, executor: FFmpegExecutor) -> None:
         """영상과 무한 패딩을 같은 그래프에 넣으면 FFmpeg 6.1에서 종료 시 실패한다."""
