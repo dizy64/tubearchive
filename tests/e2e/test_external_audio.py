@@ -647,6 +647,37 @@ class TestExternalAudio:
         else:
             assert tail_rms < 1
 
+    def test_long_recording_keeps_camera_audio_delay(
+        self,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """PCM으로 매칭한 긴 녹음도 카메라 트랙의 시작 지연을 반영한다."""
+        from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+
+        clip = create_pulse_video(
+            e2e_video_dir / "camera.mp4", duration=3, pulses=(1.0, 2.0), audio_delay=0.4
+        )
+        recording = create_pulse_audio(e2e_output_dir / "long.wav", duration=6, pulses=(2.0, 3.0))
+        args = make_pipeline_args(
+            [clip],
+            e2e_output_dir / "matched.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            external_audio_path=recording,
+            external_audio_scope="long",
+            external_audio_mode="replace",
+            fade_duration=0,
+            external_audio_min_confidence=0.5,
+        )
+        output = run_pipeline(args)
+        streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+        pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+        start = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.1)
+        assert start / 8000 + streams["audio"] - streams["video"] == pytest.approx(1.4, abs=0.03)
+
     def test_external_audio_long_scope_matches_segments_pipeline(
         self,
         e2e_video_dir: Path,

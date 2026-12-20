@@ -1016,12 +1016,18 @@ class TestTranscoderFallback:
         assert mock_transcoder.executor.run.call_count == int(reencode)
 
     @pytest.mark.parametrize(
-        ("mode", "sync", "tracks", "reencode"),
+        ("mode", "sync", "method", "tracks", "reencode"),
         [
-            ("replace", True, 1, True),
-            ("replace", False, 1, False),
-            ("mix", True, 1, False),
-            ("mix", True, 2, True),
+            ("replace", True, None, 1, True),
+            ("replace", False, None, 1, False),
+            ("mix", True, None, 1, False),
+            ("mix", True, None, 2, True),
+            ("replace", False, "envelope", 1, True),
+            ("replace", False, "transient", 1, True),
+            ("replace", False, "bext+correlation", 1, True),
+            ("replace", False, "bext", 1, False),
+            ("replace", False, "timestamp", 1, False),
+            ("mix", False, "envelope", 1, False),
         ],
     )
     def test_resume_rechecks_camera_audio_start(
@@ -1032,10 +1038,11 @@ class TestTranscoderFallback:
         video_file: MagicMock,
         mode: str,
         sync: bool,
+        method: str | None,
         tracks: int,
         reencode: bool,
     ) -> None:
-        """클랩의 시간 기준 또는 분석 트랙 선택이 달라지는 완료본만 다시 변환한다."""
+        """파형 매칭의 시간 기준 또는 분석 트랙 선택이 달라지는 완료본만 다시 변환한다."""
         from tubearchive.domain.media.audio_sync import AudioSyncOffset
 
         recording = tmp_path / "mic.wav"
@@ -1046,6 +1053,8 @@ class TestTranscoderFallback:
             "external_audio_mode": mode,
             "external_audio_offset": 0.1,
             "sync_audio_clap": sync,
+            "external_audio_method": method,
+            "external_audio_start": 0.0 if method else None,
         }
         with (
             patch(
