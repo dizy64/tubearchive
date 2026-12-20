@@ -119,9 +119,9 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - `--external-audio-min-confidence` / `--external-audio-match-window`: 후보/구간 매칭 신뢰도 하한과 파일 시각 매칭 시간창(초)
   - `external_audio_mode=replace`: 외부 오디오를 `1:a:0`으로 매핑하여 내장 오디오 교체
   - `external_audio_mode=mix`: 외부 오디오와 `volume={camera_audio_volume}` 처리한 카메라 오디오를 `amix`로 합성
-  - `--sync-audio-clap`: `calculate_clap_sync_offset()` 결과와 `--external-audio-offset`을 합산해 외부음에 한 번만 적용
+  - `--sync-audio-clap`은 첫 오디오 트랙의 샘플에서 기준음을 찾는다. 긴 녹음도 envelope, transient 또는 BEXT 상관 보정으로 구간을 찾으면 같은 샘플 기준을 쓴다. 촬영 시각이나 BEXT 시각만으로 정한 구간은 시작 지연을 따로 더하지 않는다. 샘플 기준인 경우 `replace`는 카메라 오디오 시작 시각에서 파일 시작 시각(`format.start_time`)을 뺀 값을 더한다. `mix`는 `amix`가 카메라 트랙의 시작 시각을 따르므로 샘플 기준을 유지한다. 두 모드 모두 드리프트 보정 여부와 관계없이 수동 `--external-audio-offset`을 한 번만 더한다.
   - `--external-audio-drift-correction`: 두 기준음의 간격으로 속도를 정하고, 첫 외부 기준음의 시각을 속도 비율로 나눈 뒤 카메라 시각과 비교한다. 속도가 달라지면 첫 기준음 직후까지 같은 `atempo`를 적용해 실제 피크를 확인한다. 예상 위치에서 50ms 이내이고 원본과 같거나 높은 신뢰도일 때만 실측값으로 보정한다. 그 외에는 경고를 남기고 계산값을 쓴다.
-  - `scope=long`: pipeline 사전 분석에서 `ExternalAudioSegment` 맵을 만들고, `Transcoder`에는 클립별 `external_audio_start`/`external_audio_duration`만 전달
+  - `scope=long`: pipeline 사전 분석에서 `ExternalAudioSegment` 맵을 만들고, `Transcoder`에는 클립별 구간의 시작 시각, 길이, 매칭 방식을 전달
 - 손떨림 보정을 켜면 `VidstabAnalyzer`가 만든 변환 필터를 사용한다. 분석이 실패하면 보정을 생략한다.
 - Auto-LUT: `_resolve_auto_lut()` — 기기 모델 부분 문자열 매칭 → 가장 긴 키워드 우선 → LUT 파일 경로 반환
 - `register_video()` (public): 스킵 경로(`_run_skip_transcoding`)에서 DB 등록 시 호출

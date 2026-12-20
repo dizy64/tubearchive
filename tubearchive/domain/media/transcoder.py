@@ -389,6 +389,8 @@ class Transcoder:
         watermark_alpha: float = 1.0,
         progress_info_callback: Callable[[ProgressInfo], None] | None = None,
         codec: str = "hevc",
+        *,
+        external_audio_method: str | None = None,
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
         """
         단일 영상 트랜스코딩.
@@ -429,6 +431,7 @@ class Transcoder:
             external_audio_match_window: 디렉토리 후보 선택 시 촬영 시각 매칭 창(초)
             external_audio_start: 긴 외부 녹음에서 사용할 시작 시점(초)
             external_audio_duration: 긴 외부 녹음에서 사용할 길이(초)
+            external_audio_method: 긴 녹음의 구간 매칭 방식
             metadata: 외부에서 전달된 메타데이터(없으면 감지 실행)
             watermark_text: 워터마크 텍스트
             watermark_position: 워터마크 위치
@@ -527,7 +530,7 @@ class Transcoder:
         if resolved_lut:
             inputs.append(Path(resolved_lut))
         states = [_input_state(path) for path in inputs]
-        settings = {
+        settings: dict[str, object] = {
             "inputs": states,
             "codec": codec,
             "filters": build_filters.keywords,
@@ -558,6 +561,22 @@ class Transcoder:
             and external_audio_drift_correction
         ):
             settings["drift_alignment"] = "after_atempo"
+        # 파형 매칭은 첫 샘플 기준이다. 촬영 시각만 쓴 구간과 amix는 이미 영상 시간축을 따른다.
+        matched_samples = sync_audio_clap or external_audio_method in {
+            "envelope",
+            "transient",
+            "bext+correlation",
+        }
+        camera_start_offset = 0.0
+        if resolved_external_audio_path is not None and matched_samples:
+            if metadata.audio_stream_count > 1:
+                settings["matched_track"] = "0:a:0"
+            if external_audio_mode == "replace":
+                if metadata.audio_start_offset is None:
+                    logger.warning("Camera audio start time unavailable, using sample times")
+                elif metadata.audio_start_offset:
+                    camera_start_offset = metadata.audio_start_offset
+                    settings["camera_start_offset"] = camera_start_offset
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
@@ -577,7 +596,7 @@ class Transcoder:
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
         with self._transcode_job(video_id, output_path) as job_id:
-            resolved_external_audio_offset = external_audio_offset
+            resolved_external_audio_offset = external_audio_offset + camera_start_offset
             resolved_external_audio_tempo = 1.0
             if resolved_external_audio_path is not None:
                 logger.info("Using external audio: %s", resolved_external_audio_path)

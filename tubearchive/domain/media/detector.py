@@ -477,8 +477,14 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
     audio_codec: str | None = None
     audio_sample_rate: int | None = None
     audio_channels: int | None = None
+    audio_start_offset: float | None = None
     if audio_stream is not None:
         audio_codec = audio_stream.get("codec_name")
+        # FFmpeg는 -copyts 없이 읽을 때 각 입력의 format.start_time을 뺀다.
+        with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+            offset = float(audio_stream["start_time"]) - float(probe_data["format"]["start_time"])
+            if math.isfinite(offset) and abs(offset) < 1e9:
+                audio_start_offset = offset
         sample_rate_raw = audio_stream.get("sample_rate")
         if sample_rate_raw is not None:
             try:
@@ -514,6 +520,7 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         audio_codec=audio_codec,
         audio_sample_rate=audio_sample_rate,
         audio_channels=audio_channels,
+        audio_start_offset=audio_start_offset,
         audio_stream_count=audio_stream_count,
     )
 

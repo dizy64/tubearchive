@@ -314,6 +314,7 @@ def _transcode_single(
             external_audio_match_window=opts.external_audio_match_window,
             external_audio_start=external_audio_start,
             external_audio_duration=external_audio_duration,
+            external_audio_method=external_segment.method if external_segment else None,
             fade_duration=opts.fade_duration,
             fade_in_duration=fade_in,
             fade_out_duration=fade_out,
