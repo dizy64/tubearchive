@@ -230,14 +230,14 @@ class FFmpegExecutor:
         if external_audio_tempo != 1.0:
             external_filters.append(f"atempo={external_audio_tempo:g}")
         if mix_audio:
-            # 카메라 입력이 먼저 끝나면 amix가 외부음의 크기를 두 배로 올린다.
+            # FFmpeg 6.1에서 영상과 함께 인코딩할 때 카메라 트랙 끝이 무음으로 잘리지 않도록 한다.
             # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.
             camera_audio_chain = f"volume={camera_audio_volume:g}"
             if video_duration is not None:
                 camera_audio_chain += f",apad=whole_dur={video_duration:.6f}"
+            # amix가 한 입력이 끝날 때 남은 쪽의 음량을 두 배로 올리지 않도록 두 가중치를 고정한다.
             mixed_audio_chain = (
-                "[camera_a][external_a]amix=inputs=2:duration=longest:"
-                "dropout_transition=0:weights=1 1"
+                "[camera_a][external_a]amix=inputs=2:duration=longest:weights=0.5 0.5:normalize=0"
             )
             if audio_filter:
                 mixed_audio_chain = f"{mixed_audio_chain},{audio_filter}"

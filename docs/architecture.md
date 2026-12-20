@@ -147,7 +147,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - 외부 오디오 replace: 외부 오디오가 짧아도 영상 길이를 보존하도록 `apad` + `-shortest` 적용
   - 긴 외부 녹음: 외부 오디오 입력 앞에 `-ss {segment_start} -t {clip_duration}`를 적용해 클립별 구간만 사용
   - 외부 오디오 mix: 구간 선택과 속도 보정 후 외부음만 이동한다. 양수는 `adelay`로 모든 채널 앞에 무음을 넣고 음수는 `atrim`과 `asetpts`로 앞부분을 자른 뒤 시작 시각을 0으로 맞춘다. 카메라 오디오가 없으면 replace 경로를 쓴다.
-  - 믹싱 길이와 음량: 카메라 음성이 먼저 끝나도 외부음이 갑자기 커지지 않도록 카메라 트랙을 영상 길이까지 무음으로 채우고 `amix=duration=longest`로 합성한다. 후속 필터에서 오디오가 짧아져도 마지막 `apad`와 `-shortest`로 영상 길이를 보존한다. 초과 오디오 패킷은 replace와 동일하게 `trim_padded_audio()`로 제거한다.
+  - 믹싱 길이와 음량: 카메라 음량을 조절한 뒤 `amix`의 자동 정규화를 끄고 두 입력의 가중치를 각각 0.5로 고정한다. 어느 트랙이 먼저 끝나도 남은 트랙의 음량은 바뀌지 않는다. 후속 필터에서 오디오가 짧아져도 마지막 `apad`와 `-shortest`로 영상 길이를 보존한다. 초과 오디오 패킷은 replace와 동일하게 `trim_padded_audio()`로 제거한다.
   - drift correction: 외부 오디오 입력 필터에 `atempo={external_audio_tempo}` 적용
 - `build_concat_command()`: concat 병합 명령 빌드
 - `build_loudness_analysis_command()`: loudnorm 1st pass 분석 명령 빌드 (`-af -vn`)

@@ -930,11 +930,11 @@ class TestTranscoderFallback:
             ("mix", -0.3, False, True, True),
             ("mix", 0.0, True, True, True),
             ("replace", 0.3, False, True, False),
-            ("mix", 0.0, False, True, False),
+            ("mix", 0.0, False, True, True),
             ("mix", 0.3, False, False, False),
         ],
     )
-    def test_resume_reencodes_only_legacy_mixes_with_offset(
+    def test_resume_reencodes_legacy_mixes(
         self,
         tmp_path: Path,
         mock_transcoder: MagicMock,
@@ -946,7 +946,7 @@ class TestTranscoderFallback:
         has_audio: bool,
         reencode: bool,
     ) -> None:
-        """입력 시각만 보정하던 완료본 중 믹싱 오프셋의 영향을 받는 것만 다시 변환한다."""
+        """두 트랙의 길이에 따라 음량이 바뀌던 믹싱 완료본만 다시 변환한다."""
         from tubearchive.domain.media.audio_sync import AudioSyncOffset
 
         recording = tmp_path / "concert.wav"
@@ -961,8 +961,11 @@ class TestTranscoderFallback:
         }
 
         def legacy_settings(settings: dict[str, object]) -> str:
-            # 0.11.2의 파일명은 같은 설정에서 샘플 보정 표식만 빠진다.
-            return json.dumps({k: v for k, v in settings.items() if k != "mix_offset"})
+            # 0.11.3은 믹싱 오프셋 보정 여부만 구분한다.
+            legacy = {k: v for k, v in settings.items() if k != "mix_gain"}
+            if mode == "mix" and has_audio and (offset or clap):
+                legacy["mix_offset"] = "samples"
+            return json.dumps(legacy)
 
         with (
             patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),

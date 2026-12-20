@@ -343,6 +343,43 @@ def test_mix_offset_moves_only_external_pulse(
     assert max(map(abs, pcm[int(1.5 * rate) :])) < 0.01
 
 
+@pytest.mark.parametrize(("duration", "offset"), [(1.0, 0.0), (2.0, -0.5)])
+def test_mix_keeps_camera_level_after_external_audio_ends(
+    tmp_path: Path, duration: float, offset: float
+) -> None:
+    """녹음이 짧거나 앞당겨져 먼저 끝나도 내장음의 크기가 바뀌지 않는다."""
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    camera = create_external_wav(tmp_path / "camera.wav", frequency=440)
+    video = create_video_from_audio_segment(
+        tmp_path / "clip.mp4",
+        camera,
+        source_start=0,
+        duration=2.0,
+        creation_time_utc=datetime(2026, 1, 1),
+    )
+    external = create_pulse_audio(tmp_path / "mic.wav", duration=duration, pulses=(0.85,))
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=external,
+            external_audio_mode="mix",
+            external_audio_offset=offset,
+            camera_audio_volume=0.4,
+        )
+
+    assert_clip_timing(output, expected_frames=60)
+    # 두 측정 구간에서 외부음은 각각 무음과 입력 종료 상태다.
+    _, before = measure_audio(output, start=0.55, duration=0.2)
+    frequency, after = measure_audio(output, start=1.7, duration=0.2)
+    assert frequency == pytest.approx(440, abs=5)
+    assert after == pytest.approx(before, rel=0.05)
+
+
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 
