@@ -12,7 +12,7 @@
 
 터미널 대시보드에서 파일과 옵션을 고르거나, 명령 한 줄로 같은 작업을 반복할 수 있습니다. 아래는 여행 클립 세 개를 한 편으로 합치는 예시입니다.
 
-[설치](#설치) · [첫 병합](#첫-병합) · [명령줄 사용법](#명령줄-사용법) · [상세 가이드](docs/cli.md) · [CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
+[설치](#설치) · [첫 병합](#첫-병합) · [명령줄 사용법](#명령줄-사용법) · [RecorderSync](#recordersync와-함께-쓰기) · [상세 가이드](docs/cli.md) · [CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
 
 ![Pipeline 탭에서 Trip 폴더의 클립 세 개를 펼치고 출력 디렉토리를 ~/Movies로 지정한 화면. Dry Run이 켜져 있습니다.](assets/readme/tui-pipeline.png)
 
@@ -66,6 +66,32 @@ tubearchive --dry-run --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Trip/
 tubearchive --progress rich --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Trip/
 ```
 
+## RecorderSync와 함께 쓰기
+
+녹음기를 켜 둔 채 영상을 여러 번 나눠 찍었다면 [RecorderSync](https://github.com/dizy64/recordersync)로 각 클립에 맞는 녹음 구간을 찾을 수 있습니다. 이때 카메라에 녹음된 소리가 기준이 됩니다. TubeArchive는 소리를 교체한 클립을 한 편으로 합칩니다.
+
+**1. 녹음 구간을 찾습니다.** 두 도구를 설치한 뒤, 원본 영상은 `videos/`에, 녹음 파일은 `recordings/`에 넣고 두 폴더가 있는 곳에서 실행하세요.
+
+```bash
+recordersync analyze ./videos --audio-dir ./recordings --report analysis.json
+```
+
+**2. 소리를 교체하고 순서를 확인합니다.** 합칠 클립마다 일치하는 녹음 구간을 찾았고 추천 방식이 `replace`라면 아래 명령을 실행하세요. RecorderSync가 `analysis.json`을 읽어 클립별 MP4를 새 폴더 `synced/`에 저장합니다.
+
+```bash
+recordersync process ./videos --analysis-report analysis.json \
+  --mode replace --output-dir ./synced
+tubearchive --dry-run --sort name -o Trip.mp4 ./synced
+```
+
+**3. 완성본을 만듭니다.** 실행 계획에서 클립이 빠지지 않았는지, 파일명 순서가 맞는지 확인하세요. 원본이 중복으로 들어가지 않도록 `synced/`만 지정해 `Trip.mp4`를 만듭니다.
+
+```bash
+tubearchive --sort name -o Trip.mp4 ./synced
+```
+
+일부 구간만 일치하거나 카메라 소리도 남기려면 [처리 방식 선택](docs/cli.md#recordersync-처리-방식-선택)을 참고하세요. 이미 `master.wav`와 `master.recordersync.json`이 있다면 [원본 영상에 마스터 오디오를 입히는 방법](docs/audio-master.md)을 따르세요.
+
 ## 자주 쓰는 기능
 
 | 하고 싶은 일 | 사용 방법 |
@@ -80,7 +106,6 @@ tubearchive --progress rich --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Tr
 
 - [터미널 대시보드](docs/tui.md)에서 실행 화면, 단축키, 작업 취소 방법, 외부 오디오 선택 기능을 확인하세요.
 - [CLI 사용 가이드](docs/cli.md)에서 코덱, 색 보정, 분할, 업로드, 문제 해결 방법을 찾아보세요. 전체 옵션 목록은 `tubearchive --help`로 확인할 수 있습니다.
-- [RecorderSync PCM master](docs/audio-master.md)에서는 완성된 오디오를 영상 재인코딩 없이 결합하는 방법을 안내합니다.
 - [개발 및 테스트](docs/cli.md#개발) · [모듈 구조](docs/architecture.md) · [기본 설정 예시](tubearchive/default_config.toml)
 
 ## 라이선스

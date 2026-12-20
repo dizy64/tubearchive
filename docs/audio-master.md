@@ -1,19 +1,54 @@
-# PCM master 워크플로 (0.7.0)
+# RecorderSync 마스터 오디오와 원본 영상 합치기
 
-`--audio-master WAV`와 `--audio-master-manifest JSON`은 항상 함께 사용한다. RecorderSync master를 입력하는 모드는 CLI 전용이며 TUI에는 연결하지 않는다.
+카메라 영상에 최종 믹스를 입히면서 **원본 영상의 해상도와 코덱을 그대로 유지**하려면 이 방법을 사용하세요. TubeArchive는 호환되는 영상 스트림을 복사하고 오디오만 AAC로 인코딩합니다. CLI에서만 실행할 수 있습니다.
 
-입력 파일을 생성하려면 `recordersync master --help`로 명령 지원 여부를 확인한다. 공개된 RecorderSync 0.5.0은 이 명령을 제공하지 않는다. 같은 버전 표기를 사용하는 개발 빌드도 있으므로 버전 번호만으로 판단할 수 없다. TubeArchive에서 이미 생성한 WAV와 manifest v1을 읽을 때는 RecorderSync 설치가 필요 없다.
+- **클립별 MP4를 만들었다면** [일반 병합 예제](../README.md#recordersync와-함께-쓰기)를 따르세요. 일반 병합에서는 해상도와 코덱이 바뀔 수 있습니다.
+- **최종 WAV와 매니페스트가 있다면** 아래 2단계부터 시작하세요. 이 경우 RecorderSync가 설치되어 있지 않아도 됩니다.
+- **녹음 파일만 있다면** `recordersync master --help`로 명령 지원 여부를 확인하세요. 공개 버전 0.5.0에는 `analyze`와 `process`만 있습니다. 같은 버전 번호를 쓰는 개발 빌드도 있으므로 실제 도움말에서 확인하세요.
 
-상대 경로는 현재 작업 디렉터리를 기준으로 해석하고 절대 경로·공백·한글 파일명도 허용한다.
+## 1. RecorderSync에서 마스터 만들기
 
-```bash
-uv run tubearchive video.mp4 --audio-master master.wav \
-  --audio-master-manifest master.recordersync.json --output final.mp4 --dry-run
+`master`를 지원하는 빌드에서만 실행하세요. 카메라 소리가 담긴 원본 클립을 `videos/`에 촬영 순서대로 `01.mp4`, `02.mp4`, `03.mp4`처럼 준비하고, 녹음 파일을 `recordings/take.wav`에 둡니다. 두 폴더의 상위 디렉터리에 다음 내용을 `profile.json`으로 저장하세요.
+
+```json
+{
+  "schema_version": 1,
+  "sample_rate": 48000,
+  "sources": [
+    {"id": "main", "path": "recordings/take.wav", "role": "main"}
+  ],
+  "master": {"target_lufs": -18, "maximum_true_peak_dbtp": -2.8}
+}
 ```
 
-`--dry-run`은 경로 존재, MP4 출력 경로 형식과 옵션 충돌을 검증한다. PCM 내용, manifest fingerprint, 영상 길이와 인코딩 결과 검증은 처리 단계의 책임이다. media를 읽거나 출력 파일을 만들지 않은 상태의 dry-run 성공을 완성 MP4 검증으로 간주하지 않는다.
+녹음 경로는 `profile.json`이 있는 폴더를 기준으로 합니다. 이 예제에서는 RecorderSync가 카메라 소리와 녹음을 비교해 각 클립에 맞는 구간을 찾아냅니다. 음량과 최대 피크는 예시로 지정한 값입니다.
 
-두 경로는 `TUBEARCHIVE_AUDIO_MASTER`, `TUBEARCHIVE_AUDIO_MASTER_MANIFEST` 환경변수 또는 아래 설정으로 전달할 수 있다. 기본 설정 파일은 없어도 된다. CLI와 TUI는 `--config`로 지정한 파일이 없거나 설정 파일의 문법·인코딩이 잘못된 경우 실행을 중단한다. 설정 파일에서만 지정한 마스터를 놓치고 일반 처리를 실행하는 일을 막기 위해서다. 각 경로의 우선순위는 CLI > 환경변수 > config이며 서로 다른 출처에서 한쪽씩 지정해도 최종 쌍을 검증한다.
+```bash
+recordersync master ./videos --mix-profile profile.json --output master.wav
+```
+
+`master.wav`에는 모든 클립에 맞춘 최종 오디오가, `master.recordersync.json`에는 영상 순서와 길이, 파일을 대조할 정보가 들어 있습니다. 두 파일을 한 쌍으로 보관하세요. `analyze`의 분석 리포트나 `process`의 처리 리포트로는 이 매니페스트를 대신할 수 없습니다.
+
+## 2. TubeArchive에서 원본 영상과 결합하기
+
+마스터를 만들 때 쓴 **원본 영상**과 WAV, 매니페스트를 함께 지정하세요. 매니페스트에 기록된 순서대로 영상이 이어지며, 원본의 오디오 트랙은 최종 믹스로 교체됩니다.
+
+```bash
+tubearchive ./videos --audio-master master.wav \
+  --audio-master-manifest master.recordersync.json --output final.mp4
+```
+
+먼저 경로와 옵션만 점검하려면 위 명령 끝에 `--dry-run`을 붙이세요. 파일 내용과 길이, 영상 복사 가능 여부는 실제 병합할 때 검사합니다. 입력 영상이 빠지거나 다른 영상이 섞였을 때, 또는 코덱·해상도 등이 서로 맞지 않을 때는 처리를 중단합니다.
+
+## 3. 결과 확인하기
+
+`final.mp4`와 `final.audio-master.json`이 모두 생성됐는지 확인하세요. 보고서의 `status`가 `success`이고 `audio_compliance_validated`와 `video_copied`가 모두 `true`이면 오디오 검증과 영상 복사를 마친 것입니다. 실패해도 보고서가 남을 수 있습니다. 다시 실행할 때는 기존 MP4나 보고서와 겹치지 않는 새 출력 이름을 사용하세요.
+
+## 설정과 옵션 제한
+
+상대 경로는 명령을 실행한 디렉터리를 기준으로 해석합니다. 절대 경로, 공백과 한글을 포함한 파일명도 사용할 수 있습니다.
+
+마스터 WAV와 매니페스트 경로는 `TUBEARCHIVE_AUDIO_MASTER`, `TUBEARCHIVE_AUDIO_MASTER_MANIFEST` 환경변수 또는 아래 설정으로 전달할 수 있다. 기본 설정 파일은 없어도 된다. CLI와 TUI는 `--config`로 지정한 파일이 없거나 설정 파일의 문법·인코딩이 잘못된 경우 실행을 중단한다. 설정 파일에서만 지정한 마스터를 놓치고 일반 처리를 실행하는 일을 막기 위해서다. 각 경로의 우선순위는 CLI > 환경변수 > config이며 서로 다른 출처에서 한쪽씩 지정해도 최종 쌍을 검증한다.
 
 ```toml
 [general]
@@ -119,4 +154,4 @@ FFmpeg에는 작업 디렉터리 안에서 배타 생성한 파일의 열린 디
 
 자동 FFmpeg/ffprobe 테스트는 mock/stub 단위 테스트만 실행한다. 실제 QA는 pytest 밖의 별도 임시 디렉터리에서 두 CLI를 구동하여 정상 흐름, 잘못된 profile, stale manifest, 기존 출력 충돌, 101ms 길이 불일치 및 한 번의 TP 보정을 확인한다. 결과의 전체·시작·경계·끝 디코딩, video packet SHA-256, 입력 SHA-256/size/mtime 불변과 임시 파일/프로세스 정리 기록을 남긴다.
 
-`uv build`로 0.7.0 wheel과 sdist를 로컬 생성한다. RecorderSync 패키지에 직접 의존하지 않으며 두 도구의 연결은 JSON manifest v1과 PCM 파일뿐이다. 태그, push, PR, 업로드 및 원본 미디어 변경은 로컬 검증·빌드에 포함하지 않는다.
+`uv build`로 wheel과 sdist를 로컬 생성한다. RecorderSync 패키지에 직접 의존하지 않으며 두 도구의 연결은 JSON manifest v1과 PCM 파일뿐이다. 태그, push, PR, 업로드 및 원본 미디어 변경은 로컬 검증·빌드에 포함하지 않는다.

@@ -6,7 +6,7 @@
 | --- | --- |
 | 처음 실행하기 | [설치](#설치) · [기본 사용](#기본-사용) · [네트워크 공유와 외장 디스크](#네트워크-공유와-외장-디스크에서-읽기) |
 | 병합 순서 정하기 | [필터링 및 정렬](#파일-필터링-및-정렬) · [중복 영상 확인과 제외](#중복-영상-확인과-제외) |
-| 소리 맞추기 | [외부 오디오와 음량](#오디오-처리) · [무음 구간](#무음-구간-감지제거) · [BGM](#bgm-믹싱) · [PCM master](audio-master.md) |
+| 소리 맞추기 | [RecorderSync](#recordersync-처리-방식-선택) · [외부 오디오와 음량](#오디오-처리) · [무음 구간](#무음-구간-감지제거) · [BGM](#bgm-믹싱) · [PCM master](audio-master.md) |
 | 영상 보정하기 | [코덱과 출력 규격](#지원-기기-및-프로파일) · [안정화](#영상-안정화) · [LUT](#lut-컬러-그레이딩) · [타임랩스](#타임랩스-생성) |
 | 결과 활용하기 | [영상 분할](#영상-분할) · [썸네일](#썸네일) · [YouTube 업로드](#youtube-업로드) · [원본 아카이브](#원본-파일-아카이브) |
 | 반복 작업 관리하기 | [설정 파일](#설정-파일-configtoml) · [프리셋](#cli-프리셋) · [프로젝트](#프로젝트-관리) · [중단 후 재개](#resume-재시작) |
@@ -86,9 +86,24 @@ tubearchive --codec av1 ~/Videos/Trip/ -o trip.mp4
 
 > **참고**: 일반 처리에서는 concat 병합 호환성을 위해 출력을 SDR (BT.709)로 통일하고 HDR 소스를 자동 변환합니다. PCM master 모드는 색상 변환 없이 복사 호환성을 검사하며, 비호환 입력은 실패합니다.
 
+## RecorderSync 처리 방식 선택
+
+[기본 연동 예제](../README.md#recordersync와-함께-쓰기)는 외부 녹음으로 카메라 소리를 교체합니다. 먼저 `recordersync analyze`가 표시한 파일별 매칭 결과와 추천 명령을 확인하세요. 부분 일치가 있으면 영상마다 외부 녹음으로 바꿀 수 있는 구간이 다릅니다.
+
+| 원하는 결과 | RecorderSync에서 선택할 옵션 |
+| --- | --- |
+| 카메라 소리를 외부 녹음으로 교체 | `--mode replace`는 전체가 일치한 클립만 처리합니다. |
+| 카메라에 담긴 현장음도 유지 | `--mode mix`로 카메라 소리와 외부 녹음을 섞습니다. |
+| 일치한 구간만 교체 | `--mode fallback`은 나머지 구간에 카메라 소리를 씁니다. 추천 명령에 `--recommended-only`가 있다면 그대로 두어 안전 기준을 통과한 부분 매칭만 처리하세요. |
+
+- **분석 결과 재사용** — `analysis.json`은 RecorderSync의 `--analysis-report`에 전달합니다. 이때 `--audio-dir`을 다시 지정하면 오류가 납니다. 원본 경로, 크기, 수정 시각이 달라졌다면 새 이름으로 분석 리포트를 만드세요.
+- **누락과 중복 방지** — 매칭이 모호하거나 실패한 영상은 처리 결과에 포함되지 않습니다. 작업마다 비어 있는 출력 폴더를 사용하고, `synced/recordersync-report.json`과 TubeArchive의 `--dry-run` 목록을 대조하세요. 원본과 결과를 함께 선택하면 같은 장면이 두 번 들어갈 수 있습니다.
+- **병합 순서** — 새 MP4의 생성 시각은 촬영 순서와 다를 수 있습니다. `01.mp4`, `02.mp4`처럼 이름에 순번이 있으면 `--sort name`을 사용하세요. 순서를 직접 바꾸려면 `tubearchive --reorder -o Trip.mp4 ./synced`를 실행하세요.
+- **대시보드 사용** — `tubearchive tui ./synced`로 결과 폴더를 열 수도 있습니다. **Dry Run**으로 순서를 확인하고 완성본은 `synced/` 밖에 저장하세요. 이미 소리를 교체했으므로 **Audio**에서 외부 녹음을 다시 선택할 필요가 없습니다.
+
 ## RecorderSync PCM master 사용
 
-0.7.0부터 최종 타임라인에 맞춘 PCM WAV와 RecorderSync manifest v1을 함께 입력할 수 있습니다. 두 파일을 만들려면 `master` 명령을 지원하는 RecorderSync 빌드가 필요합니다. 공개된 RecorderSync 0.5.0에는 이 명령이 없습니다.
+완성된 PCM WAV와 RecorderSync 매니페스트 v1이 있다면 두 파일을 원본 영상과 함께 TubeArchive에 전달하세요. `analyze`가 만든 `analysis.json`은 매니페스트로 쓸 수 없습니다. 새로 만들려면 `recordersync master --help`로 명령 지원 여부를 먼저 확인하세요.
 
 ```bash
 tubearchive ./videos --audio-master master.wav \

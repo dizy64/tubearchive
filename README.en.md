@@ -12,7 +12,7 @@
 
 Choose files and options in the terminal dashboard, or repeat the same workflow with a single command. The walkthrough below merges three clips from a trip. English translations appear in parentheses next to the Korean controls.
 
-[Install](#install) · [First merge](#first-merge) · [Command line](#command-line) · [Dashboard guide](docs/tui.en.md) · [CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
+[Install](#install) · [First merge](#first-merge) · [Command line](#command-line) · [RecorderSync](#using-recordersync) · [Dashboard guide](docs/tui.en.md) · [CI](https://github.com/dizy64/tubearchive/actions/workflows/ci.yml)
 
 ![Pipeline tab with three clips in Trip, the output directory set to ~/Movies, and Dry Run enabled.](assets/readme/tui-pipeline.png)
 
@@ -66,6 +66,32 @@ Once everything looks right, run the merge with the same sort order. Adding `--p
 tubearchive --progress rich --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Trip/
 ```
 
+## Using RecorderSync
+
+If you left a recorder running between takes, [RecorderSync](https://github.com/dizy64/recordersync) uses the camera audio to find the matching section of the recording for each clip. TubeArchive then joins the clips with their new soundtracks.
+
+**1. Find the matching audio.** With both tools installed, put the original clips in `videos/` and the recordings in `recordings/`. Run this command from their parent directory.
+
+```bash
+recordersync analyze ./videos --audio-dir ./recordings --report analysis.json
+```
+
+**2. Replace the camera audio and preview the order.** If RecorderSync found a match for every clip you need and recommends `replace`, run the commands below. RecorderSync reads `analysis.json` and writes one MP4 per matched clip to a new `synced/` folder.
+
+```bash
+recordersync process ./videos --analysis-report analysis.json \
+  --mode replace --output-dir ./synced
+tubearchive --dry-run --sort name -o Trip.mp4 ./synced
+```
+
+**3. Merge the clips.** Check that the plan includes every clip and that sorting by filename puts them in the right order. Use only `synced/` as input to create `Trip.mp4`.
+
+```bash
+tubearchive --sort name -o Trip.mp4 ./synced
+```
+
+For partial matches or a blend of camera and recorder audio, see [RecorderSync modes](docs/cli.md#recordersync-처리-방식-선택) (Korean). If you already have `master.wav` and `master.recordersync.json`, [pair them with the original clips](docs/audio-master.md) (Korean).
+
 ## Common tasks
 
 | Goal | How to do it |
@@ -80,7 +106,6 @@ tubearchive --progress rich --sort name -o ~/Movies/Trip-by-name.mp4 ~/Videos/Tr
 
 - [Terminal dashboard](docs/tui.en.md) walks through the screens, keyboard shortcuts, cancellation, and external audio controls.
 - Run `tubearchive --help` for the full option list. The [CLI guide](docs/cli.md) covers codecs, color grading, splitting, uploads, and troubleshooting (Korean).
-- [RecorderSync PCM master](docs/audio-master.md) explains how to attach a finished soundtrack without re-encoding video (Korean).
 - [Development and tests](docs/cli.md#개발) · [Architecture](docs/architecture.md) · [Sample configuration](tubearchive/default_config.toml)
 
 ## License
