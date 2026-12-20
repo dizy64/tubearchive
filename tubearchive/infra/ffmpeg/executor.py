@@ -12,6 +12,7 @@ FFmpeg / ffprobe 명령을 구성하고 서브프로세스로 실행한다.
 """
 
 import logging
+import math
 import os
 import re
 import subprocess
@@ -183,6 +184,7 @@ class FFmpegExecutor:
         # 입력 파일
         cmd.extend(["-i", str(input_path)])
 
+        mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
         if external_audio_path is not None:
             # 영상의 앞부분을 제외하면 외부 녹음도 같은 만큼 이동하고 남은 구간만 읽는다.
             seek = seek_start or 0.0
@@ -192,7 +194,7 @@ class FFmpegExecutor:
             if external_audio_duration is not None:
                 duration = max(0.0, external_audio_duration - seek)
                 cmd.extend(["-t", f"{duration:.15g}"])
-            if external_audio_offset:
+            if external_audio_offset and not mix_audio:
                 cmd.extend(["-itsoffset", f"{external_audio_offset:.15g}"])
             cmd.extend(["-i", str(external_audio_path)])
 
@@ -210,6 +212,8 @@ class FFmpegExecutor:
 
         if external_audio_mode not in {"replace", "mix"}:
             raise ValueError(f"Unsupported external audio mode: {external_audio_mode}")
+        if not math.isfinite(external_audio_offset):
+            raise ValueError(f"external_audio_offset must be finite: {external_audio_offset}")
         if not (0.5 <= external_audio_tempo <= 2.0):
             raise ValueError(
                 f"external_audio_tempo must be in range [0.5, 2.0]: {external_audio_tempo}"
@@ -222,7 +226,9 @@ class FFmpegExecutor:
             audio_map = "0:a:0" if has_audio else "1:a:0"
 
         # 필터 및 스트림 매핑
-        mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
+        external_filters: list[str] = []
+        if external_audio_tempo != 1.0:
+            external_filters.append(f"atempo={external_audio_tempo:g}")
         if mix_audio:
             # 카메라 입력이 먼저 끝나면 amix가 외부음의 크기를 두 배로 올린다.
             # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.
@@ -235,9 +241,14 @@ class FFmpegExecutor:
             )
             if audio_filter:
                 mixed_audio_chain = f"{mixed_audio_chain},{audio_filter}"
-            external_audio_chain = (
-                f"atempo={external_audio_tempo:g}" if external_audio_tempo != 1.0 else "anull"
-            )
+            # amix는 두 번째 입력의 시작 시각을 무시한다. 구간 선택과 속도 보정 후 샘플을 이동한다.
+            if external_audio_offset > 0:
+                external_filters.append(f"adelay={external_audio_offset * 1000:.15g}:all=1")
+            elif external_audio_offset < 0:
+                external_filters.extend(
+                    [f"atrim=start={-external_audio_offset:.6f}", "asetpts=PTS-STARTPTS"]
+                )
+            external_audio_chain = ",".join(external_filters) or "anull"
             # 무음 제거 등으로 합성 결과가 짧아져도 영상이 잘리지 않게 한다.
             mix_audio_filter = (
                 f"[0:a:0]{camera_audio_chain}[camera_a];"
@@ -261,9 +272,6 @@ class FFmpegExecutor:
         # 오디오 필터는 실제 오디오가 있을 때만 적용 (무음에는 불필요)
         effective_audio_filter = audio_filter
         if external_audio_path is not None and not mix_audio:
-            external_filters: list[str] = []
-            if external_audio_tempo != 1.0:
-                external_filters.append(f"atempo={external_audio_tempo:g}")
             if audio_filter:
                 external_filters.append(audio_filter)
             external_filters.append("apad")

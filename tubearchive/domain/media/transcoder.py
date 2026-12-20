@@ -540,6 +540,14 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
+        # 0.11.2까지는 믹싱 시 입력 시각만 바꿔 외부음의 실제 위치가 어긋날 수 있다.
+        if (
+            resolved_external_audio_path is not None
+            and metadata.has_audio
+            and external_audio_mode == "mix"
+            and (external_audio_offset or sync_audio_clap)
+        ):
+            settings["mix_offset"] = "samples"
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
