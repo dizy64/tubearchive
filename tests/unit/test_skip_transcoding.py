@@ -558,6 +558,7 @@ def test_no_resume_reaches_every_transcoder(tmp_path: Path, mode: str) -> None:
     args.no_resume = True
     args.external_audio_scope = "single"
     args.watermark = False
+    args.trim_silence = False
     args.external_audio_path = None
     opts = transcode._build_transcode_options(args, {}, None)
     video = _make_video_file(tmp_path)

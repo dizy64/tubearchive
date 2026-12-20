@@ -749,6 +749,7 @@ class TestBuildSilenceDetectionCommand:
         input_path = tmp_path / "input.mp4"
         cmd = executor.build_silence_detection_command(input_path, "silencedetect=n=-30dB:d=2")
 
+        assert cmd[cmd.index("-map") + 1] == "0:a:0"
         assert "-af" in cmd
         assert "-vn" in cmd
         assert "-f" in cmd

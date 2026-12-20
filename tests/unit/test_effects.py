@@ -21,9 +21,9 @@ from tubearchive.infra.ffmpeg.effects import (
     create_loudnorm_filter,
     create_portrait_layout_filter,
     create_silence_detect_filter,
-    create_silence_remove_filter,
     create_timelapse_audio_filter,
     create_timelapse_video_filter,
+    create_trim_filters,
     create_vidstab_detect_filter,
     create_vidstab_transform_filter,
     create_watermark_filter,
@@ -215,8 +215,7 @@ class TestDenoiseAudioFilter:
             denoise_level="medium",
         )
 
-        assert chain.startswith("afftdn=nr=12")
-        assert "afade=t=in" in chain
+        assert chain.index("afftdn=nr=12") < chain.index("afade=t=in")
 
 
 class TestHdrToSdrFilter:
@@ -873,40 +872,18 @@ class TestSilenceDetectFilter:
         assert "d=1.5" in filter_str
 
 
-class TestSilenceRemoveFilter:
-    """무음 제거 필터 테스트."""
-
-    def test_trim_both_start_and_end(self) -> None:
-        """시작과 끝 모두 트림 확인."""
-        filter_str = create_silence_remove_filter(
-            threshold="-30dB",
-            min_duration=2.0,
-            trim_start=True,
-            trim_end=True,
-        )
-        assert "silenceremove" in filter_str
-        assert "start_periods=1" in filter_str
-        assert "stop_periods=-1" in filter_str
-        assert "start_threshold=-30dB" in filter_str
-        assert "stop_threshold=-30dB" in filter_str
-
-    def test_trim_start_only(self) -> None:
-        """시작만 트림 확인."""
-        filter_str = create_silence_remove_filter(
-            trim_start=True,
-            trim_end=False,
-        )
-        assert "start_periods=1" in filter_str
-        assert "stop_periods=0" in filter_str
-
-    def test_trim_end_only(self) -> None:
-        """끝만 트림 확인."""
-        filter_str = create_silence_remove_filter(
-            trim_start=False,
-            trim_end=True,
-        )
-        assert "start_periods=0" in filter_str
-        assert "stop_periods=-1" in filter_str
+@pytest.mark.parametrize(
+    ("start", "end", "args"),
+    [
+        (2, 6, "start=2:end=6"),
+        (2, None, "start=2"),
+        (0, 6, "end=6"),
+    ],
+)
+def test_trim_filters_share_boundaries(start: float, end: float | None, args: str) -> None:
+    video, audio = create_trim_filters(start, end)
+    assert video == f"trim={args}" + (f",setpts=PTS-round({start}/TB)" if start else "")
+    assert audio == f"atrim={args}" + (f",asetpts=PTS-round({start}/TB)" if start else "")
 
 
 class TestParseSilenceSegments:
@@ -956,18 +933,18 @@ class TestParseSilenceSegments:
 class TestCreateAudioFilterChainWithSilenceRemove:
     """오디오 필터 체인에 무음 제거 통합 테스트."""
 
-    def test_includes_silence_remove_when_provided(self) -> None:
-        """silence_remove 파라미터 제공 시 포함 확인."""
-        silence_filter = create_silence_remove_filter()
+    def test_includes_audio_trim_when_provided(self) -> None:
+        """audio_trim 파라미터 제공 시 포함 확인."""
+        _, silence_filter = create_trim_filters(1, 10)
         audio_filter = create_audio_filter_chain(
             total_duration=120.0,
-            silence_remove=silence_filter,
+            audio_trim=silence_filter,
         )
-        assert "silenceremove" in audio_filter
+        assert "atrim=" in audio_filter
 
     def test_correct_filter_order(self) -> None:
-        """필터 순서 확인: denoise -> silence_remove -> fade -> loudnorm."""
-        silence_filter = create_silence_remove_filter()
+        """필터 순서 확인: denoise -> audio_trim -> fade -> loudnorm."""
+        _, silence_filter = create_trim_filters(1, 10)
         loudnorm_analysis = LoudnormAnalysis(
             input_i=-20.0,
             input_tp=-1.0,
@@ -978,21 +955,13 @@ class TestCreateAudioFilterChainWithSilenceRemove:
         audio_filter = create_audio_filter_chain(
             total_duration=120.0,
             denoise=True,
-            silence_remove=silence_filter,
+            audio_trim=silence_filter,
             loudnorm_analysis=loudnorm_analysis,
         )
 
-        # 필터 순서 검증
-        filters = audio_filter.split(",")
-        assert any("afftdn" in f for f in filters)  # denoise
-        assert any("silenceremove" in f for f in filters)  # silence_remove
-        assert any("afade" in f for f in filters)  # fade
-        assert any("loudnorm" in f for f in filters)  # loudnorm
-
-        # denoise가 silence_remove보다 먼저 나와야 함
-        denoise_idx = next(i for i, f in enumerate(filters) if "afftdn" in f)
-        silence_idx = next(i for i, f in enumerate(filters) if "silenceremove" in f)
-        assert denoise_idx < silence_idx
+        stages = ["afftdn=", "atrim=start_sample=1200", silence_filter, "afade=", "loudnorm="]
+        positions = [audio_filter.index(stage) for stage in stages]
+        assert positions == sorted(positions)
 
 
 class TestTimelapseVideoFilter:
@@ -1258,10 +1227,10 @@ def test_filter_order_with_every_stage(tmp_path: Path, portrait: bool, before_hd
         lut_before_hdr=before_hdr,
         watermark_text="archive",
         denoise=True,
-        silence_remove=create_silence_remove_filter(),
+        trim_bounds=(1, 11),
         loudnorm_analysis=LoudnormAnalysis(-15, -1, 2, -25, -0.2),
     )
-    stages = ["vidstabtransform=", "hqdn3d="]
+    stages = ["vidstabtransform=", "trim=", "setpts=", "hqdn3d="]
     if before_hdr:
         stages.append("lut3d=")
     stages.extend(["colorspace=", "colortemperature="])
@@ -1278,5 +1247,5 @@ def test_filter_order_with_every_stage(tmp_path: Path, portrait: bool, before_hd
     assert [video.index(stage) for stage in stages] == sorted(
         video.index(stage) for stage in stages
     )
-    parts = ["afftdn=", "silenceremove=", "afade=t=in", "afade=t=out", "loudnorm="]
+    parts = ["afftdn=", "atrim=", "asetpts=", "afade=t=in", "afade=t=out", "loudnorm="]
     assert [audio.index(part) for part in parts] == sorted(audio.index(part) for part in parts)

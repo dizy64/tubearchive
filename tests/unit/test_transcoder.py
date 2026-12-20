@@ -600,12 +600,119 @@ class TestTranscoderSilenceAnalysis:
         meta.height = 2160
         meta.duration_seconds = 60.0
         meta.fps = 29.97
+        meta.audio_sample_rate = 48000
+        meta.video_start_offset = 0.0
         meta.is_portrait = False
         meta.is_vfr = False
         meta.device_model = "Nikon Z6III"
         meta.color_transfer = None
         meta.has_audio = True
         return meta
+
+    @pytest.mark.parametrize(
+        ("events", "start", "end"),
+        [
+            ([(0, 2.01, True), (10, 15, True), (56.99, 60, False)], 2, 57),
+            ([(0, 2.01, True)], 2, 60),
+            ([(56.99, 60, False)], 0, 57),
+            ([(56.99, 59.99, False)], 0, 57),
+        ],
+    )
+    def test_trim_uses_matching_frame_boundaries_and_shortened_fades(
+        self, mock_transcoder, mock_metadata, video_file, events, start, end
+    ) -> None:
+        mock_metadata.fps = 30
+        mock_transcoder.executor.run_analysis.return_value = "".join(
+            f"silence_start: {a}\nsilence_end: {b}\n"
+            + (f"[Parsed_ametadata_2 @ 0x01] lavfi.silence_end={b}\n" if resumes else "")
+            for a, b, resumes in events
+        )
+        _, _, segments = mock_transcoder.transcode_video(
+            video_file, metadata=mock_metadata, trim_silence=True
+        )
+        assert [(s.start, s.end, s.sound_resumes) for s in segments] == events
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        for name, prefix in [("video_filter", ""), ("audio_filter", "a")]:
+            chain = args[name]
+            assert f"{prefix}trim=" in chain
+            if start:
+                assert f"start={start}" in chain
+            if end < 60:
+                assert f"end={end}" in chain
+            assert f"{prefix}fade=t=out:st={end - start - 0.5}" in chain
+        assert mock_transcoder.executor.run.call_args.args[1] == end - start
+
+    @pytest.mark.parametrize(
+        "events",
+        [
+            "silence_start: 0\nsilence_end: 60",
+            "silence_start: 0\nsilence_end: 45",
+            "silence_start: 0.01\nsilence_end: 59.99\n"
+            "[Parsed_ametadata_2 @ 0x1] lavfi.silence_end=59.99",
+            "silence_start: 3\nsilence_end: 1e30",
+        ],
+    )
+    def test_trim_keeps_silent_tracks_and_internal_pauses(
+        self, mock_transcoder, mock_metadata, video_file, events
+    ) -> None:
+        mock_transcoder.executor.run_analysis.return_value = events
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert "trim=" not in args["video_filter"]
+        assert "trim=" not in args["audio_filter"]
+        assert "silenceremove" not in args["audio_filter"]
+
+    @pytest.mark.parametrize("mode", ["mix", "replace"])
+    def test_trim_preserves_external_audio_timeline(
+        self, mock_transcoder, mock_metadata, video_file, tmp_path, mode, caplog
+    ) -> None:
+        recording = tmp_path / "mic.wav"
+        recording.touch()
+        mock_transcoder.executor.run_analysis.return_value = "silence_start: 0\nsilence_end: 12"
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            external_audio_path=recording,
+            external_audio_mode=mode,
+            external_audio_start=10.0,
+            trim_silence=True,
+        )
+        mock_transcoder.executor.run_analysis.assert_not_called()
+        assert "--trim-silence" in caplog.text
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert args["external_audio_start"] == 10
+        assert "trim=" not in args["video_filter"] and "trim=" not in args["audio_filter"]
+
+    @pytest.mark.parametrize(
+        ("fps", "rate", "end"), [(60, 44100, 60.022948), (120, 48000, 60.018666)]
+    )
+    def test_trim_keeps_aac_rounding_within_one_packet(
+        self, mock_transcoder, mock_metadata, video_file, fps, rate, end
+    ) -> None:
+        mock_metadata.fps = fps
+        mock_metadata.audio_sample_rate = rate
+        mock_transcoder.executor.run_analysis.return_value = (
+            f"silence_start: 57\nsilence_end: {end}"
+        )
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert "trim=end=57" in args["video_filter"]
+        assert "atrim=end=57" in args["audio_filter"]
+
+    def test_cfr_trim_includes_frames_at_fractional_stream_offset(
+        self, mock_transcoder, mock_metadata, video_file
+    ) -> None:
+        mock_metadata.video_start_offset = 0.021
+        mock_metadata.fps = 30
+        mock_transcoder.executor.run_analysis.return_value = (
+            "silence_start: 0\nsilence_end: 2.005\n"
+            "[Parsed_ametadata_2 @ 0x1] lavfi.silence_end=2.005\n"
+            "silence_start: 56.995\nsilence_end: 60.021"
+        )
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        for chain in (args["video_filter"], args["audio_filter"]):
+            assert "trim=start=1.98766666667:end=57.021" in chain
 
     def test_trim_silence_runs_analysis(
         self,
@@ -792,6 +899,7 @@ class TestTranscoderFallback:
         meta = MagicMock()
         meta.width = 3840
         meta.height = 2160
+        meta.video_start_offset = 0.0
         meta.duration_seconds = 60.0
         meta.fps = 29.97
         meta.is_portrait = False
@@ -1666,3 +1774,38 @@ def test_stale_transcode_cannot_update_resumed_job(
         assert job.temp_file_path == new_output
         assert job.progress_percent == 20
         assert job.error_message == ("invalid LUT" if newer_failed else None)
+
+
+@pytest.mark.parametrize(
+    ("edit", "legacy_key"),
+    [
+        ("none", "48b0cb00f7be2b1c8ddadbb74cb6798286d45a72251ebc6e307f9d2edd8d8b8a"),
+        ("trim_silence", "776af2208a4eb7e337b33cf9102334c007782668c1be97f00babd169284cd1ac"),
+        ("denoise", "0b65b8199ca2a35110f42bb3d8da26e9fb13e5970fc10867cf604d659352748f"),
+    ],
+)
+def test_resume_reencodes_only_changed_audio_edits(
+    tmp_path: Path, source_clip: tuple[VideoFile, VideoMetadata], edit: str, legacy_key: str
+) -> None:
+    """0.11.5에서 고정 입력 상태로 얻은 완료본 중 오디오 처리가 달라진 것만 다시 만든다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video, metadata = source_clip
+    state = ("source.mp4", None, 1, 8, 1, 1)
+    with (
+        Transcoder(tmp_path / "test.db", tmp_path) as worker,
+        patch("tubearchive.domain.media.transcoder._input_state", return_value=state),
+        patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),
+        patch.object(worker.executor, "run_analysis", return_value=""),
+        patch.object(worker.executor, "run") as execute,
+    ):
+        video_id = worker.register_video(video, metadata)
+        old = tmp_path / f"transcoded_{video_id}_{legacy_key}.mp4"
+        with worker._transcode_job(video_id, old):
+            old.write_bytes(b"previous")
+        execute.side_effect = lambda cmd, *args, **kwargs: Path(cmd[-1]).write_bytes(b"new")
+        output, _, _ = worker.transcode_video(
+            video, metadata=metadata, trim_silence=edit == "trim_silence", denoise=edit == "denoise"
+        )
+        assert (output != old) is (edit != "none")
+        assert execute.call_count == int(edit != "none")

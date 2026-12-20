@@ -22,10 +22,12 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 
 from tubearchive.domain.media.analyzers import SilenceAnalyzer, VidstabAnalyzer
+from tubearchive.domain.media.analyzers.silence import silence_trim_bounds
 from tubearchive.domain.media.audio_sync import (
     AudioSyncError,
     calculate_clap_sync_drift,
@@ -41,7 +43,6 @@ from tubearchive.infra.ffmpeg.effects import (
     StabilizeCrop,
     StabilizeStrength,
     create_combined_filter,
-    create_silence_remove_filter,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
 from tubearchive.infra.ffmpeg.parsers import (
@@ -578,6 +579,11 @@ class Transcoder:
                     camera_start_offset = metadata.audio_start_offset
                     settings["camera_start_offset"] = camera_start_offset
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
+        if denoise:
+            settings["denoise_delay"] = "compensated"
+        if trim_silence:
+            # 무음 제거는 두 스트림의 양쪽 경계를 함께 자른 결과만 재사용한다.
+            settings["silence_trim"] = "av_edges"
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
@@ -680,28 +686,46 @@ class Transcoder:
                     resolved_external_audio_tempo,
                 )
 
-            audio_analysis_path = resolved_external_audio_path or video_file.path
-            has_processing_audio = metadata.has_audio or resolved_external_audio_path is not None
-            # 5.5 무음 구간 분석 (활성화된 경우)
+            profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
             silence_segments: list[SilenceSegment] | None = None
-            silence_remove_filter = ""
-            if trim_silence and not has_processing_audio:
+            duration = metadata.duration_seconds
+            if trim_silence and resolved_external_audio_path is not None:
+                # 구간 선택·동기화·믹싱 전 녹음의 무음 위치는 영상의 무음 위치와 다를 수 있다.
+                logger.warning(
+                    "외부 오디오 사용 시 영상 길이와 싱크 보존을 위해 --trim-silence를 건너뜁니다."
+                )
+            elif trim_silence and not metadata.has_audio:
                 logger.info("No audio stream, skipping silence analysis")
             elif trim_silence:
                 try:
                     silence_segments = SilenceAnalyzer(self.executor).analyze(
-                        audio_analysis_path,
+                        video_file.path,
                         threshold=silence_threshold,
                         min_duration=silence_min_duration,
+                        for_trim=True,
                     )
-                    if silence_segments:
-                        silence_remove_filter = create_silence_remove_filter(
-                            threshold=silence_threshold,
-                            min_duration=silence_min_duration,
-                            trim_start=True,
-                            trim_end=True,
-                        )
-                        logger.info(f"Found {len(silence_segments)} silence segments, will trim")
+                    trim_rate = profile.frame_rate if metadata.is_vfr else None
+                    fps = float(Fraction(trim_rate)) if trim_rate else metadata.fps
+                    video_end = duration + metadata.video_start_offset
+                    bounds = silence_trim_bounds(
+                        silence_segments,
+                        video_end,
+                        fps,
+                        metadata.audio_sample_rate,
+                        # VFR만 fps 필터가 파일 시작 시각부터 새 프레임을 만든다.
+                        frame_origin=0.0 if trim_rate else metadata.video_start_offset,
+                    )
+                    duration = video_end
+                    if bounds:
+                        start, end = bounds
+                        duration = (video_end if end is None else end) - start
+                        logger.info("Keeping video and audio from %.6fs for %.6fs", start, duration)
+                    build_filters = partial(
+                        build_filters,
+                        total_duration=duration,
+                        trim_bounds=bounds,
+                        trim_frame_rate=trim_rate,
+                    )
                 except (FFmpegError, ValueError) as e:
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
@@ -720,10 +744,7 @@ class Transcoder:
                 if transform:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
-                filters = build_filters(
-                    stabilize_filter=transform, silence_remove=silence_remove_filter
-                )
-                profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
+                filters = build_filters(stabilize_filter=transform)
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
                 retries_left = 2
                 while True:
@@ -744,7 +765,7 @@ class Transcoder:
                         )
                         self._run_transcode(
                             cmd,
-                            metadata.duration_seconds,
+                            duration,
                             job_id,
                             output_path,
                             progress_info_callback,
@@ -761,7 +782,6 @@ class Transcoder:
                                 watermark_enabled = False
                                 filters = build_filters(
                                     stabilize_filter=transform,
-                                    silence_remove=silence_remove_filter,
                                     watermark_text=None,
                                 )
                                 continue

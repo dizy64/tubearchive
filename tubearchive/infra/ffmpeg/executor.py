@@ -478,6 +478,7 @@ class FFmpegExecutor:
         filter_flag: str,
         filter_str: str,
         suppress_flag: str,
+        *stream_options: str,
     ) -> list[str]:
         """1st pass 분석용 공통 FFmpeg 명령어 빌드.
 
@@ -497,6 +498,7 @@ class FFmpegExecutor:
             filter_flag,
             filter_str,
             suppress_flag,
+            *stream_options,
             "-f",
             "null",
             os.devnull,
@@ -516,7 +518,8 @@ class FFmpegExecutor:
         audio_filter: str,
     ) -> list[str]:
         """무음 구간 감지용 FFmpeg 명령어 빌드."""
-        return self._build_analysis_command(input_path, "-af", audio_filter, "-vn")
+        # 자동 선택은 채널이 많은 트랙을 고를 수 있어 변환 때와 같은 첫 트랙을 지정한다.
+        return self._build_analysis_command(input_path, "-af", audio_filter, "-vn", "-map", "0:a:0")
 
     def build_vidstab_detect_command(
         self,

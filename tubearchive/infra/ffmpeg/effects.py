@@ -9,7 +9,7 @@
     - **오디오 노이즈 제거**: afftdn 기반 (light/medium/heavy)
     - **영상 노이즈 제거**: hqdn3d 기반 (light/medium/heavy)
     - **화이트밸런스**: colortemperature 기반 (ffmpeg 5.0+, Kelvin 직접 지정 / 기기 프리셋)
-    - **무음 구간 감지/제거**: silencedetect, silenceremove 필터
+    - **무음 구간 감지/제거**: silencedetect, trim, atrim 필터
     - **라우드니스 정규화**: EBU R128 loudnorm 2-pass
     - **영상 안정화**: vidstab detect + transform
     - **타임랩스**: setpts 기반 배속 조절 (2x ~ 60x)
@@ -408,33 +408,20 @@ def create_silence_detect_filter(
     return f"silencedetect=noise={threshold}:d={min_duration}"
 
 
-def create_silence_remove_filter(
-    threshold: str = "-30dB",
-    min_duration: float = 2.0,
-    trim_start: bool = True,
-    trim_end: bool = True,
-) -> str:
-    """
-    무음 구간 제거 필터 생성 (silenceremove).
-
-    Args:
-        threshold: 무음 기준 데시벨 (예: "-30dB")
-        min_duration: 최소 무음 길이 (초)
-        trim_start: 시작 무음 제거 여부
-        trim_end: 끝 무음 제거 여부
-
-    Returns:
-        FFmpeg -af 필터 문자열
-    """
-    return (
-        f"silenceremove="
-        f"start_periods={1 if trim_start else 0}:"
-        f"start_threshold={threshold}:"
-        f"start_duration={min_duration}:"
-        f"stop_periods={-1 if trim_end else 0}:"
-        f"stop_threshold={threshold}:"
-        f"stop_duration={min_duration}"
-    )
+def create_trim_filters(start: float, end: float | None) -> tuple[str, str]:
+    """이미 분석한 한 구간을 두 스트림에서 같은 시각에 자른다."""
+    bounds = []
+    if start:
+        bounds.append(f"start={start:.12g}")
+    if end is not None:
+        bounds.append(f"end={end:.12g}")
+    if not bounds:
+        return "", ""
+    args = ":".join(bounds)
+    # 두 트랙의 첫 프레임이 서로 다른 시각에 있어도 같은 절단 시각만 뺀다.
+    video = f"trim={args}" + (f",setpts=PTS-round({start:.12g}/TB)" if start else "")
+    audio = f"atrim={args}" + (f",asetpts=PTS-round({start:.12g}/TB)" if start else "")
+    return video, audio
 
 
 def create_loudnorm_analysis_filter(
@@ -545,20 +532,30 @@ def create_audio_filter_chain(
     fade_out_duration: float | None = None,
     denoise: bool = False,
     denoise_level: str = "medium",
-    silence_remove: str = "",
+    audio_trim: str = "",
     loudnorm_analysis: LoudnormAnalysis | None = None,
 ) -> str:
     """
     오디오 필터 체인 생성.
 
-    순서: denoise -> silence_remove -> fade -> loudnorm
+    순서: denoise -> audio_trim -> fade -> loudnorm
     """
     filters: list[str] = []
     if denoise:
-        filters.append(create_denoise_audio_filter(denoise_level))
+        # afftdn은 48kHz에서 1,200샘플 늦게 출력한다. 끝의 발음까지 내보내고
+        # 필터 지연만 빼서 입력 트랙의 시작 시각과 외부 녹음 오프셋은 보존한다.
+        filters.extend(
+            [
+                "aresample=48000",
+                "apad=pad_len=1200",
+                create_denoise_audio_filter(denoise_level),
+                "atrim=start_sample=1200",
+                "asetpts=PTS-1200",
+            ]
+        )
 
-    if silence_remove:
-        filters.append(silence_remove)
+    if audio_trim:
+        filters.append(audio_trim)
 
     effective_fade_in = fade_duration if fade_in_duration is None else fade_in_duration
     effective_fade_out = fade_duration if fade_out_duration is None else fade_out_duration
@@ -736,6 +733,7 @@ class _VideoFilterChain(NamedTuple):
     """필드 순서가 두 레이아웃의 실제 실행 순서다. 비어 있는 단계만 생략한다."""
 
     stabilize: str
+    trim: str
     denoise: str
     lut_before_hdr: str
     hdr_to_sdr: str
@@ -794,7 +792,8 @@ def create_combined_filter(
     stabilize_filter: str = "",
     denoise: bool = False,
     denoise_level: str = "medium",
-    silence_remove: str = "",
+    trim_bounds: tuple[float, float | None] | None = None,
+    trim_frame_rate: str | None = None,
     loudnorm_analysis: LoudnormAnalysis | None = None,
     video_denoise: bool = False,
     video_denoise_strength: str = "medium",
@@ -829,7 +828,8 @@ def create_combined_filter(
         stabilize_filter: vidstabtransform 필터 문자열 (빈 문자열이면 미적용)
         denoise: 오디오 노이즈 제거 활성화 여부
         denoise_level: 노이즈 제거 강도 (light/medium/heavy)
-        silence_remove: 무음 구간 제거 필터 문자열
+        trim_frame_rate: 가변 프레임 영상을 자르기 전에 맞출 출력 프레임률.
+        trim_bounds: 양쪽 무음 제거 후 남길 원본 구간 (시작, 끝). 끝이 None이면 시작만 자른다.
         loudnorm_analysis: EBU R128 loudnorm 분석 결과 (None이면 미적용)
         lut_path: LUT 파일 경로 (None이면 미적용)
         lut_before_hdr: LUT를 HDR 변환 앞에 적용할지 여부
@@ -893,8 +893,14 @@ def create_combined_filter(
         if is_portrait
         else _landscape_layout(target_width, target_height)
     )
+    # 안정화 모션은 원본 프레임 번호를 사용하므로 안정화가 끝난 후 자른다.
+    video_trim, audio_trim = create_trim_filters(*trim_bounds) if trim_bounds else ("", "")
+    # VFR에서 절단점이 두 프레임 사이에 있어도 표시 중이던 화면을 남긴다.
+    if trim_frame_rate and video_trim:
+        video_trim = f"fps={trim_frame_rate}:start_time=0:round=up,{video_trim}"
     video_filter = _VideoFilterChain(
         stabilize=stabilize_filter,
+        trim=video_trim,
         denoise=video_denoise_filter_str,
         lut_before_hdr=lut_filter_str if lut_before_hdr else "",
         hdr_to_sdr=hdr_filter,
@@ -912,7 +918,7 @@ def create_combined_filter(
         fade_out_duration=fade_out_duration,
         denoise=denoise,
         denoise_level=denoise_level,
-        silence_remove=silence_remove,
+        audio_trim=audio_trim,
         loudnorm_analysis=loudnorm_analysis,
     )
     return video_filter, audio_filter

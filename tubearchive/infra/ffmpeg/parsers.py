@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # 48kHz AAC 한 패킷과 MP4 시각 반올림은 스트림 복사로 더 잘게 자를 수 없다.
 AAC_END_TOLERANCE = 1024 / 48000 + 0.001
@@ -73,6 +73,9 @@ _SILENCE_EVENT = re.compile(
     r"^\s*(?:\[(?:Parsed_silencedetect_\d+|silencedetect)\s+@ [^\]]+\]\s*)?"
     r"silence_(start|end):\s*([^\s|]+)"
 )
+_SOUND_RESUMES = re.compile(
+    r"^\s*\[(?:Parsed_ametadata_\d+|ametadata)\s+@ [^\]]+\]\s*lavfi\.silence_end="
+)
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,8 @@ class SilenceSegment:
     """무음 구간 종료 시간 (초)."""
     duration: float
     """무음 구간 길이 (초)."""
+    sound_resumes: bool = False
+    """무음 이후 소리가 있는 프레임을 ametadata에서 확인했는지 여부."""
 
 
 def parse_loudnorm_stats(ffmpeg_output: str) -> LoudnormAnalysis:
@@ -154,7 +159,11 @@ def parse_silence_segments(ffmpeg_output: str) -> list[SilenceSegment]:
     for line in ffmpeg_output.splitlines():
         if "silence_" not in line:
             continue
-        event = _SILENCE_EVENT.match(_ANSI_COLOR.sub("", line))
+        line = _ANSI_COLOR.sub("", line)
+        if segments and _SOUND_RESUMES.match(line):
+            segments[-1] = replace(segments[-1], sound_resumes=True)
+            continue
+        event = _SILENCE_EVENT.match(line)
         if not event:
             continue
         kind, token = event.groups()

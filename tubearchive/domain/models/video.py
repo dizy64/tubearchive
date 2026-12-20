@@ -8,7 +8,7 @@
     - :class:`VideoMetadata`: ffprobe로 추출한 코덱·해상도·색 공간 등 기술 정보
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -61,6 +61,7 @@ class VideoMetadata:
         width: 가로 해상도 (px)
         height: 세로 해상도 (px)
         duration_seconds: 영상 길이 (초)
+        video_start_offset: 영상 스트림 길이에 더해 파일 기준 종료 시각을 구하는 값(초)
         fps: 프레임레이트 (예: 29.97)
         codec: 코덱명 (``hevc``, ``h264`` 등)
         pixel_format: 픽셀 포맷 (``yuv420p``, ``yuv420p10le`` 등)
@@ -87,6 +88,7 @@ class VideoMetadata:
     width: int
     height: int
     duration_seconds: float
+    video_start_offset: float = field(default=0.0, kw_only=True)
     fps: float
     codec: str
     pixel_format: str

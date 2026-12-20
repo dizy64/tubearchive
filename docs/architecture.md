@@ -183,7 +183,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 세 분석기는 생성할 때 `FFmpegExecutor`를 받아 트랜스코더와 DB 없이 실행할 수 있다.
 
 - `LoudnormAnalyzer.analyze()`가 병합본의 EBU R128 측정값을 반환한다. AAC 인코딩 전 피크 목표와 분석 오류 시 원본 경로를 반환하는 정책은 호출부에서 정한다.
-- `SilenceAnalyzer.analyze()`가 무음 구간을 반환한다. `--detect-silence`는 목록을 출력하고 `--trim-silence`는 트랜스코딩에 사용할 오디오를 분석해 제거 필터를 적용한다.
+- `SilenceAnalyzer.analyze()`가 첫 오디오 트랙의 무음 구간을 반환한다. `--detect-silence`는 전체 목록을 출력한다. `--trim-silence`는 무음 뒤에 소리가 다시 나온 프레임을 확인하고, 시작·끝 무음만 발음이 걸친 프레임을 남기도록 자른다. 전체 무음, 오디오 트랙 없음, 외부 오디오 사용 시에는 영상 길이를 유지한다.
 - `VidstabAnalyzer.analyze()`는 fileformat 옵션 미지원일 때만 옵션을 제외하고 한 번 재시도한다. `transform_filter()`가 작업마다 별도의 모션 파일을 만들며 인코더 재시도와 필터 준비 오류, 인터럽트까지 수명을 관리한다.
 
 **infra/ffmpeg/parsers.py**
@@ -196,10 +196,10 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 - HDR→SDR: `colorspace=all=bt709:iall=bt2020` (color_transfer가 HLG/PQ인 경우)
 - Dip-to-Black: fade in/out 0.5초
 - Silence: 무음 구간 감지 및 제거
-  - `create_silence_detect_filter()` (1st pass) → `parse_silence_segments()` → `create_silence_remove_filter()` (2nd pass)
+  - `create_silence_detect_filter()` → `parse_silence_segments()` → `silence_trim_bounds()` → `create_trim_filters()`로 영상과 오디오에 같은 구간을 적용한다. 페이드는 남은 길이를 기준으로 계산한다.
 - Loudnorm: EBU R128 타겟 상수 (`LOUDNORM_TARGET_I=-14.0`, `TP=-1.5`, `LRA=11.0`)
   - `create_loudnorm_analysis_filter()` (1st pass) → `parse_loudnorm_stats()` → `create_loudnorm_filter()` (2nd pass)
-- `create_audio_filter_chain()`: denoise → silence_remove → fade → loudnorm 오디오 필터 체인 통합
+- `create_audio_filter_chain()`: denoise → audio_trim → fade → loudnorm 순으로 처리한다. 노이즈 제거는 48kHz에서 1,200샘플을 뒤에 채우고 필터 지연만큼 앞을 잘라 원래의 시작 시각과 말끝을 보존한다.
 - BGM 믹싱: `create_bgm_filter()` — aloop(무한루프)+atrim / atrim+afade / volume → amix 필터 생성
 - Vidstab: 영상 안정화 2-pass (vidstabdetect → vidstabtransform)
   - `StabilizeStrength` (light/medium/heavy), `StabilizeCrop` (crop/expand) 열거형
