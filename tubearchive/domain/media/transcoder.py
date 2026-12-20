@@ -479,11 +479,13 @@ class Transcoder:
                 )
             if (
                 require_edits
-                and denoise
+                and (denoise or trim_silence)
                 and not metadata.has_audio
                 and resolved_external_audio_path is None
             ):
-                raise ValueError("오디오가 없어 --denoise를 적용할 수 없습니다.")
+                if denoise:
+                    raise ValueError("오디오가 없어 --denoise를 적용할 수 없습니다.")
+                raise ValueError("오디오가 없어 무음 구간을 제거할 수 없습니다.")
             if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
                 resolved_lut = _resolve_auto_lut(
                     metadata.device_model, device_luts, require_file=require_edits
@@ -678,8 +680,6 @@ class Transcoder:
             silence_segments: list[SilenceSegment] | None = None
             silence_remove_filter = ""
             if trim_silence and not has_processing_audio:
-                if require_edits:
-                    raise ValueError("오디오가 없어 무음 구간을 제거할 수 없습니다.")
                 logger.info("No audio stream, skipping silence analysis")
             elif trim_silence:
                 try:

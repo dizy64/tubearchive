@@ -542,3 +542,28 @@ def test_single_converted_upload_dry_run_reports_no_reuse(
     if option == "--codec":
         assert "Video codec: av1" in plan
     assert "Resume enabled: False" in plan
+
+
+@pytest.mark.parametrize("burn", [False, True])
+def test_single_upload_protects_implicit_outputs(tmp_path: Path, burn: bool) -> None:
+    from tubearchive.app.cli.pipeline import run_pipeline
+
+    source = tmp_path / "camera.mp4"
+    source.write_bytes(b"source")
+    output = tmp_path / "out.mp4"
+    existing = tmp_path / "out_subtitled.mp4" if burn else output
+    existing.write_bytes(b"existing")
+    flags = ["--subtitle", "--subtitle-burn", "-o", str(output)] if burn else ["--denoise"]
+    args = validate_args(create_parser().parse_args([str(source), "--upload", *flags]))
+    with (
+        patch("tubearchive.app.cli.pipeline._resolve_output_path", return_value=output),
+        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
+        patch(
+            "tubearchive.app.cli.pipeline._run_transcoding", side_effect=AssertionError
+        ) as transcode,
+        pytest.raises(FileExistsError),
+    ):
+        run_pipeline(args)
+    transcode.assert_not_called()
+    assert existing.read_bytes() == b"existing"
+    assert source.read_bytes() == b"source"

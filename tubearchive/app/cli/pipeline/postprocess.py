@@ -395,7 +395,13 @@ def _apply_subtitle_burn(
             *video_args,
             str(output_path),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        # 실패 시 삭제할 중간 파일의 이름을 먼저 확보한다.
+        output_path.touch(exist_ok=False)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True)
+        except OSError, subprocess.SubprocessError:
+            output_path.unlink(missing_ok=True)
+            raise
         if result.returncode == 0:
             return output_path
         last_stderr = result.stderr

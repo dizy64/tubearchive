@@ -825,10 +825,9 @@ def run_pipeline(
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
         # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
-        outputs = [previous_output]
-        outputs.extend(
-            output_stat(path) for path in _derived_output_paths(output_path, validated_args)
-        )
+        outputs = {output_path: previous_output}
+        for derived in _derived_output_paths(output_path, validated_args):
+            outputs[derived] = output_stat(derived)
         inputs = [video.path for video in assembly.video_files]
         for path in (
             validated_args.bgm_path,
@@ -837,9 +836,16 @@ def run_pipeline(
         ):
             if path is not None:
                 inputs.append(path)
-        for info in outputs:
-            if info is not None and any(os.path.samestat(info, path.stat()) for path in inputs):
+        single_upload = _single_processed_upload(validated_args, len(video_files))
+        for destination, info in outputs.items():
+            if info is None:
+                continue
+            if any(os.path.samestat(info, path.stat()) for path in inputs):
                 raise ValueError("출력 경로가 입력 파일과 같습니다.")
+            if single_upload and destination != validated_args.output:
+                raise FileExistsError(
+                    f"자동 출력 파일이 이미 있습니다. 다른 -o 경로를 지정하세요: {destination}"
+                )
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 

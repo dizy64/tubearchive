@@ -3,8 +3,10 @@
 영상에서 대표 프레임을 추출하여 JPEG 썸네일을 생성한다.
 """
 
+import contextlib
 import json
 import logging
+import stat
 import subprocess
 from pathlib import Path
 
@@ -364,6 +366,13 @@ def extract_thumbnails(
     for ts, out_path in zip(timestamps, paths, strict=True):
         cmd = build_thumbnail_command(video_path, out_path, ts, quality, ffmpeg_path)
         try:
+            with contextlib.suppress(FileNotFoundError):
+                existing = out_path.lstat()
+                if not stat.S_ISREG(existing.st_mode) or existing.st_nlink > 1:
+                    logger.warning(
+                        "링크 또는 일반 파일이 아닌 썸네일 경로를 건너뜁니다: %s", out_path
+                    )
+                    continue
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
