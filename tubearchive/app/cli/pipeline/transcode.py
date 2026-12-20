@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 
 from tubearchive.app.cli.context import (
@@ -266,16 +266,23 @@ def _transcode_single(
     fade_in = fade_config.fade_in if fade_config else None
     fade_out = fade_config.fade_out if fade_config else None
     # 템플릿은 외부 녹음 선택과 동기화만 제외하고 페이드 등 나머지 설정은 유지한다.
-    audio = TranscodeOptions() if video_file.path in opts.template_paths else opts
+    if video_file.path in opts.template_paths:
+        opts = replace(
+            opts,
+            external_audio_path=None,
+            external_audio_dir=None,
+            external_audio_segments=None,
+            sync_audio_clap=False,
+            external_audio_drift_correction=False,
+            external_audio_offset=0.0,
+        )
     external_segment = (
-        audio.external_audio_segments.get(video_file.path)
-        if audio.external_audio_segments
-        else None
+        opts.external_audio_segments.get(video_file.path) if opts.external_audio_segments else None
     )
-    external_audio_path = external_segment.path if external_segment else audio.external_audio_path
+    external_audio_path = external_segment.path if external_segment else opts.external_audio_path
     external_audio_start = external_segment.start_seconds if external_segment else None
     external_audio_duration = external_segment.duration_seconds if external_segment else None
-    sync_audio_clap = audio.sync_audio_clap and external_segment is None
+    sync_audio_clap = opts.sync_audio_clap and external_segment is None
 
     with (
         nullcontext(transcoder)
@@ -297,14 +304,14 @@ def _transcode_single(
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,
-            external_audio_dir=audio.external_audio_dir,
+            external_audio_dir=opts.external_audio_dir,
             sync_audio_clap=sync_audio_clap,
-            external_audio_drift_correction=audio.external_audio_drift_correction,
-            external_audio_offset=audio.external_audio_offset,
-            external_audio_mode=audio.external_audio_mode,
-            camera_audio_volume=audio.camera_audio_volume,
-            external_audio_min_confidence=audio.external_audio_min_confidence,
-            external_audio_match_window=audio.external_audio_match_window,
+            external_audio_drift_correction=opts.external_audio_drift_correction,
+            external_audio_offset=opts.external_audio_offset,
+            external_audio_mode=opts.external_audio_mode,
+            camera_audio_volume=opts.camera_audio_volume,
+            external_audio_min_confidence=opts.external_audio_min_confidence,
+            external_audio_match_window=opts.external_audio_match_window,
             external_audio_start=external_audio_start,
             external_audio_duration=external_audio_duration,
             fade_duration=opts.fade_duration,
