@@ -210,6 +210,35 @@ def test_interrupted_subtitle_burn_can_retry_without_removing_existing_files(
     assert video.read_bytes() == b"original"
 
 
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_subtitle_burn_does_not_remove_or_publish_a_replacement(
+    tmp_path: Path, cancelled: bool
+) -> None:
+    from tubearchive.app.cli.pipeline.postprocess import _apply_subtitle_burn, subtitle_burn_path
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"original")
+    captions = tmp_path / "captions.srt"
+    captions.write_text("captions", encoding="utf-8")
+    output = subtitle_burn_path(video)
+
+    def swap(cmd: list[str], **_: object) -> SimpleNamespace:
+        other = tmp_path / "other.mp4"
+        other.write_bytes(b"other")
+        other.replace(cmd[-1])
+        if cancelled:
+            raise KeyboardInterrupt
+        return SimpleNamespace(returncode=0)
+
+    with (
+        patch("tubearchive.app.cli.pipeline.postprocess.subprocess.run", side_effect=swap),
+        pytest.raises(KeyboardInterrupt if cancelled else OSError),
+    ):
+        _apply_subtitle_burn(video, captions)
+    assert output.read_bytes() == b"other"
+    assert video.read_bytes() == b"original"
+
+
 def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path) -> None:
     """교체 실패 전까지 기존 병합 결과를 먼저 삭제하지 않는다."""
     from tubearchive.app.cli.pipeline.postprocess import _apply_post_merge_processing

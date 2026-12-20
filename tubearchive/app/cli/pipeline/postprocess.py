@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -399,18 +401,22 @@ def _apply_subtitle_burn(
             *video_args,
             str(output_path),
         ]
-        # 실패 시 삭제할 중간 파일의 이름을 먼저 확보한다.
-        output_path.touch(exist_ok=False)
-        result = None
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True)
-        finally:
-            # Ctrl+C로 중단된 파일이 다음 시도의 배타적 생성을 막지 않게 한다.
-            if result is None or result.returncode != 0:
-                output_path.unlink(missing_ok=True)
-        if result.returncode == 0:
-            return output_path
-        last_stderr = result.stderr
+        # 인코딩 중 같은 경로로 교체된 파일을 삭제하거나 결과로 채택하지 않는다.
+        with output_path.open("xb") as reserved:
+            owned = os.fstat(reserved.fileno())
+            result = None
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True)
+            finally:
+                if result is None or result.returncode != 0:
+                    with suppress(FileNotFoundError):
+                        if os.path.samestat(output_path.lstat(), owned):
+                            output_path.unlink()
+            if result.returncode == 0:
+                if not os.path.samestat(output_path.lstat(), owned):
+                    raise OSError(f"자막 인코딩 중 출력 파일이 변경됐습니다: {output_path}")
+                return output_path
+            last_stderr = result.stderr
         if "videotoolbox" in profile.video_codec:
             logger.warning(
                 "Subtitle burn failed with %s, retrying in software", profile.video_codec
