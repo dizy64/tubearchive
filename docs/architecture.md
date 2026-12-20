@@ -199,7 +199,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - `create_silence_detect_filter()` → `parse_silence_segments()` → `silence_trim_bounds()` → `create_trim_filters()`로 영상과 오디오에 같은 구간을 적용한다. 페이드는 남은 길이를 기준으로 계산한다.
 - Loudnorm: EBU R128 타겟 상수 (`LOUDNORM_TARGET_I=-14.0`, `TP=-1.5`, `LRA=11.0`)
   - `create_loudnorm_analysis_filter()` (1st pass) → `parse_loudnorm_stats()` → `create_loudnorm_filter()` (2nd pass)
-- `create_audio_filter_chain()`: denoise → silence_remove → fade → loudnorm 오디오 필터 체인 통합
+- `create_audio_filter_chain()`: denoise → audio_trim → fade → loudnorm 순으로 처리한다. 노이즈 제거는 48kHz에서 1,200샘플을 뒤에 채우고 필터 지연만큼 앞을 잘라 원래의 시작 시각과 말끝을 보존한다.
 - BGM 믹싱: `create_bgm_filter()` — aloop(무한루프)+atrim / atrim+afade / volume → amix 필터 생성
 - Vidstab: 영상 안정화 2-pass (vidstabdetect → vidstabtransform)
   - `StabilizeStrength` (light/medium/heavy), `StabilizeCrop` (crop/expand) 열거형

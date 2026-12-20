@@ -215,8 +215,7 @@ class TestDenoiseAudioFilter:
             denoise_level="medium",
         )
 
-        assert chain.startswith("afftdn=nr=12")
-        assert "afade=t=in" in chain
+        assert chain.index("afftdn=nr=12") < chain.index("afade=t=in")
 
 
 class TestHdrToSdrFilter:
@@ -934,17 +933,17 @@ class TestParseSilenceSegments:
 class TestCreateAudioFilterChainWithSilenceRemove:
     """오디오 필터 체인에 무음 제거 통합 테스트."""
 
-    def test_includes_silence_remove_when_provided(self) -> None:
-        """silence_remove 파라미터 제공 시 포함 확인."""
+    def test_includes_audio_trim_when_provided(self) -> None:
+        """audio_trim 파라미터 제공 시 포함 확인."""
         _, silence_filter = create_trim_filters(1, 10)
         audio_filter = create_audio_filter_chain(
             total_duration=120.0,
-            silence_remove=silence_filter,
+            audio_trim=silence_filter,
         )
         assert "atrim=" in audio_filter
 
     def test_correct_filter_order(self) -> None:
-        """필터 순서 확인: denoise -> silence_remove -> fade -> loudnorm."""
+        """필터 순서 확인: denoise -> audio_trim -> fade -> loudnorm."""
         _, silence_filter = create_trim_filters(1, 10)
         loudnorm_analysis = LoudnormAnalysis(
             input_i=-20.0,
@@ -956,21 +955,13 @@ class TestCreateAudioFilterChainWithSilenceRemove:
         audio_filter = create_audio_filter_chain(
             total_duration=120.0,
             denoise=True,
-            silence_remove=silence_filter,
+            audio_trim=silence_filter,
             loudnorm_analysis=loudnorm_analysis,
         )
 
-        # 필터 순서 검증
-        filters = audio_filter.split(",")
-        assert any("afftdn" in f for f in filters)  # denoise
-        assert any("atrim=" in f for f in filters)  # silence_remove
-        assert any("afade" in f for f in filters)  # fade
-        assert any("loudnorm" in f for f in filters)  # loudnorm
-
-        # denoise가 silence_remove보다 먼저 나와야 함
-        denoise_idx = next(i for i, f in enumerate(filters) if "afftdn" in f)
-        silence_idx = next(i for i, f in enumerate(filters) if "atrim=" in f)
-        assert denoise_idx < silence_idx
+        stages = ["afftdn=", "atrim=start_sample=1200", silence_filter, "afade=", "loudnorm="]
+        positions = [audio_filter.index(stage) for stage in stages]
+        assert positions == sorted(positions)
 
 
 class TestTimelapseVideoFilter:

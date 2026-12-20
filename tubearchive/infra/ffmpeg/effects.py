@@ -528,28 +528,30 @@ def create_audio_filter_chain(
     fade_out_duration: float | None = None,
     denoise: bool = False,
     denoise_level: str = "medium",
-    silence_remove: str | None = None,
+    audio_trim: str = "",
     loudnorm_analysis: LoudnormAnalysis | None = None,
 ) -> str:
     """
     오디오 필터 체인 생성.
 
-    순서: denoise -> silence_remove -> fade -> loudnorm
-    silence_remove가 None이면 무음 제거를 요청하지 않은 경우다. 분석 후 자를 구간이
-    없으면 빈 문자열로 전달해 원본 끝의 소리까지 노이즈 제거 지연을 보정한다.
+    순서: denoise -> audio_trim -> fade -> loudnorm
     """
     filters: list[str] = []
     if denoise:
-        if silence_remove is not None:
-            # afftdn은 48kHz에서 1,200샘플 늦게 출력한다. 끝의 발음까지 내보내고
-            # 같은 길이의 선행 지연을 제거한 뒤 원본에서 측정한 경계로 자른다.
-            filters.extend(["aresample=48000:first_pts=0", "apad=pad_len=1200"])
-        filters.append(create_denoise_audio_filter(denoise_level))
-        if silence_remove is not None:
-            filters.extend(["atrim=start_sample=1200", "asetpts=PTS-STARTPTS"])
+        # afftdn은 48kHz에서 1,200샘플 늦게 출력한다. 끝의 발음까지 내보내고
+        # 필터 지연만 빼서 입력 트랙의 시작 시각과 외부 녹음 오프셋은 보존한다.
+        filters.extend(
+            [
+                "aresample=48000",
+                "apad=pad_len=1200",
+                create_denoise_audio_filter(denoise_level),
+                "atrim=start_sample=1200",
+                "asetpts=PTS-1200",
+            ]
+        )
 
-    if silence_remove:
-        filters.append(silence_remove)
+    if audio_trim:
+        filters.append(audio_trim)
 
     effective_fade_in = fade_duration if fade_in_duration is None else fade_in_duration
     effective_fade_out = fade_duration if fade_out_duration is None else fade_out_duration
@@ -888,7 +890,7 @@ def create_combined_filter(
         else _landscape_layout(target_width, target_height)
     )
     # 안정화 모션은 원본 프레임 번호를 사용하므로 안정화가 끝난 후 자른다.
-    video_trim, audio_trim = create_trim_filters(*trim_bounds) if trim_bounds else ("", None)
+    video_trim, audio_trim = create_trim_filters(*trim_bounds) if trim_bounds else ("", "")
     # VFR에서 절단점이 두 프레임 사이에 있어도 표시 중이던 화면을 남긴다.
     if trim_frame_rate and video_trim:
         video_trim = f"fps={trim_frame_rate}:start_time=0:round=up,{video_trim}"
@@ -912,7 +914,7 @@ def create_combined_filter(
         fade_out_duration=fade_out_duration,
         denoise=denoise,
         denoise_level=denoise_level,
-        silence_remove=audio_trim,
+        audio_trim=audio_trim,
         loudnorm_analysis=loudnorm_analysis,
     )
     return video_filter, audio_filter

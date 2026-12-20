@@ -676,6 +676,21 @@ class TestTranscoderSilenceAnalysis:
         assert "trim=end=57" in args["video_filter"]
         assert "atrim=end=57" in args["audio_filter"]
 
+    def test_cfr_trim_includes_frames_at_fractional_stream_offset(
+        self, mock_transcoder, mock_metadata, video_file
+    ) -> None:
+        mock_metadata.video_start_offset = 0.021
+        mock_metadata.fps = 30
+        mock_transcoder.executor.run_analysis.return_value = (
+            "silence_start: 0\nsilence_end: 2.005\n"
+            "[Parsed_ametadata_2 @ 0x1] lavfi.silence_end=2.005\n"
+            "silence_start: 56.995\nsilence_end: 60.021"
+        )
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        for chain in (args["video_filter"], args["audio_filter"]):
+            assert "trim=start=1.98766666667:end=57.021" in chain
+
     def test_trim_silence_runs_analysis(
         self,
         mock_transcoder: MagicMock,
@@ -933,25 +948,6 @@ class TestTranscoderFallback:
         assert mock_transcoder.completed_job_id == 83
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
-
-    @pytest.mark.parametrize("enabled", [True, False])
-    def test_resume_rejects_only_legacy_silence_trim(
-        self, tmp_path, mock_transcoder, mock_metadata, video_file, enabled
-    ) -> None:
-        mock_transcoder.executor.run_analysis.return_value = ""
-        with patch("tubearchive.domain.media.transcoder.json") as legacy_json:
-            legacy_json.dumps.side_effect = lambda settings: json.dumps(
-                {k: v for k, v in settings.items() if k != "silence_trim"}
-            )
-            previous = self._completed_clip(
-                tmp_path, mock_transcoder, video_file, mock_metadata, trim_silence=enabled
-            )
-        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
-            output, _, _ = mock_transcoder.transcode_video(
-                video_file, metadata=mock_metadata, trim_silence=enabled
-            )
-        assert (output.name != previous.name) is enabled
-        assert mock_transcoder.executor.run.call_count == int(enabled)
 
     @pytest.mark.parametrize("same_file", [True, False])
     def test_resume_after_volume_remount(
@@ -1673,3 +1669,38 @@ def test_stale_transcode_cannot_update_resumed_job(
         assert job.temp_file_path == new_output
         assert job.progress_percent == 20
         assert job.error_message == ("invalid LUT" if newer_failed else None)
+
+
+@pytest.mark.parametrize(
+    ("edit", "legacy_key"),
+    [
+        ("none", "48b0cb00f7be2b1c8ddadbb74cb6798286d45a72251ebc6e307f9d2edd8d8b8a"),
+        ("trim_silence", "776af2208a4eb7e337b33cf9102334c007782668c1be97f00babd169284cd1ac"),
+        ("denoise", "0b65b8199ca2a35110f42bb3d8da26e9fb13e5970fc10867cf604d659352748f"),
+    ],
+)
+def test_resume_reencodes_only_changed_audio_edits(
+    tmp_path: Path, source_clip: tuple[VideoFile, VideoMetadata], edit: str, legacy_key: str
+) -> None:
+    """0.11.5에서 고정 입력 상태로 얻은 완료본 중 오디오 처리가 달라진 것만 다시 만든다."""
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video, metadata = source_clip
+    state = ("source.mp4", None, 1, 8, 1, 1)
+    with (
+        Transcoder(tmp_path / "test.db", tmp_path) as worker,
+        patch("tubearchive.domain.media.transcoder._input_state", return_value=state),
+        patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),
+        patch.object(worker.executor, "run_analysis", return_value=""),
+        patch.object(worker.executor, "run") as execute,
+    ):
+        video_id = worker.register_video(video, metadata)
+        old = tmp_path / f"transcoded_{video_id}_{legacy_key}.mp4"
+        with worker._transcode_job(video_id, old):
+            old.write_bytes(b"previous")
+        execute.side_effect = lambda cmd, *args, **kwargs: Path(cmd[-1]).write_bytes(b"new")
+        output, _, _ = worker.transcode_video(
+            video, metadata=metadata, trim_silence=edit == "trim_silence", denoise=edit == "denoise"
+        )
+        assert (output != old) is (edit != "none")
+        assert execute.call_count == int(edit != "none")

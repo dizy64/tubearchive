@@ -342,6 +342,48 @@ class TestSilenceRemoval:
         assert timing.video_end - timing.format_start == pytest.approx(4, abs=0.07)
         assert timing.audio_end == pytest.approx(timing.video_end, abs=0.035)
 
+    def test_denoise_alone_preserves_audio_start_and_tail(self, tmp_path: Path) -> None:
+        """노이즈 제거만 켜도 늦게 시작한 트랙의 양 끝 발음은 같은 시각에 남는다."""
+        source = tmp_path / "delayed.mov"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=160x90:d=2:r=30",
+                "-itsoffset",
+                "0.4",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc='0.5*sin(2*PI*440*t)*(between(t,0,0.1)+between(t,1.58,1.6))':s=44100:d=1.6",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "pcm_s16le",
+                str(source),
+            ],
+            check=True,
+            timeout=30,
+        )
+        with Transcoder(tmp_path / "jobs.db", tmp_path / "work") as worker:
+            output, _, _ = worker.transcode_video(
+                VideoFile(source, datetime.now(), source.stat().st_size),
+                target_width=320,
+                target_height=180,
+                fade_duration=0,
+                denoise=True,
+            )
+        streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+        offset = streams["audio"] - streams["video"]
+        pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+        active = [i / 8000 + offset for i, value in enumerate(pcm) if abs(value) > 0.1]
+        assert active[0] == pytest.approx(0.4, abs=0.01)
+        assert active[-1] == pytest.approx(2.0, abs=0.01)
+
     def test_trim_silence_removes_quiet_parts(
         self, sample_video_with_silence: Path, tmp_path: Path
     ) -> None:

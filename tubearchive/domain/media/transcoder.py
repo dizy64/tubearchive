@@ -555,6 +555,8 @@ class Transcoder:
         ):
             settings["drift_alignment"] = "after_atempo"
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
+        if denoise:
+            settings["denoise_delay"] = "compensated"
         if trim_silence:
             # 무음 제거는 두 스트림의 양쪽 경계를 함께 자른 결과만 재사용한다.
             settings["silence_trim"] = "av_edges"
@@ -682,7 +684,12 @@ class Transcoder:
                     fps = float(Fraction(trim_rate)) if trim_rate else metadata.fps
                     video_end = duration + metadata.video_start_offset
                     bounds = silence_trim_bounds(
-                        silence_segments, video_end, fps, metadata.audio_sample_rate
+                        silence_segments,
+                        video_end,
+                        fps,
+                        metadata.audio_sample_rate,
+                        # VFR만 fps 필터가 파일 시작 시각부터 새 프레임을 만든다.
+                        frame_origin=0.0 if trim_rate else metadata.video_start_offset,
                     )
                     duration = video_end
                     if bounds:
@@ -692,7 +699,7 @@ class Transcoder:
                     build_filters = partial(
                         build_filters,
                         total_duration=duration,
-                        trim_bounds=bounds or (0.0, None),
+                        trim_bounds=bounds,
                         trim_frame_rate=trim_rate,
                     )
                 except (FFmpegError, ValueError) as e:
