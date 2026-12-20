@@ -522,7 +522,7 @@ class Transcoder:
         if resolved_lut:
             inputs.append(Path(resolved_lut))
         states = [_input_state(path) for path in inputs]
-        settings = {
+        settings: dict[str, object] = {
             "inputs": states,
             "codec": codec,
             "filters": build_filters.keywords,
@@ -547,12 +547,19 @@ class Transcoder:
             and external_audio_mode == "mix"
         ):
             settings["mix_gain"] = "fixed"
-        if (
-            resolved_external_audio_path is not None
-            and sync_audio_clap
-            and external_audio_drift_correction
-        ):
-            settings["drift_alignment"] = "after_atempo"
+        # PCM 피크는 첫 샘플 기준이다. mix는 amix의 첫 입력인 카메라의 시작 시각을 이미 따른다.
+        clap_start_offset = 0.0
+        if resolved_external_audio_path is not None and sync_audio_clap:
+            if external_audio_drift_correction:
+                settings["drift_alignment"] = "after_atempo"
+            if metadata.audio_stream_count > 1:
+                settings["clap_track"] = "0:a:0"
+            if external_audio_mode == "replace":
+                if metadata.audio_start_offset is None:
+                    logger.warning("Camera audio start time unavailable, using sample times")
+                elif metadata.audio_start_offset:
+                    clap_start_offset = metadata.audio_start_offset
+                    settings["clap_start_offset"] = clap_start_offset
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
@@ -572,7 +579,7 @@ class Transcoder:
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
         with self._transcode_job(video_id, output_path) as job_id:
-            resolved_external_audio_offset = external_audio_offset
+            resolved_external_audio_offset = external_audio_offset + clap_start_offset
             resolved_external_audio_tempo = 1.0
             if resolved_external_audio_path is not None:
                 logger.info("Using external audio: %s", resolved_external_audio_path)

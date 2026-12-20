@@ -148,6 +148,29 @@ class TestDetector:
 
         assert metadata.color_range == color_range
 
+    @pytest.mark.parametrize(
+        ("start", "expected"),
+        [("5.379", 0.379), ("5", 0.0), (None, None), ("N/A", None), ("inf", None), ("1e12", None)],
+    )
+    def test_audio_start_offset(
+        self, sample_ffprobe_output: dict, tmp_path: Path, start: str | None, expected: float | None
+    ) -> None:
+        """FFmpeg 입력 시작점을 기준으로 첫 오디오의 상대 시각만 보존한다."""
+        sample_ffprobe_output["format"]["start_time"] = "5"
+        sample_ffprobe_output["streams"][0]["start_time"] = "5"
+        sample_ffprobe_output["streams"].extend(
+            [
+                {"codec_type": "audio", "start_time": start},
+                {"codec_type": "audio", "start_time": "6"},
+            ]
+        )
+        with patch(
+            "tubearchive.domain.media.detector._run_ffprobe", return_value=sample_ffprobe_output
+        ):
+            metadata = detect_metadata(tmp_path / "clip.mp4")
+
+        assert metadata.audio_start_offset == pytest.approx(expected)
+
     def test_audio_and_sar_fields(self, tmp_path: Path) -> None:
         """오디오 코덱·샘플레이트·채널 및 SAR 필드 감지."""
         ffprobe_output = {

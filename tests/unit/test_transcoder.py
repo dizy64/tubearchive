@@ -62,6 +62,8 @@ class TestTranscoderMetadataReuse:
         meta.duration_seconds = 60.0
         meta.device_model = "TestCam"
         meta.color_transfer = "bt709"
+        meta.audio_stream_count = 1
+        meta.audio_start_offset = 0.0
         return meta
 
     def test_transcode_with_metadata_does_not_redetect(
@@ -78,24 +80,41 @@ class TestTranscoderMetadataReuse:
 
         mock_detect.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("mode", "sync", "expected"),
+        [
+            ("mix", "clap", 0.6),
+            ("replace", "off", 0.1),
+            ("replace", "clap", 0.979),
+            ("replace", "drift", 0.979),
+        ],
+    )
     def test_external_audio_clap_sync_passes_offset_to_ffmpeg(
         self,
         mock_transcoder: MagicMock,
         mock_metadata: MagicMock,
         video_file: MagicMock,
         tmp_path: Path,
+        mode: str,
+        sync: str,
+        expected: float,
     ) -> None:
-        """clap sync 결과와 수동 offset을 합산해 외부 오디오 입력에 적용한다."""
-        from tubearchive.domain.media.audio_sync import AudioSyncOffset
+        """카메라 시작 지연은 클랩 교체에만 적용하며 드리프트 실패 시에도 한 번만 더한다."""
+        from tubearchive.domain.media.audio_sync import AudioSyncError, AudioSyncOffset
 
         external_audio = tmp_path / "mic.wav"
         external_audio.touch()
         mock_metadata.has_audio = True
+        mock_metadata.audio_start_offset = 0.379
         with (
             patch(
                 "tubearchive.domain.media.transcoder.detect_metadata", return_value=mock_metadata
             ),
             patch("tubearchive.domain.media.transcoder.create_combined_filter") as mock_filter,
+            patch(
+                "tubearchive.domain.media.transcoder.calculate_clap_sync_drift",
+                side_effect=AudioSyncError("single clap"),
+            ),
             patch(
                 "tubearchive.domain.media.transcoder.calculate_clap_sync_offset",
                 return_value=AudioSyncOffset(
@@ -113,17 +132,18 @@ class TestTranscoderMetadataReuse:
             output, _, _ = mock_transcoder.transcode_video(
                 video_file,
                 external_audio_path=external_audio,
-                sync_audio_clap=True,
+                sync_audio_clap=sync != "off",
+                external_audio_drift_correction=sync == "drift",
                 external_audio_offset=0.1,
-                external_audio_mode="mix",
+                external_audio_mode=mode,
                 camera_audio_volume=0.12,
             )
 
         build_call = mock_transcoder.executor.build_transcode_command.call_args
         assert build_call is not None
         assert build_call.kwargs["external_audio_path"] == external_audio
-        assert build_call.kwargs["external_audio_offset"] == pytest.approx(0.6)
-        assert build_call.kwargs["external_audio_mode"] == "mix"
+        assert build_call.kwargs["external_audio_offset"] == pytest.approx(expected)
+        assert build_call.kwargs["external_audio_mode"] == mode
         assert build_call.kwargs["camera_audio_volume"] == 0.12
         mock_transcoder.executor.trim_padded_audio.assert_called_once_with(output)
 
@@ -776,6 +796,8 @@ class TestTranscoderFallback:
         meta.device_model = None
         meta.color_transfer = None
         meta.has_audio = True
+        meta.audio_stream_count = 1
+        meta.audio_start_offset = 0.0
         return meta
 
     def test_previous_stream_copy_is_not_a_transcoded_result(
@@ -990,6 +1012,56 @@ class TestTranscoderFallback:
                 video_file, metadata=mock_metadata, **options
             )
 
+        assert (output.name != previous.name) is reencode
+        assert mock_transcoder.executor.run.call_count == int(reencode)
+
+    @pytest.mark.parametrize(
+        ("mode", "sync", "tracks", "reencode"),
+        [
+            ("replace", True, 1, True),
+            ("replace", False, 1, False),
+            ("mix", True, 1, False),
+            ("mix", True, 2, True),
+        ],
+    )
+    def test_resume_rechecks_camera_audio_start(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        mode: str,
+        sync: bool,
+        tracks: int,
+        reencode: bool,
+    ) -> None:
+        """클랩의 시간 기준 또는 분석 트랙 선택이 달라지는 완료본만 다시 변환한다."""
+        from tubearchive.domain.media.audio_sync import AudioSyncOffset
+
+        recording = tmp_path / "mic.wav"
+        recording.touch()
+        mock_transcoder.executor.probe_clip_timing.return_value.has_excess_audio = False
+        options = {
+            "external_audio_path": recording,
+            "external_audio_mode": mode,
+            "external_audio_offset": 0.1,
+            "sync_audio_clap": sync,
+        }
+        with (
+            patch(
+                "tubearchive.domain.media.transcoder.calculate_clap_sync_offset",
+                return_value=AudioSyncOffset(0.3, 0.9, 0.5, 0.2),
+            ),
+            patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"),
+        ):
+            previous = self._completed_clip(
+                tmp_path, mock_transcoder, video_file, mock_metadata, **options
+            )
+            mock_metadata.audio_start_offset = 0.379
+            mock_metadata.audio_stream_count = tracks
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, **options
+            )
         assert (output.name != previous.name) is reencode
         assert mock_transcoder.executor.run.call_count == int(reencode)
 
