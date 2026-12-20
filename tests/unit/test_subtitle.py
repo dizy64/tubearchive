@@ -122,3 +122,23 @@ def test_generate_subtitles_wraps_transcription_error(tmp_path: Path) -> None:
         pytest.raises(SubtitleGenerationError),
     ):
         generate_subtitles(video)
+
+
+def test_upload_protects_captions_created_during_transcription(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline.postprocess import _apply_post_merge_processing
+    from tubearchive.app.cli.validators import ValidatedArgs
+
+    video = tmp_path / "out.mp4"
+    video.touch()
+    captions = video.with_suffix(".srt")
+    args = ValidatedArgs([video], video, None, False, False, False, subtitle=True, upload=True)
+
+    def transcribe(*args: object, **kwargs: object) -> dict[str, object]:
+        captions.write_text("original")
+        return {"segments": []}
+
+    with patch("tubearchive.domain.media.subtitle._load_whisper_module") as whisper:
+        whisper.return_value.load_model.return_value.transcribe.side_effect = transcribe
+        with pytest.raises(FileExistsError):
+            _apply_post_merge_processing(video, tmp_path, args, [MagicMock()], [], None)
+    assert captions.read_text() == "original"

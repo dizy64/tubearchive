@@ -93,6 +93,7 @@ def _apply_post_merge_processing(
             language=validated_args.subtitle_lang,
             output_format=validated_args.subtitle_format,
             output_path=generated,
+            overwrite=not (validated_args.upload and len(main_video_files) == 1),
         )
         subtitle_path = subtitle_result.subtitle_path
         if subtitle_result.detected_language and validated_args.subtitle_lang is None:
@@ -329,6 +330,8 @@ def _detect_silence_only(
 def _generate_thumbnails(
     video_path: Path,
     validated_args: ValidatedArgs,
+    *,
+    overwrite: bool = True,
 ) -> list[Path]:
     """병합 영상에서 썸네일 생성.
 
@@ -352,6 +355,7 @@ def _generate_thumbnails(
             timestamps=timestamps,
             output_dir=validated_args.output_dir,
             quality=validated_args.thumbnail_quality,
+            overwrite=overwrite and validated_args.set_thumbnail is None,
         )
     except Exception:
         logger.warning("Failed to generate thumbnails", exc_info=True)
@@ -464,6 +468,8 @@ def _print_quality_report(
 def _generate_timelapse(
     video_path: Path,
     validated_args: ValidatedArgs,
+    *,
+    overwrite: bool = True,
 ) -> Path | None:
     """병합 영상에서 타임랩스 생성.
 
@@ -494,6 +500,7 @@ def _generate_timelapse(
             speed=validated_args.timelapse_speed,
             keep_audio=validated_args.timelapse_audio,
             resolution=validated_args.timelapse_resolution,
+            overwrite=overwrite,
         )
     except Exception:
         logger.warning("Failed to generate timelapse", exc_info=True)

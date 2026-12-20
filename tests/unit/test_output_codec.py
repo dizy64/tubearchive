@@ -567,3 +567,51 @@ def test_single_upload_protects_implicit_outputs(tmp_path: Path, burn: bool) -> 
     transcode.assert_not_called()
     assert existing.read_bytes() == b"existing"
     assert source.read_bytes() == b"source"
+
+
+def test_auto_output_created_during_transcoding_survives(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from tubearchive.app.cli.pipeline import run_pipeline
+
+    video = tmp_path / "camera.mp4"
+    video.write_bytes(b"camera")
+    output = tmp_path / "auto.mp4"
+    converted = tmp_path / "edited.mp4"
+    converted.write_bytes(b"edited")
+    args = validate_args(create_parser().parse_args([str(video), "--upload", "--denoise"]))
+
+    def finish(*_: object) -> list[SimpleNamespace]:
+        output.write_bytes(b"other job")
+        return [SimpleNamespace(output_path=converted)]
+
+    with (
+        patch("tubearchive.app.cli.pipeline._resolve_output_path", return_value=output),
+        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
+        patch("tubearchive.app.cli.pipeline._run_transcoding", side_effect=finish),
+        patch(
+            "tubearchive.app.cli.pipeline._apply_post_merge_processing", side_effect=AssertionError
+        ),
+        pytest.raises(FileExistsError),
+    ):
+        run_pipeline(args)
+    assert output.read_bytes() == b"other job"
+
+
+def test_explicit_thumbnail_survives_automatic_extraction(tmp_path: Path) -> None:
+    from tubearchive.app.cli.pipeline.postprocess import _generate_thumbnails
+
+    video = tmp_path / "out.mp4"
+    video.touch()
+    selected = tmp_path / "out_thumb_01.jpg"
+    selected.write_bytes(b"selected")
+    args = validate_args(
+        create_parser().parse_args(
+            [str(video), "--upload", "--denoise", "--thumbnail", "--set-thumbnail", str(selected)]
+        )
+    )
+    args.thumbnail_timestamps = ["00:00:01"]
+    with patch("tubearchive.infra.ffmpeg.thumbnail.subprocess.run") as extract:
+        assert _generate_thumbnails(video, args) == []
+    extract.assert_not_called()
+    assert selected.read_bytes() == b"selected"

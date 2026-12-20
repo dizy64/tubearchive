@@ -61,6 +61,8 @@ class TimelapseGenerator:
         keep_audio: bool = False,
         resolution: str | None = None,
         progress_callback: Callable[[ProgressInfo], None] | None = None,
+        *,
+        overwrite: bool = True,
     ) -> Path:
         """
         타임랩스 영상 생성.
@@ -143,7 +145,7 @@ class TimelapseGenerator:
                 "yuv420p",
                 "-movflags",
                 "+faststart",
-                "-y",
+                "-y" if overwrite else "-n",
                 str(output_path),
             ]
         )

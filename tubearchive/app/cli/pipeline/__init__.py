@@ -231,17 +231,19 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
     for path in _derived_output_paths(output, args):
         validate_output_path(path, allow_overwrite=False)
     if not args.dry_run:
-        # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
-        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
-            probe = Path(folder) / "probe"
-            probe.touch()
-            try:
-                (probe.parent / "link").hardlink_to(probe)
-            except OSError as exc:
-                raise OSError(
-                    f"--skip-duplicates: 하드 링크 생성 실패: {output.parent} ({exc})"
-                ) from exc
+        _check_output_hardlinks(output, "--skip-duplicates")
     return scan
+
+
+def _check_output_hardlinks(output: Path, operation: str) -> None:
+    """덮어쓰기 없이 완성본을 공개할 수 있는지 변환 전에 출력 볼륨에서 확인한다."""
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
+        probe = Path(folder) / "probe"
+        probe.touch()
+        try:
+            (probe.parent / "link").hardlink_to(probe)
+        except OSError as exc:
+            raise OSError(f"{operation}: 하드 링크 생성 실패: {output.parent} ({exc})") from exc
 
 
 def _is_file_in_use(path: Path) -> bool:
@@ -700,6 +702,8 @@ def _generate_additional_outputs(
     merge_job_id: int | None,
     generated_thumbnail_paths: list[Path] | None,
     context: PipelineContext,
+    *,
+    overwrite: bool,
 ) -> tuple[list[Path], Path | None]:
     """썸네일을 호출자에게 전달하고 백업 대상인 분할본과 타임랩스를 반환한다."""
     if generated_thumbnail_paths is not None:
@@ -707,7 +711,7 @@ def _generate_additional_outputs(
 
     context.check_cancelled()
     if validated_args.thumbnail:
-        thumbnail_paths = _generate_thumbnails(final_path, validated_args)
+        thumbnail_paths = _generate_thumbnails(final_path, validated_args, overwrite=overwrite)
         if generated_thumbnail_paths is not None:
             generated_thumbnail_paths.extend(thumbnail_paths)
         if thumbnail_paths:
@@ -721,7 +725,7 @@ def _generate_additional_outputs(
     timelapse_path: Path | None = None
     if validated_args.timelapse_speed:
         context.check_cancelled()
-        timelapse_path = _generate_timelapse(final_path, validated_args)
+        timelapse_path = _generate_timelapse(final_path, validated_args, overwrite=overwrite)
         if timelapse_path:
             print(f"\n⏩ 타임랩스 ({validated_args.timelapse_speed}x) 생성:")
             print(f"  - {timelapse_path}")
@@ -831,12 +835,13 @@ def run_pipeline(
         inputs = [video.path for video in assembly.video_files]
         for path in (
             validated_args.bgm_path,
+            validated_args.set_thumbnail,
             validated_args.lut_path,
             validated_args.external_audio_path,
         ):
             if path is not None:
                 inputs.append(path)
-        single_upload = _single_processed_upload(validated_args, len(video_files))
+        single_upload = _single_processed_upload(validated_args, len(assembly.main_video_files))
         for destination, info in outputs.items():
             if info is None:
                 continue
@@ -846,6 +851,11 @@ def run_pipeline(
                 raise FileExistsError(
                     f"자동 출력 파일이 이미 있습니다. 다른 -o 경로를 지정하세요: {destination}"
                 )
+        automatic_upload_output = single_upload and validated_args.output is None
+        if automatic_upload_output and scan is None:
+            _check_output_hardlinks(
+                output_path, "단일 편집 업로드 자동 출력 (대안: -o로 새 파일 지정)"
+            )
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 
@@ -881,7 +891,7 @@ def run_pipeline(
             context,
             output_path=output_path,
             previous_output=previous_output,
-            overwrite=scan is None,
+            overwrite=scan is None and not automatic_upload_output,
         )
         context.check_cancelled()
         _apply_post_merge_processing(
@@ -907,7 +917,12 @@ def run_pipeline(
             _link_merge_job_to_project(validated_args.project, merge_job_id)
 
         split_files, timelapse_path = _generate_additional_outputs(
-            final_path, validated_args, merge_job_id, generated_thumbnail_paths, context
+            final_path,
+            validated_args,
+            merge_job_id,
+            generated_thumbnail_paths,
+            context,
+            overwrite=not single_upload,
         )
         video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
         if validated_args.backup_remote:

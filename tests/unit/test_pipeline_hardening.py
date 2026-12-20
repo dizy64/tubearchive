@@ -185,6 +185,7 @@ def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path
     burned_path.write_bytes(b"burned")
     burned_path.chmod(0o644)
     args = SimpleNamespace(
+        upload=False,
         normalize_audio=False,
         bgm_path=None,
         subtitle=True,

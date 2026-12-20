@@ -296,6 +296,8 @@ def build_thumbnail_command(
     timestamp: float,
     quality: int = 2,
     ffmpeg_path: str = "ffmpeg",
+    *,
+    overwrite: bool = True,
 ) -> list[str]:
     """FFmpeg 썸네일 추출 명령 생성.
 
@@ -313,7 +315,7 @@ def build_thumbnail_command(
     """
     return [
         ffmpeg_path,
-        "-y",
+        "-y" if overwrite else "-n",
         "-ss",
         str(timestamp),
         "-i",
@@ -332,6 +334,8 @@ def extract_thumbnails(
     output_dir: Path | None = None,
     quality: int = 2,
     ffmpeg_path: str = "ffmpeg",
+    *,
+    overwrite: bool = True,
 ) -> list[Path]:
     """영상에서 썸네일 추출.
 
@@ -364,14 +368,14 @@ def extract_thumbnails(
     results: list[Path] = []
 
     for ts, out_path in zip(timestamps, paths, strict=True):
-        cmd = build_thumbnail_command(video_path, out_path, ts, quality, ffmpeg_path)
+        cmd = build_thumbnail_command(
+            video_path, out_path, ts, quality, ffmpeg_path, overwrite=overwrite
+        )
         try:
             with contextlib.suppress(FileNotFoundError):
                 existing = out_path.lstat()
-                if not stat.S_ISREG(existing.st_mode) or existing.st_nlink > 1:
-                    logger.warning(
-                        "링크 또는 일반 파일이 아닌 썸네일 경로를 건너뜁니다: %s", out_path
-                    )
+                if not overwrite or not stat.S_ISREG(existing.st_mode) or existing.st_nlink > 1:
+                    logger.warning("기존 썸네일 경로를 보호하기 위해 건너뜁니다: %s", out_path)
                     continue
             proc = subprocess.run(
                 cmd,

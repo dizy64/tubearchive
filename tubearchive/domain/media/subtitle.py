@@ -141,6 +141,7 @@ def generate_subtitles(
     language: str | None = None,
     output_format: str | SubtitleFormat = SubtitleFormat.SRT,
     output_path: Path | None = None,
+    overwrite: bool = True,
 ) -> SubtitleGenerationResult:
     """Whisper로 자막을 생성하고 저장 경로를 반환."""
 
@@ -174,7 +175,7 @@ def generate_subtitles(
         raise SubtitleGenerationError(f"Failed to generate subtitle: {exc}") from exc
 
     output = output_path or video_path.with_suffix(f".{output_format_value}")
-    output = output.expanduser().resolve()
+    output = output.expanduser().resolve() if overwrite else output.expanduser().absolute()
     output.parent.mkdir(parents=True, exist_ok=True)
 
     raw_segments = transcribe_result.get("segments", [])
@@ -203,7 +204,8 @@ def generate_subtitles(
         else _build_vtt(segments)
     )
 
-    output.write_text(content, encoding="utf-8")
+    with output.open("w" if overwrite else "x", encoding="utf-8") as stream:
+        stream.write(content)
 
     return SubtitleGenerationResult(
         subtitle_path=output,
