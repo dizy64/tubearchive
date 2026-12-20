@@ -532,6 +532,7 @@ def create_bgm_filter(
 
     # 상대 볼륨은 위에서 적용했다. 두 신호의 합산 피크를 제한하고 BGM 종료 후에도
     # 본편 음량을 유지하도록 amix의 자동 정규화 대신 같은 고정 가중치를 쓴다.
+    # 정규화 이후의 본편 전체를 20·log10(1 + bgm_volume) dB만큼 낮춘다(기본 약 1.58dB).
     weight = 1.0 / (1.0 + bgm_volume)
     amix = f"amix=inputs=2:duration=first:weights={weight} {weight}:normalize=0"
     return f"[1:a]{bgm_chain}[bgm_out];[0:a][bgm_out]{amix}[a_out]"
