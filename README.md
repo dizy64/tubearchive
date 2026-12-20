@@ -1182,21 +1182,19 @@ uv run ruff format tubearchive/ tests/
 
 ### 버전/빌드
 
-버전은 `pyproject.toml`, `tubearchive/__init__.py`, `uv.lock`의 프로젝트 항목에 함께 반영합니다. PCM master 기능의 로컬 릴리스 버전은 0.7.0이며, 로컬 빌드는 tag·push·PR·업로드를 수행하지 않습니다.
+개별 작업은 버전을 유지하고 `release/next`에 모읍니다. 릴리스 담당자는 GitHub의 **Actions → Release → Run workflow**에서 실행 브랜치로 `main`을 선택합니다. 작업을 모두 합친 뒤 한 번만 버전을 올립니다.
 
-```bash
-# 패치 버전 증가 (기본값)
-scripts/bump_version.py
+| 순서 | 실행 | 결과 |
+|---|---|---|
+| 1 | `preview`와 증가 단위 선택 | 변경 목록과 다음 버전을 확인합니다. 저장소는 변경하지 않습니다. |
+| 2 | `release/next`에 `docs/releases/vX.Y.Z.md` 추가 | 사용자에게 달라지는 점, 관련 PR과 업데이트 시 필요한 조치를 한국어로 작성합니다. |
+| 3 | `prepare`에 같은 증가 단위와 버전 입력 | `release/next`에 프로젝트 버전 세 곳을 갱신하는 커밋을 하나 만듭니다. |
+| 4 | `release/next` → `main` 릴리스 PR 병합 | CI와 리뷰를 통과한 뒤 병합하고 `main`의 CI도 확인합니다. |
+| 5 | `publish`에 같은 버전 입력 | 병합한 커밋에 `vX.Y.Z` 태그를 붙이고 검토한 노트를 GitHub 릴리스로 게시합니다. |
 
-# 마이너/메이저 증가
-scripts/bump_version.py --part minor
-scripts/bump_version.py --part major
+버전 입력란에는 `v`를 빼고 숫자 세 부분을 입력합니다. 릴리스 PR 병합부터 게시까지 `main`을 유지하세요. 태그만 생성되고 게시에 실패했다면 같은 커밋과 버전으로 `publish`를 재실행할 수 있습니다.
 
-# 다음 버전만 확인 (파일 변경 없음)
-scripts/bump_version.py --dry-run
-```
-
-빌드는 로컬에서만 사용하도록 `uv build`로 패키징합니다.
+로컬 빌드는 `uv build`로 패키징하며 태그 생성이나 게시를 수행하지 않습니다.
 
 ```bash
 # 리패키징 (dist/ 생성)

@@ -1,0 +1,171 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "preview 변경 확인 · prepare 버전 커밋 · publish GitHub 릴리스 게시"
+        type: choice
+        options: [preview, prepare, publish]
+        default: preview
+      part:
+        description: "버전 증가 단위 (preview, prepare)"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: "prepare, publish에서 확인할 버전 (예: 0.11.7)"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tubearchive-release
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main' && inputs.operation != 'publish'
+    runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      current: ${{ steps.plan.outputs.current }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 변경 범위와 다음 버전 확인
+        id: plan
+        env:
+          PART: ${{ inputs.part }}
+          OPERATION: ${{ inputs.operation }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          project_version() {
+            python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])'
+          }
+          current=$(project_version)
+          next=$(python3 -I scripts/bump_version.py --part "$PART" --dry-run)
+          echo "v$current → v$next · docs/releases/v$next.md" >> "$GITHUB_STEP_SUMMARY"
+          git merge-base --is-ancestor "v$current" "$GITHUB_SHA"
+          if git show-ref --verify --quiet refs/remotes/origin/release/next; then
+            git switch --track origin/release/next
+          elif [[ "$OPERATION" == prepare ]]; then
+            echo "::error::release/next 브랜치를 먼저 만드세요."
+            exit 1
+          else
+            echo "release/next가 없어 main 기준으로 미리 봅니다."
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git log --first-parent --oneline "v$current..HEAD"
+          if [[ "$(project_version)" != "$current" ]]; then
+            echo "::error::release/next에 이미 버전 변경이 있습니다. 릴리스 PR을 확인하세요."
+            exit 1
+          fi
+          if [[ "$OPERATION" == prepare ]]; then
+            if [[ "$VERSION" != "$next" ]]; then
+              echo "::error::preview에서 확인한 버전을 입력하세요."
+              exit 1
+            fi
+            test ! -L "docs/releases/v$next.md"
+            grep -q '[^[:space:]]' "docs/releases/v$next.md"
+            echo "current=$current" >> "$GITHUB_OUTPUT"
+            echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+  prepare:
+    needs: preview
+    if: inputs.operation == 'prepare'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: release/next
+          persist-credentials: false
+      - name: 릴리스 브랜치에 버전만 한 번 반영
+        env:
+          CANDIDATE: ${{ needs.preview.outputs.candidate }}
+          CURRENT: ${{ needs.preview.outputs.current }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          # 쓰기 권한이 있는 작업에서는 릴리스 브랜치의 코드를 실행하지 않는다.
+          python3 -I - <<'PY'
+          import os
+          from pathlib import Path
+          for name, field in (("pyproject.toml", "version"), ("tubearchive/__init__.py", "__version__"),
+                              ("uv.lock", 'name = "tubearchive"\nversion')):
+              path = Path(name)
+              old = f'{field} = "{os.environ["CURRENT"]}"'.encode()
+              new = f'{field} = "{os.environ["VERSION"]}"'.encode()
+              if path.is_symlink() or (data := path.read_bytes()).count(old) != 1:
+                  raise SystemExit(f"기존 버전을 확인할 수 없습니다. {name}")
+              path.write_bytes(data.replace(old, new))
+          PY
+          git diff --check
+          git add pyproject.toml tubearchive/__init__.py uv.lock
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "chore(release): v$VERSION"
+      - name: 릴리스 PR 준비
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git push origin HEAD:refs/heads/release/next
+          echo "release/next → main PR을 열어 CI와 리뷰를 확인하세요." >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 릴리스 PR과 main CI를 확인하고 태그와 노트 게시
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          python3 -I - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          version = os.environ["VERSION"]
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          packages = tomllib.loads(Path("uv.lock").read_text())["package"]
+          package, = (p for p in packages if p["name"] == "tubearchive")
+          if not (project["version"] == package["version"] == version and
+                  f'__version__ = "{version}"' in Path("tubearchive/__init__.py").read_text().splitlines()):
+              raise SystemExit("요청한 버전과 패키지 버전이 일치하지 않습니다.")
+          PY
+          test "$(gh api repos/{owner}/{repo}/commits/main --jq .sha)" = "$GITHUB_SHA"
+          gh api "repos/{owner}/{repo}/commits/$GITHUB_SHA/pulls" |
+            jq -e 'any(.[]; .merged_at and .merge_commit_sha == env.GITHUB_SHA and
+              .base.ref == "main" and .head.ref == "release/next" and .head.repo.full_name == env.GITHUB_REPOSITORY)'
+          result=$(gh run list --workflow ci.yml --event push --branch main --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success
+          notes="docs/releases/v$VERSION.md"
+          test ! -L "$notes"
+          grep -q '[^[:space:]]' "$notes"
+          # 태그 생성 후 게시만 실패했다면 같은 커밋에서 이어서 게시한다.
+          tag="v$VERSION"
+          refs=$(gh api "repos/{owner}/{repo}/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if ! grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            gh api --method POST repos/{owner}/{repo}/git/refs -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          fi
+          if [[ "$(gh api "repos/{owner}/{repo}/commits/refs/tags/$tag" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::이미 다른 커밋을 가리키는 태그입니다."
+            exit 1
+          fi
+          gh release create "$tag" --verify-tag --target "$GITHUB_SHA" --title "TubeArchive $tag" --notes-file "$notes" --latest
