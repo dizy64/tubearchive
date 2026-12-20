@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 
 from tubearchive.app.cli.context import (
@@ -46,6 +46,7 @@ class TranscodeOptions:
         external_audio_dir: 영상과 자동 매칭할 외부 오디오 후보 디렉토리
         external_audio_scope: 외부 오디오 적용 범위 (single/long)
         external_audio_segments: 긴 외부 녹음의 클립별 구간 맵
+        template_paths: 본편과 중복되지 않아 실제로 삽입한 인트로·아웃트로 경로
         sync_audio_clap: 박수/피크 기반 자동 싱크 여부
         external_audio_drift_correction: 장시간 drift 보정 여부
         external_audio_offset: 외부 오디오에 적용할 수동 offset(초)
@@ -107,6 +108,7 @@ class TranscodeOptions:
     watermark_alpha: float = 0.85
     no_resume: bool = False
     codec: str = "hevc"
+    template_paths: frozenset[Path] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,8 @@ def _build_transcode_options(
     validated_args: ValidatedArgs,
     fade_map: dict[Path, FadeConfig],
     external_audio_segments: dict[Path, ExternalAudioSegment] | None,
+    *,
+    template_paths: frozenset[Path] = frozenset(),
 ) -> TranscodeOptions:
     """``ValidatedArgs`` 와 사전 계산된 fade_map/외부 오디오 세그먼트로 트랜스코딩 옵션을 구성한다.
 
@@ -149,6 +153,7 @@ def _build_transcode_options(
         external_audio_dir=None if long_audio else validated_args.external_audio_dir,
         external_audio_scope=validated_args.external_audio_scope,
         external_audio_segments=external_audio_segments,
+        template_paths=template_paths,
         sync_audio_clap=validated_args.sync_audio_clap and not long_audio,
         external_audio_drift_correction=validated_args.external_audio_drift_correction,
         external_audio_offset=validated_args.external_audio_offset,
@@ -260,6 +265,17 @@ def _transcode_single(
     fade_config = opts.fade_map.get(video_file.path) if opts.fade_map else None
     fade_in = fade_config.fade_in if fade_config else None
     fade_out = fade_config.fade_out if fade_config else None
+    # 템플릿은 외부 녹음 선택과 동기화만 제외하고 페이드 등 나머지 설정은 유지한다.
+    if video_file.path in opts.template_paths:
+        opts = replace(
+            opts,
+            external_audio_path=None,
+            external_audio_dir=None,
+            external_audio_segments=None,
+            sync_audio_clap=False,
+            external_audio_drift_correction=False,
+            external_audio_offset=0.0,
+        )
     external_segment = (
         opts.external_audio_segments.get(video_file.path) if opts.external_audio_segments else None
     )

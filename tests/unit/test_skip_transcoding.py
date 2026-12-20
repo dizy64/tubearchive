@@ -658,6 +658,60 @@ def test_mixed_frame_rate_modes_block_copy_in_either_order(tmp_path: Path, vfr_f
     assert [cache[v.path] for v in files] == metadata
 
 
+@pytest.mark.parametrize("parallel", [1, 2])
+@pytest.mark.parametrize("use_directory", [False, True])
+def test_external_audio_sync_only_reaches_main_clip(
+    tmp_path: Path, parallel: int, use_directory: bool
+) -> None:
+    from tubearchive.app.cli import pipeline
+    from tubearchive.app.cli.context import PipelineContext
+    from tubearchive.app.cli.validators import ValidatedArgs
+
+    body = _make_video_file(tmp_path, "body.mp4")
+    outro = _make_video_file(tmp_path, "outro.mp4")
+    args = ValidatedArgs(
+        targets=[body.path],
+        output=None,
+        output_dir=None,
+        no_resume=False,
+        keep_temp=False,
+        dry_run=False,
+        parallel=parallel,
+        template_intro=body.path,  # 본편과 겹쳐 실제로 삽입되지 않은 템플릿
+        template_outro=outro.path,
+        external_audio_path=None if use_directory else tmp_path / "recorder.wav",
+        external_audio_dir=tmp_path if use_directory else None,
+        external_audio_mode="mix",
+        sync_audio_clap=True,
+        external_audio_drift_correction=True,
+        external_audio_offset=0.25,
+    )
+    with (
+        patch.object(pipeline, "get_temp_dir", return_value=tmp_path),
+        patch.object(pipeline.transcode, "detect_metadata", return_value=_profile_sdr_metadata()),
+        patch.object(pipeline.transcode, "Transcoder") as factory,
+    ):
+        encode = factory.return_value.__enter__.return_value.transcode_video
+        encode.return_value = (tmp_path / "out.mp4", 1, [])
+        assembly = pipeline._prepare_video_assembly(args, [body])
+        pipeline._run_transcoding(assembly, args, PipelineContext())
+
+    calls = {call.args[0].path: call.kwargs for call in encode.call_args_list}
+    main = calls[body.path]
+    assert main["external_audio_path"] == args.external_audio_path
+    assert main["external_audio_dir"] == args.external_audio_dir
+    assert main["external_audio_mode"] == "mix"
+    assert main["sync_audio_clap"] is True
+    assert main["external_audio_drift_correction"] is True
+    assert main["external_audio_offset"] == 0.25
+    template = calls[outro.path]
+    assert template["external_audio_path"] is None
+    assert template["external_audio_dir"] is None
+    assert template["sync_audio_clap"] is False
+    assert template["external_audio_drift_correction"] is False
+    assert template["external_audio_offset"] == 0.0
+
+
 def test_long_audio_directory_does_not_trigger_candidate_search_for_template(
     tmp_path: Path,
 ) -> None:
