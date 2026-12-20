@@ -43,7 +43,6 @@ class ResumeManager:
             return None
 
         if job.temp_file_path.is_file():
-            logger.info("Video already processed: %s", path)
             return job.temp_file_path, job.id
 
         logger.info("Completed but temp file gone, marking as merged: %s", path)

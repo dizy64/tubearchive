@@ -55,3 +55,16 @@ def test_interrupted_clip_rebuilds_entire_output(tmp_path: Path, percent: int) -
     assert old_file.read_bytes() == b"older completed output"
     assert previous.read_bytes() == b"unfinished"
     assert source.read_bytes() == original
+
+
+def test_resize_after_interrupted_merge(tmp_path: Path) -> None:
+    """병합 전 중단 후 출력 해상도를 바꾸면 새 설정으로 변환한다."""
+    source = create_test_video(tmp_path / "clip.mp4", width=320, height=180, duration=0.5)
+    video = VideoFile(source, datetime(2026, 1, 2), source.stat().st_size)
+    for width, height in [(320, 180), (640, 360)]:
+        with Transcoder(tmp_path / "jobs.db", tmp_path / str(width)) as worker:
+            output, _, _ = worker.transcode_video(
+                video, target_width=width, target_height=height, fade_duration=0
+            )
+        stream = probe_video(output)["streams"][0]
+        assert (stream["width"], stream["height"]) == (width, height)

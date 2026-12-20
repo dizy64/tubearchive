@@ -799,6 +799,30 @@ class TestTranscoderFallback:
         assert mock_transcoder.completed_job_id == 1
         mock_transcoder.executor.run.assert_called_once()
 
+    def _completed_clip(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        video_file: MagicMock,
+        mock_metadata: MagicMock,
+        **options: object,
+    ) -> Path:
+        """실제 실행이 만든 파일명으로 이전 실행의 완료 기록을 준비한다."""
+        from tubearchive.domain.models.job import JobStatus
+
+        output, _, _ = mock_transcoder.transcode_video(
+            video_file, metadata=mock_metadata, **options
+        )
+        previous = tmp_path / "previous" / output.name
+        previous.parent.mkdir()
+        previous.write_bytes(b"previous")
+        mock_transcoder.executor.reset_mock()
+        mock_transcoder.job_repo.reset_mock()
+        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
+            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
+        )
+        return previous
+
     def test_already_processed_returns_early(
         self,
         tmp_path: Path,
@@ -807,20 +831,68 @@ class TestTranscoderFallback:
         video_file: MagicMock,
     ) -> None:
         """실제 변환본이 존재하는 완료 기록은 재인코딩하지 않는다."""
-        from tubearchive.domain.models.job import JobStatus
-
-        existing_path = tmp_path / "existing.mp4"
-        existing_path.touch()
-        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
-            id=83, status=JobStatus.COMPLETED, temp_file_path=existing_path
-        )
-        mock_transcoder.video_repo.get_by_path.return_value = MagicMock(id=1)
+        existing_path = self._completed_clip(tmp_path, mock_transcoder, video_file, mock_metadata)
         with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
             result = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
         assert result == (existing_path, 1, None)
         assert mock_transcoder.completed_job_id == 83
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
+
+    @pytest.mark.parametrize("changed", ["legacy", "source", "fade", "watermark", "denoise"])
+    def test_resume_rejects_different_clip_conditions(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        changed: str,
+    ) -> None:
+        """코덱이 같아도 설정을 모르는 완료본이나 입력이 달라진 완료본은 제외한다."""
+        previous = self._completed_clip(tmp_path, mock_transcoder, video_file, mock_metadata)
+        if changed == "legacy":
+            previous = previous.rename(previous.parent / "transcoded_1.mp4")
+            mock_transcoder.job_repo.get_latest_by_video_id.return_value.temp_file_path = previous
+        if changed == "source":
+            replacement = tmp_path / "replacement.mp4"
+            replacement.touch()
+            replacement.replace(video_file.path)
+
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file,
+                metadata=mock_metadata,
+                fade_out_duration=0.0 if changed == "fade" else None,
+                watermark_text="concert" if changed == "watermark" else None,
+                denoise=changed == "denoise",
+            )
+        assert output != previous
+        assert previous.read_bytes() == b"previous"
+        mock_transcoder.executor.run.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "change", [{"external_audio_start": 10.0}, {"external_audio_mode": "mix"}]
+    )
+    def test_resume_rechecks_recorder_settings(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        change: dict[str, object],
+    ) -> None:
+        """녹음 파일이 같아도 선택 구간이나 믹싱 방식이 다르면 새로 변환한다."""
+        recording = tmp_path / "concert.wav"
+        recording.touch()
+        previous = self._completed_clip(
+            tmp_path, mock_transcoder, video_file, mock_metadata, external_audio_path=recording
+        )
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, external_audio_path=recording, **change
+            )
+        assert output.name != previous.name
+        mock_transcoder.executor.run.assert_called_once()
 
     def test_resume_rebuilds_clip_with_excess_silence(
         self,
@@ -829,16 +901,11 @@ class TestTranscoderFallback:
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        """이전 버전의 무음이 긴 완료본은 남겨 두고 새 작업에서 다시 변환한다."""
-        from tubearchive.domain.models.job import JobStatus
+        """같은 설정으로 만든 완료본도 무음이 영상보다 길면 새 작업에서 다시 변환한다."""
         from tubearchive.infra.ffmpeg.parsers import ClipTiming
 
-        previous = tmp_path / "old.mp4"
-        previous.write_bytes(b"previous")
         mock_metadata.has_audio = False
-        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
-            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
-        )
+        previous = self._completed_clip(tmp_path, mock_transcoder, video_file, mock_metadata)
         mock_transcoder.executor.probe_clip_timing.return_value = ClipTiming(0.42, 1.0, 12)
         with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
             output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
@@ -869,13 +936,7 @@ class TestTranscoderFallback:
         mock_metadata: MagicMock,
         video_file: MagicMock,
     ) -> None:
-        from tubearchive.domain.models.job import JobStatus
-
-        previous = tmp_path / "existing.mp4"
-        previous.touch()
-        mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
-            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
-        )
+        self._completed_clip(tmp_path, mock_transcoder, video_file, mock_metadata)
         with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="av1"):
             mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
 
@@ -932,7 +993,7 @@ class TestTranscoderFallback:
         build.assert_called_once()
         assert build.call_args.kwargs.get("seek_start") is None
         mock_transcoder.job_repo.mark_processing.assert_called_once_with(
-            1, mock_transcoder.temp_dir / "transcoded_1.mp4"
+            1, build.call_args.kwargs["output_path"]
         )
 
     @pytest.mark.parametrize(
@@ -981,7 +1042,8 @@ class TestTranscoderFallback:
                 watermark_text="2026.03.03",
             )
 
-        assert result_path == mock_transcoder.temp_dir / "transcoded_1.mp4"
+        assert result_path.parent == mock_transcoder.temp_dir
+        assert result_path == mock_build_cmd.call_args.args[2]
         assert video_id == 1
         assert silence_segments is None
         assert mock_transcoder.executor.run.call_count == 2
@@ -1055,7 +1117,8 @@ class TestTranscoderFallback:
                 watermark_text="2026.03.03",
             )
 
-        assert result_path == mock_transcoder.temp_dir / "transcoded_1.mp4"
+        assert result_path.parent == mock_transcoder.temp_dir
+        assert result_path == mock_build_cmd.call_args.args[2]
         assert video_id == 1
         assert silence_segments is None
         assert mock_transcoder.executor.run.call_count == 2
@@ -1105,7 +1168,8 @@ class TestTranscoderFallback:
                 watermark_text="2026.03.03",
             )
 
-        assert result_path == mock_transcoder.temp_dir / "transcoded_1.mp4"
+        assert result_path.parent == mock_transcoder.temp_dir
+        assert result_path == mock_build_cmd.call_args.args[2]
         assert video_id == 1
         assert silence_segments is None
         assert mock_transcoder.executor.run.call_count == 3
@@ -1158,7 +1222,9 @@ class TestTranscoderFallback:
 
         mock_transcoder.job_repo.mark_completed.assert_not_called()
         mock_transcoder.job_repo.mark_failed.assert_called_once_with(
-            1, str(retry_error), expected_path=mock_transcoder.temp_dir / "transcoded_1.mp4"
+            1,
+            str(retry_error),
+            expected_path=mock_transcoder.job_repo.mark_processing.call_args.args[1],
         )
 
     def test_last_attempt_preserves_ffmpeg_error_even_if_drawtext_retry_is_available(
@@ -1189,7 +1255,7 @@ class TestTranscoderFallback:
         assert raised.value is last
         assert mock_transcoder.executor.run.call_count == 3
         mock_transcoder.job_repo.mark_failed.assert_called_once_with(
-            1, str(last), expected_path=mock_transcoder.temp_dir / "transcoded_1.mp4"
+            1, str(last), expected_path=mock_transcoder.job_repo.mark_processing.call_args.args[1]
         )
         mock_transcoder.job_repo.mark_completed.assert_not_called()
 
@@ -1313,7 +1379,8 @@ def test_short_input_is_not_saved_as_a_resumable_result(
 
         def truncate(*args: object, **kwargs: object) -> None:
             video.path.write_bytes(b"short")
-            (tmp_path / f"transcoded_{video_id}.mp4").write_bytes(b"partial")
+            command = executor.return_value.build_transcode_command
+            command.call_args.kwargs["output_path"].write_bytes(b"partial")
 
         executor.return_value.run.side_effect = truncate
         with pytest.raises(OSError, match="크기"):

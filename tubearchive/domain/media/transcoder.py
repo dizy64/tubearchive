@@ -16,10 +16,13 @@
 보존하면서 전체 평균만 타깃(LOUDNORM_TARGET_I)에 맞춘다.
 """
 
+import hashlib
+import json
 import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 
 from tubearchive.domain.media.analyzers import SilenceAnalyzer, VidstabAnalyzer
@@ -131,6 +134,23 @@ def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | N
         return None
 
     return str(resolved)
+
+
+def _input_state(path: Path) -> tuple[str, int, int, int, int, int] | None:
+    """긴 영상과 녹음을 매번 읽지 않고 교체·수정 여부를 확인한다."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        # 누락된 LUT 등의 입력 오류는 변환 작업 안에서 실패로 기록한다.
+        return None
+    return (
+        str(path.absolute()),
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 class Transcoder:
@@ -427,9 +447,96 @@ class Transcoder:
             and (external_audio_path is not None or external_audio_dir is not None)
         )
 
-        # 이전 실행에서 만든 변환본은 직접 수정하지 않는다.
+        resolved_external_audio_path = external_audio_path
+        if resolved_external_audio_path is None and external_audio_dir is not None:
+            selected_audio = select_external_audio_candidate(
+                external_audio_dir,
+                video_creation_time=video_file.creation_time,
+                video_duration_seconds=metadata.duration_seconds,
+                ffprobe_path=self.executor.ffprobe_path,
+                match_window_seconds=external_audio_match_window,
+            )
+            resolved_external_audio_path = selected_audio.path
+            logger.info(
+                "Selected external audio: %s (score=%.2f duration_delta=%.2fs mtime_delta=%.2fs)",
+                selected_audio.path,
+                selected_audio.score,
+                selected_audio.duration_delta_seconds,
+                selected_audio.mtime_delta_seconds,
+            )
+
+        resolved_lut: str | None = lut_path
+        if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
+            resolved_lut = _resolve_auto_lut(metadata.device_model, device_luts)
+            if resolved_lut:
+                logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
+
+        resolved_wb_kelvin: int | None = wb_kelvin
+        if resolved_wb_kelvin is None and auto_white_balance and metadata.device_model:
+            from tubearchive.infra.ffmpeg.constants import WB_DEVICE_DEFAULTS
+
+            effective_device_wb = device_wb if device_wb else dict(WB_DEVICE_DEFAULTS)
+            resolved_wb_kelvin = _resolve_auto_wb(metadata.device_model, effective_device_wb)
+            if resolved_wb_kelvin is not None:
+                logger.info(
+                    "Auto-WB matched: %dK for %s", resolved_wb_kelvin, metadata.device_model
+                )
+
+        # 실제 필터 인자를 재개 판단에도 사용한다. 분석 중 생기는 임시 모션 파일명은 제외한다.
+        build_filters = partial(
+            create_combined_filter,
+            source_width=metadata.width,
+            source_height=metadata.height,
+            total_duration=metadata.duration_seconds,
+            is_portrait=metadata.is_portrait,
+            target_width=target_width,
+            target_height=target_height,
+            fade_duration=fade_duration,
+            fade_in_duration=fade_in_duration,
+            fade_out_duration=fade_out_duration,
+            color_transfer=metadata.color_transfer,
+            denoise=denoise,
+            denoise_level=denoise_level,
+            video_denoise=video_denoise,
+            video_denoise_strength=video_denoise_strength,
+            wb_kelvin=resolved_wb_kelvin,
+            lut_path=resolved_lut,
+            lut_before_hdr=lut_before_hdr,
+            watermark_text=watermark_text,
+            watermark_position=watermark_position,
+            watermark_size=watermark_size,
+            watermark_color=watermark_color,
+            watermark_alpha=watermark_alpha,
+        )
+        inputs = [video_file.path]
+        if resolved_external_audio_path is not None:
+            inputs.append(resolved_external_audio_path)
+        if resolved_lut:
+            inputs.append(Path(resolved_lut))
+        states = [_input_state(path) for path in inputs]
+        settings = {
+            "inputs": states,
+            "codec": codec,
+            "filters": build_filters.keywords,
+            "silence": (trim_silence, silence_threshold, silence_min_duration),
+            "stabilize": (stabilize, stabilize_strength, stabilize_crop),
+            "audio": (
+                bool(metadata.has_audio),
+                external_audio_mode,
+                external_audio_offset,
+                camera_audio_volume,
+                external_audio_start,
+                external_audio_duration,
+                sync_audio_clap,
+                external_audio_drift_correction,
+                external_audio_min_confidence,
+            ),
+        }
+        # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
+        key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
+        output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)
-        if existing:
+        if existing and existing[0].name == output_path.name and None not in states:
             existing_path, existing_job_id = existing
             existing_codec = probe_video_codec(
                 existing_path, ffprobe_path=self.executor.ffprobe_path
@@ -438,32 +545,14 @@ class Transcoder:
                 not padded_audio
                 or not self.executor.probe_clip_timing(existing_path).has_excess_audio
             ):
+                logger.info("Reusing completed transcode: %s", existing_path)
                 self._completed_job_id = existing_job_id
                 return existing_path, video_id, None
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
-        output_path = self.temp_dir / f"transcoded_{video_id}.mp4"
         with self._transcode_job(video_id, output_path) as job_id:
-            resolved_external_audio_path = external_audio_path
             resolved_external_audio_offset = external_audio_offset
             resolved_external_audio_tempo = 1.0
-            if resolved_external_audio_path is None and external_audio_dir is not None:
-                selected_audio = select_external_audio_candidate(
-                    external_audio_dir,
-                    video_creation_time=video_file.creation_time,
-                    video_duration_seconds=metadata.duration_seconds,
-                    ffprobe_path=self.executor.ffprobe_path,
-                    match_window_seconds=external_audio_match_window,
-                )
-                resolved_external_audio_path = selected_audio.path
-                logger.info(
-                    "Selected external audio: %s "
-                    "(score=%.2f duration_delta=%.2fs mtime_delta=%.2fs)",
-                    selected_audio.path,
-                    selected_audio.score,
-                    selected_audio.duration_delta_seconds,
-                    selected_audio.mtime_delta_seconds,
-                )
             if resolved_external_audio_path is not None:
                 logger.info("Using external audio: %s", resolved_external_audio_path)
                 if sync_audio_clap:
@@ -571,53 +660,6 @@ class Transcoder:
                 except (FFmpegError, ValueError) as e:
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
-            # 5.8 LUT 해석 (lut_path 직접 지정 > auto_lut 매칭)
-            resolved_lut: str | None = lut_path
-            if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
-                resolved_lut = _resolve_auto_lut(metadata.device_model, device_luts)
-                if resolved_lut:
-                    logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
-
-            # 5.9 WB 해석 (wb_kelvin 직접 지정 > auto_white_balance 매칭)
-            resolved_wb_kelvin: int | None = wb_kelvin
-            if resolved_wb_kelvin is None and auto_white_balance and metadata.device_model:
-                from tubearchive.infra.ffmpeg.constants import WB_DEVICE_DEFAULTS
-
-                effective_device_wb = device_wb if device_wb else dict(WB_DEVICE_DEFAULTS)
-                resolved_wb_kelvin = _resolve_auto_wb(metadata.device_model, effective_device_wb)
-                if resolved_wb_kelvin is not None:
-                    logger.info(
-                        "Auto-WB matched: %dK for %s", resolved_wb_kelvin, metadata.device_model
-                    )
-
-            def _build_filters(stabilize_filter: str, include_watermark: bool) -> tuple[str, str]:
-                return create_combined_filter(
-                    source_width=metadata.width,
-                    source_height=metadata.height,
-                    total_duration=metadata.duration_seconds,
-                    is_portrait=metadata.is_portrait,
-                    target_width=target_width,
-                    target_height=target_height,
-                    fade_duration=fade_duration,
-                    fade_in_duration=fade_in_duration,
-                    fade_out_duration=fade_out_duration,
-                    color_transfer=metadata.color_transfer,
-                    stabilize_filter=stabilize_filter,
-                    denoise=denoise,
-                    denoise_level=denoise_level,
-                    silence_remove=silence_remove_filter,
-                    video_denoise=video_denoise,
-                    video_denoise_strength=video_denoise_strength,
-                    wb_kelvin=resolved_wb_kelvin,
-                    lut_path=resolved_lut,
-                    lut_before_hdr=lut_before_hdr,
-                    watermark_text=watermark_text if include_watermark else None,
-                    watermark_position=watermark_position,
-                    watermark_size=watermark_size,
-                    watermark_color=watermark_color,
-                    watermark_alpha=watermark_alpha,
-                )
-
             stabilization = (
                 VidstabAnalyzer(self.executor).transform_filter(
                     video_file.path,
@@ -633,7 +675,9 @@ class Transcoder:
                 if transform:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
-                filters = _build_filters(transform, watermark_enabled)
+                filters = build_filters(
+                    stabilize_filter=transform, silence_remove=silence_remove_filter
+                )
                 profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
                 retries_left = 2
@@ -670,7 +714,11 @@ class Transcoder:
                             ):
                                 logger.warning("drawtext unavailable, retrying without watermark")
                                 watermark_enabled = False
-                                filters = _build_filters(transform, False)
+                                filters = build_filters(
+                                    stabilize_filter=transform,
+                                    silence_remove=silence_remove_filter,
+                                    watermark_text=None,
+                                )
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
                                 profile = get_fallback_profile(codec)

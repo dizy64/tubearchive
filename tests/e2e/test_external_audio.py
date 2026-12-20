@@ -236,6 +236,43 @@ def create_video_from_audio_segment(
     return path
 
 
+@pytest.mark.parametrize("use_directory", [False, True])
+def test_resume_after_recorder_file_replaced(tmp_path: Path, use_directory: bool) -> None:
+    """직접 지정한 녹음을 덮어쓰거나 폴더의 선택 후보를 바꾸면 새 소리가 출력된다."""
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_test_video(tmp_path / "input.mp4", width=320, height=180, duration=1.0)
+    clip = scan_videos([video])[0]
+    directory = tmp_path / "recordings"
+    directory.mkdir()
+    audio = directory / "recorder.wav"
+
+    def render(name: str) -> Path:
+        with Transcoder(tmp_path / "jobs.db", tmp_path / name) as worker:
+            output, _, _ = worker.transcode_video(
+                clip,
+                target_width=320,
+                target_height=180,
+                fade_duration=0,
+                external_audio_path=None if use_directory else audio,
+                external_audio_dir=directory if use_directory else None,
+            )
+            return output
+
+    create_external_wav(audio, duration=1.0, frequency=550)
+    first = render("first")
+    assert estimate_audio_frequency(first) == pytest.approx(550, abs=25)
+    assert render("unchanged") == first
+
+    if use_directory:
+        audio.unlink()
+        audio = directory / "new.wav"
+    create_external_wav(audio, duration=1.0, frequency=880)
+    assert estimate_audio_frequency(render("changed")) == pytest.approx(880, abs=35)
+    assert estimate_audio_frequency(first) == pytest.approx(550, abs=25)
+
+
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 
