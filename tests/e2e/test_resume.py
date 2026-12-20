@@ -1,6 +1,7 @@
 """중단된 변환을 새 실행 디렉터리에서 재시작해도 영상 앞부분이 유지된다."""
 
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -68,3 +69,39 @@ def test_resize_after_interrupted_merge(tmp_path: Path) -> None:
             )
         stream = probe_video(output)["streams"][0]
         assert (stream["width"], stream["height"]) == (width, height)
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+def test_resume_rebuilds_shortened_completed_clip(tmp_path: Path, same_size: bool) -> None:
+    """완료본을 같은 코덱의 짧은 파일로 바꿔도 원본 프레임을 모두 복원한다."""
+    source = create_test_video(tmp_path / "input.mp4", duration=3, width=320, height=180)
+    video = VideoFile(source, datetime(2026, 1, 2), source.stat().st_size)
+
+    def transcode(directory: str) -> Path:
+        with Transcoder(tmp_path / "jobs.db", tmp_path / directory) as worker:
+            output, _, _ = worker.transcode_video(
+                video, target_width=320, target_height=180, fade_duration=0
+            )
+            return output
+
+    previous = transcode("first")
+    assert transcode("unchanged") == previous
+    short = tmp_path / "short.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(previous), "-t", "0.5", "-c", "copy", str(short)],
+        check=True,
+        timeout=30,
+    )
+    if same_size:
+        # 남은 공간을 MP4 free 박스로 채우면 재생 길이만 다른 같은 크기의 파일이 된다.
+        padding = previous.stat().st_size - short.stat().st_size
+        assert padding >= 8
+        with short.open("ab") as stream:
+            stream.write(padding.to_bytes(4, "big") + b"free" + bytes(padding - 8))
+        assert short.stat().st_size == previous.stat().st_size
+    short.replace(previous)
+    assert int(probe_video(previous)["streams"][0]["nb_frames"]) < 30
+
+    rebuilt = transcode("resumed")
+    assert int(probe_video(rebuilt)["streams"][0]["nb_frames"]) == 90
+    assert rebuilt != previous

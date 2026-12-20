@@ -9,7 +9,7 @@ import pytest
 from tubearchive.domain.models.job import JobStatus
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.infra.db.repository import TranscodingJobRepository, VideoRepository
-from tubearchive.infra.db.resume import ResumeManager
+from tubearchive.infra.db.resume import ResumeManager, completed_file_state
 from tubearchive.infra.db.schema import init_database
 
 
@@ -274,13 +274,72 @@ class TestResumeManager:
         if result == "transcoded":
             candidate.write_bytes(b"transcoded")
         job_id = job_repo.create(sample_video_id)
-        job_repo.mark_completed(job_id, candidate)
+        if result == "transcoded":
+            job_repo.mark_processing(job_id, candidate)
+            job_repo.mark_completed(
+                job_id,
+                candidate,
+                require_current=True,
+                temp_file_state=completed_file_state(candidate),
+            )
+        else:
+            job_repo.mark_completed(job_id, candidate)
         reusable = resume_mgr.find_existing_result(sample_video_id, source)
         assert reusable == ((candidate, job_id) if result == "transcoded" else None)
         job = job_repo.get_by_id(job_id)
         assert job is not None
         assert job.status == (JobStatus.MERGED if result == "missing" else JobStatus.COMPLETED)
         assert source.exists()
+
+    def test_unreachable_temp_path_does_not_prevent_restart(
+        self,
+        resume_mgr: ResumeManager,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+    ) -> None:
+        directory = tmp_path / "previous"
+        directory.write_bytes(b"not a directory")
+        job_id = job_repo.create(sample_video_id)
+        job_repo.mark_completed(job_id, directory / "temp.mp4")
+        assert resume_mgr.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+        assert job_repo.get_by_id(job_id).status == JobStatus.COMPLETED
+
+    def test_legacy_completed_job_has_no_verifiable_state(
+        self,
+        db_conn: sqlite3.Connection,
+        job_repo: TranscodingJobRepository,
+        sample_video_id: int,
+        tmp_path: Path,
+    ) -> None:
+        """열 추가로 기존 이력은 보존하되 현재의 임시 파일을 완료 당시 상태로 간주하지 않는다."""
+        candidate = tmp_path / "previous.mp4"
+        candidate.write_bytes(b"modified")
+        job_id = job_repo.create(sample_video_id)
+        job_repo.mark_completed(job_id, candidate)
+        db_conn.execute("ALTER TABLE transcoding_jobs DROP COLUMN temp_file_state")
+        db_conn.close()
+        upgraded = init_database(tmp_path / "test.db")
+        try:
+            manager = ResumeManager(upgraded)
+            assert manager.find_existing_result(sample_video_id, tmp_path / "sample.mp4") is None
+            job = manager.job_repo.get_by_id(job_id)
+            assert job is not None and job.status == JobStatus.COMPLETED
+            assert job.temp_file_path == candidate and job.temp_file_state is None
+            assert candidate.read_bytes() == b"modified"
+            new_id = manager.prepare_transcode(sample_video_id, candidate)
+            manager.job_repo.mark_completed(
+                new_id,
+                candidate,
+                require_current=True,
+                temp_file_state=completed_file_state(candidate),
+            )
+            assert manager.find_existing_result(sample_video_id, tmp_path / "sample.mp4") == (
+                candidate,
+                new_id,
+            )
+        finally:
+            upgraded.close()
 
     @pytest.mark.parametrize("percent", [0, 25, 100])
     def test_prepare_transcode_restarts_incomplete_clip_with_same_job(

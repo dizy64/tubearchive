@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS transcoding_jobs (
     completed_at TEXT,
     error_message TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    temp_file_state TEXT,
     FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
 );
 
@@ -218,6 +219,17 @@ def _migrate_add_merged_status(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migrate_temp_file_state(conn: sqlite3.Connection) -> None:
+    """이전 완료본의 상태는 알 수 없으므로 기존 행은 NULL로 둔다."""
+    if "temp_file_state" in {row[1] for row in conn.execute("PRAGMA table_info(transcoding_jobs)")}:
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(transcoding_jobs)")}
+        if "temp_file_state" not in columns:
+            conn.execute("ALTER TABLE transcoding_jobs ADD COLUMN temp_file_state TEXT")
+
+
 def _migrate_split_jobs_columns(conn: sqlite3.Connection) -> None:
     """기존 split_jobs 테이블에 youtube_ids, error_message 컬럼 추가."""
     cursor = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='split_jobs'")
@@ -333,6 +345,7 @@ def init_database(db_path: Path | None = None) -> sqlite3.Connection:
 
     # 기존 DB 마이그레이션
     _migrate_add_merged_status(conn)
+    _migrate_temp_file_state(conn)
     _migrate_split_jobs_columns(conn)
     _migrate_add_projects_tables(conn)
     _migrate_add_backup_history_table(conn)
