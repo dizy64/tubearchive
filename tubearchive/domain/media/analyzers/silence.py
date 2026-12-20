@@ -7,7 +7,6 @@ from pathlib import Path
 from tubearchive.infra.ffmpeg.effects import create_silence_detect_filter
 from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
 from tubearchive.infra.ffmpeg.parsers import (
-    AAC_END_TOLERANCE,
     SilenceSegment,
     parse_silence_segments,
 )
@@ -40,7 +39,7 @@ class SilenceAnalyzer:
 
 
 def silence_trim_bounds(
-    segments: list[SilenceSegment], duration: float, fps: float
+    segments: list[SilenceSegment], duration: float, fps: float, sample_rate: int | None
 ) -> tuple[float, float | None] | None:
     """발음이 걸친 프레임은 양쪽 모두 남긴다. 끝이 None이면 원래 끝까지 유지한다."""
     if not segments:
@@ -54,10 +53,11 @@ def silence_trim_bounds(
         start = math.floor(first.end * fps) / fps
     end = None
     # 고속 촬영에서는 마지막 AAC 패킷이 한 영상 프레임보다 길 수 있다.
+    packet = 1024 / sample_rate + 0.001 if sample_rate and sample_rate > 0 else 0.0
     if (
         not last.sound_resumes
         and 0 < last.start < duration
-        and abs(last.end - duration) <= max(1 / fps, AAC_END_TOLERANCE)
+        and abs(last.end - duration) <= max(1 / fps, packet)
     ):
         cut = math.ceil(last.start * fps) / fps
         if cut < duration:

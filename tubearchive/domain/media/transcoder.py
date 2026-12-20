@@ -680,17 +680,19 @@ class Transcoder:
                     )
                     trim_rate = profile.frame_rate if metadata.is_vfr else None
                     fps = float(Fraction(trim_rate)) if trim_rate else metadata.fps
-                    bounds = silence_trim_bounds(silence_segments, duration, fps)
+                    bounds = silence_trim_bounds(
+                        silence_segments, duration, fps, metadata.audio_sample_rate
+                    )
                     if bounds:
                         start, end = bounds
                         duration = (duration if end is None else end) - start
                         logger.info("Keeping video and audio from %.6fs for %.6fs", start, duration)
-                        build_filters = partial(
-                            build_filters,
-                            total_duration=duration,
-                            trim_bounds=bounds,
-                            trim_frame_rate=trim_rate,
-                        )
+                    build_filters = partial(
+                        build_filters,
+                        total_duration=duration,
+                        trim_bounds=bounds or (0.0, None),
+                        trim_frame_rate=trim_rate,
+                    )
                 except (FFmpegError, ValueError) as e:
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 

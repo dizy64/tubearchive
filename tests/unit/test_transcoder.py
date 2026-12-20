@@ -577,6 +577,7 @@ class TestTranscoderSilenceAnalysis:
         meta.height = 2160
         meta.duration_seconds = 60.0
         meta.fps = 29.97
+        meta.audio_sample_rate = 48000
         meta.is_portrait = False
         meta.is_vfr = False
         meta.device_model = "Nikon Z6III"
@@ -658,13 +659,16 @@ class TestTranscoderSilenceAnalysis:
         assert args["external_audio_start"] == 10
         assert "trim=" not in args["video_filter"] and "trim=" not in args["audio_filter"]
 
-    @pytest.mark.parametrize("fps", [60, 120])
+    @pytest.mark.parametrize(
+        ("fps", "rate", "end"), [(60, 44100, 60.022948), (120, 48000, 60.018666)]
+    )
     def test_trim_keeps_aac_rounding_within_one_packet(
-        self, mock_transcoder, mock_metadata, video_file, fps
+        self, mock_transcoder, mock_metadata, video_file, fps, rate, end
     ) -> None:
         mock_metadata.fps = fps
+        mock_metadata.audio_sample_rate = rate
         mock_transcoder.executor.run_analysis.return_value = (
-            "silence_start: 57\nsilence_end: 60.018666"
+            f"silence_start: 57\nsilence_end: {end}"
         )
         mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
         args = mock_transcoder.executor.build_transcode_command.call_args.kwargs

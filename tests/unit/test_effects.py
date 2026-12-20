@@ -883,8 +883,8 @@ class TestSilenceDetectFilter:
 )
 def test_trim_filters_share_boundaries(start: float, end: float | None, args: str) -> None:
     video, audio = create_trim_filters(start, end)
-    assert video == f"trim={args}" + (",setpts=PTS-STARTPTS" if start else "")
-    assert audio == f"atrim={args}" + (",asetpts=PTS-STARTPTS" if start else "")
+    assert video == f"trim={args}" + (f",setpts=PTS-round({start}/TB)" if start else "")
+    assert audio == f"atrim={args}" + (f",asetpts=PTS-round({start}/TB)" if start else "")
 
 
 class TestParseSilenceSegments:

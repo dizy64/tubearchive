@@ -193,6 +193,7 @@ class TestSilenceRemoval:
         ],
         ids=["middle", "edges-and-short-speech", "short-final-speech", "silent", "delayed-silent"],
     )
+    @pytest.mark.parametrize("denoise", [False, True])
     def test_trim_preserves_sound_positions(
         self,
         tmp_path: Path,
@@ -201,6 +202,7 @@ class TestSilenceRemoval:
         frames: int,
         first_end: float | None,
         second_start: float | None,
+        denoise: bool,
     ) -> None:
         source = tmp_path / "speech.mov"
         subprocess.run(
@@ -234,6 +236,7 @@ class TestSilenceRemoval:
                 target_height=180,
                 fade_duration=0,
                 trim_silence=True,
+                denoise=denoise,
             )
 
         streams = {s["codec_type"]: s for s in probe_video(output)["streams"]}
@@ -254,20 +257,31 @@ class TestSilenceRemoval:
         assert max(t for t in active if t < midpoint) == pytest.approx(first_end, abs=0.01)
         assert min(t for t in active if t > midpoint) == pytest.approx(second_start, abs=0.01)
 
-    @pytest.mark.parametrize("denoise", [False, True])
-    def test_trim_keeps_vfr_flash_and_final_syllable(self, tmp_path: Path, denoise: bool) -> None:
+    @pytest.mark.parametrize(
+        ("denoise", "late_video"), [(False, False), (True, False), (False, True)]
+    )
+    def test_trim_keeps_flash_and_final_syllable(
+        self, tmp_path: Path, denoise: bool, late_video: bool
+    ) -> None:
         """잘라낼 경계에 새 프레임이 없어도 섬광과 소리의 시각 및 마지막 음절을 보존한다."""
         source = tmp_path / "gap.mov"
+        video = (
+            "color=black:s=160x90:d=5.5:r=30,drawbox=color=white:t=fill:enable='gte(t,0.5)'"
+            if late_video
+            else "color=black:s=160x90:d=8:r=30,drawbox=color=white:t=fill:enable='gte(t,3)',"
+            "select='not(between(n,60,74))'"
+        )
         subprocess.run(
             [
                 "ffmpeg",
                 "-v",
                 "error",
+                "-itsoffset",
+                "2.5" if late_video else "0",
                 "-f",
                 "lavfi",
                 "-i",
-                "color=black:s=160x90:d=8:r=30,drawbox=color=white:t=fill:enable='gte(t,3)',"
-                "select='not(between(n,60,74))'",
+                video,
                 "-f",
                 "lavfi",
                 "-i",
@@ -323,7 +337,8 @@ class TestSilenceRemoval:
         second = next(t for t in active if t > 0.5)
         assert flash == pytest.approx(second, abs=0.035)
         assert active[-1] - second == pytest.approx(2.999, abs=0.01)
-        assert float(streams["video"]["duration"]) == pytest.approx(4, abs=0.07)
+        if not late_video:
+            assert float(streams["video"]["duration"]) == pytest.approx(4, abs=0.07)
 
     def test_trim_silence_removes_quiet_parts(
         self, sample_video_with_silence: Path, tmp_path: Path
