@@ -146,7 +146,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - 외부 오디오 replace: `-i video [-ss start -t duration] [-itsoffset offset] -i external -map 0:v:0 -map 1:a:0`
   - 외부 오디오 replace: 외부 오디오가 짧아도 영상 길이를 보존하도록 `apad` + `-shortest` 적용
   - 긴 외부 녹음: 외부 오디오 입력 앞에 `-ss {segment_start} -t {clip_duration}`를 적용해 클립별 구간만 사용
-  - 외부 오디오 mix: `filter_complex`에서 `[0:a:0]volume=...`와 `[1:a:0]`를 `amix=duration=first`로 합성 후 `[a_out]` 매핑
+  - 외부 오디오 mix: 카메라 음성이 먼저 끝나도 외부음이 갑자기 커지지 않도록 카메라 트랙을 영상 길이까지 무음으로 채우고 `amix=duration=longest`로 합성한다. 후속 필터에서 오디오가 짧아져도 마지막 `apad`와 `-shortest`로 영상 길이를 보존한다. 초과 오디오 패킷은 replace와 동일하게 `trim_padded_audio()`로 제거한다.
   - drift correction: 외부 오디오 입력 필터에 `atempo={external_audio_tempo}` 적용
 - `build_concat_command()`: concat 병합 명령 빌드
 - `build_loudness_analysis_command()`: loudnorm 1st pass 분석 명령 빌드 (`-af -vn`)
