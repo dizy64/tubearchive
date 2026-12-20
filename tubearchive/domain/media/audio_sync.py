@@ -10,7 +10,7 @@ import sys
 import uuid
 from array import array
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -46,6 +46,11 @@ class TransientCandidate:
 
     time_seconds: float
     score: float
+
+    @property
+    def confidence(self) -> float:
+        """배경 대비 피크가 10배 이상이면 신뢰도 1로 본다."""
+        return min(1.0, self.score / 10.0)
 
 
 @dataclass(frozen=True)
@@ -159,7 +164,7 @@ def estimate_clap_sync_offset(
 
     reference = reference_candidates[0]
     external = external_candidates[0]
-    confidence = min(1.0, min(reference.score, external.score) / 10.0)
+    confidence = min(reference.confidence, external.confidence)
     return AudioSyncOffset(
         offset_seconds=reference.time_seconds - external.time_seconds,
         confidence=confidence,
@@ -206,17 +211,14 @@ def estimate_clap_sync_with_drift(
         )
 
     confidence = min(
-        1.0,
-        min(
-            reference_start.score,
-            reference_end.score,
-            external_start.score,
-            external_end.score,
-        )
-        / 10.0,
+        reference_start.confidence,
+        reference_end.confidence,
+        external_start.confidence,
+        external_end.confidence,
     )
+    # 오프셋은 속도를 바꾼 뒤 적용하므로 첫 기준음의 시각도 같은 시간축으로 환산한다.
     return AudioSyncDrift(
-        offset_seconds=reference_start.time_seconds - external_start.time_seconds,
+        offset_seconds=reference_start.time_seconds - external_start.time_seconds / tempo_ratio,
         tempo_ratio=tempo_ratio,
         confidence=confidence,
         reference_start_time_seconds=reference_start.time_seconds,
@@ -233,6 +235,7 @@ def extract_mono_pcm_samples(
     sample_rate: int = 1000,
     start_seconds: float | None = None,
     duration_seconds: float | None = None,
+    tempo_ratio: float = 1.0,
 ) -> list[float]:
     """FFmpeg로 media_path의 첫 오디오 스트림을 mono s16le 샘플로 추출한다.
 
@@ -242,6 +245,7 @@ def extract_mono_pcm_samples(
         sample_rate: 출력 샘플레이트 (Hz)
         start_seconds: 추출 시작 위치(초). None이면 처음부터.
         duration_seconds: 추출 길이(초). None이면 끝까지.
+        tempo_ratio: 외부 녹음의 기준음 위치를 확인할 때 적용하는 재생 속도.
 
     Raises:
         AudioSyncError: 추출 실패 또는 타임아웃
@@ -251,9 +255,10 @@ def extract_mono_pcm_samples(
         cmd += ["-ss", str(start_seconds)]
     if duration_seconds is not None:
         cmd += ["-t", str(duration_seconds)]
+    cmd += ["-i", str(media_path)]
+    if tempo_ratio != 1.0:
+        cmd += ["-af", f"atempo={tempo_ratio:.15g}"]
     cmd += [
-        "-i",
-        str(media_path),
         "-vn",
         "-ac",
         "1",
@@ -485,7 +490,31 @@ def calculate_clap_sync_drift(
         ffmpeg_path=ffmpeg_path,
         sample_rate=sample_rate,
     )
-    return estimate_clap_sync_with_drift(reference_samples, external_samples, sample_rate)
+    drift = estimate_clap_sync_with_drift(reference_samples, external_samples, sample_rate)
+    if drift.tempo_ratio == 1.0:
+        return drift
+
+    # atempo의 구간 중첩으로 첫 피크가 계산 위치에서 수십 ms 움직일 수 있다.
+    # 필터 상태를 재현하기 위해 처음부터 첫 피크 직후까지만 같은 속도로 분석한다.
+    expected = drift.external_start_time_seconds / drift.tempo_ratio
+    adjusted = extract_mono_pcm_samples(
+        external_path,
+        ffmpeg_path=ffmpeg_path,
+        sample_rate=sample_rate,
+        duration_seconds=drift.external_start_time_seconds + 0.25,
+        tempo_ratio=drift.tempo_ratio,
+    )
+    candidates = find_transient_candidates(adjusted, sample_rate)
+    peak = min(candidates, key=lambda c: abs(c.time_seconds - expected), default=None)
+    # 기준음 간 최소 간격(250ms)보다 좁은 범위에서 원본만큼 뚜렷한 피크만 채택한다.
+    if (
+        peak is None
+        or abs(peak.time_seconds - expected) > 0.05
+        or peak.confidence < drift.confidence
+    ):
+        logger.warning("No reliable matching peak after atempo, using calculated drift offset")
+        return drift
+    return replace(drift, offset_seconds=drift.reference_start_time_seconds - peak.time_seconds)
 
 
 def _energy_envelope(
@@ -568,7 +597,7 @@ def estimate_segment_by_transient(
     external_abs_time = search_start_sample / sample_rate + best_candidate.time_seconds
     segment_start = max(0.0, external_abs_time - ref_transient.time_seconds)
 
-    confidence = min(1.0, min(ref_transient.score, best_candidate.score) / 10.0)
+    confidence = min(ref_transient.confidence, best_candidate.confidence)
     if confidence < min_confidence:
         raise AudioSyncError(
             f"Transient sync confidence too low: {confidence:.2f} (min={min_confidence:.2f})"

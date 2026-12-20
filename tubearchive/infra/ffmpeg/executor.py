@@ -228,7 +228,7 @@ class FFmpegExecutor:
         # 필터 및 스트림 매핑
         external_filters: list[str] = []
         if external_audio_tempo != 1.0:
-            external_filters.append(f"atempo={external_audio_tempo:g}")
+            external_filters.append(f"atempo={external_audio_tempo:.15g}")
         if mix_audio:
             # FFmpeg 6.1에서 영상과 함께 인코딩할 때 카메라 트랙 끝이 무음으로 잘리지 않도록 한다.
             # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.

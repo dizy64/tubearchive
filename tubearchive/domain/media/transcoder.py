@@ -547,6 +547,12 @@ class Transcoder:
             and external_audio_mode == "mix"
         ):
             settings["mix_gain"] = "fixed"
+        if (
+            resolved_external_audio_path is not None
+            and sync_audio_clap
+            and external_audio_drift_correction
+        ):
+            settings["drift_alignment"] = "after_atempo"
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"

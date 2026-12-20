@@ -380,6 +380,46 @@ def test_mix_keeps_camera_level_after_external_audio_ends(
     assert after == pytest.approx(before, rel=0.05)
 
 
+@pytest.mark.parametrize(
+    ("mode", "pulses"),
+    [("mix", (4.0, 6.04)), ("replace", (2.5, 4.46))],
+)
+def test_drift_aligns_both_pulses_with_manual_offset(
+    tmp_path: Path, mode: str, pulses: tuple[float, float]
+) -> None:
+    """속도가 다른 녹음을 맞춘 뒤 두 기준음에 수동 보정이 한 번씩 적용된다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_pulse_video(tmp_path / "camera.mp4", duration=7.0, pulses=(3.0, 5.0))
+    recording = create_pulse_audio(tmp_path / "mic.wav", duration=7.0, pulses=pulses)
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=recording,
+            external_audio_mode=mode,
+            camera_audio_volume=0,
+            sync_audio_clap=True,
+            external_audio_drift_correction=True,
+            external_audio_offset=0.1,
+        )
+
+    assert_clip_timing(output, expected_frames=210)
+    streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+    rate = 8000
+    pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+    for second in (3, 5):
+        start = next(
+            i for i in range((second - 1) * rate, (second + 1) * rate) if abs(pcm[i]) > 0.1
+        )
+        video_time = start / rate + streams["audio"] - streams["video"]
+        assert video_time == pytest.approx(second + 0.1, abs=0.01)
+
+
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 
