@@ -325,6 +325,34 @@ class TestScheduleUploadIntegration:
         assert output_path.stat().st_size > 0
 
 
+def test_single_upload_requires_configured_denoise_even_without_cli_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tubearchive.app.cli.main import main
+
+    source = create_test_video(
+        tmp_path / "clip.mp4", duration=1, width=320, height=180, audio=False
+    )
+    original = source.read_bytes()
+    config = tmp_path / "config.toml"
+    config.write_text("[general]\ndenoise = true\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "sys.argv", ["tubearchive", str(source), "--config", str(config), "--upload"]
+    )
+    monkeypatch.setattr("tubearchive.app.cli.pipeline.io_utils.TEMP_ROOT", tmp_path / "work")
+    with (
+        patch.dict(os.environ),
+        patch("tubearchive.app.cli.upload.upload_to_youtube") as send,
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    assert error.value.code == 1
+    assert "오디오가 없어 --denoise" in capsys.readouterr().err
+    send.assert_not_called()
+    assert source.read_bytes() == original
+
+
 @pytest.mark.parametrize("option", [None, "--trim-silence", "--bgm", "--watermark"])
 def test_single_upload_without_codec_sends_only_requested_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str | None
