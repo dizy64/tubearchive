@@ -12,7 +12,7 @@ from pathlib import Path
 from tubearchive.app.cli.validators import ValidatedArgs, validate_edit_options
 from tubearchive.app.tui.models import TuiOptionState
 from tubearchive.config import get_default_codec
-from tubearchive.shared.validators import parse_clip_adjust_list
+from tubearchive.shared.validators import parse_clip_adjust_list, validate_bgm_volume
 
 
 def build_validated_args(
@@ -49,6 +49,7 @@ def build_validated_args(
     external_audio_path = _to_path_or_none(state.external_audio_path)
     external_audio_dir = _to_path_or_none(state.external_audio_dir)
     bgm_path = _to_path_or_none(state.bgm_path)
+    validate_bgm_volume(state.bgm_volume)
     lut_path = _to_path_or_none(state.lut_path)
     template_intro = _to_path_or_none(state.template_intro)
     template_outro = _to_path_or_none(state.template_outro)

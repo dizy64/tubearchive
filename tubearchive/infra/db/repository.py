@@ -373,7 +373,12 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
 
     @transactional
     def mark_completed(
-        self, job_id: int, output_path: Path, *, require_current: bool = False
+        self,
+        job_id: int,
+        output_path: Path,
+        *,
+        require_current: bool = False,
+        temp_file_state: str | None = None,
     ) -> None:
         """인코딩 결과는 해당 경로에서 처리 중일 때만 확정한다. 원본 복사는 바로 완료한다."""
         path = str(output_path)
@@ -381,12 +386,13 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             """
             UPDATE transcoding_jobs
             SET status = ?, progress_percent = 100,
-                temp_file_path = ?, completed_at = ?
+                temp_file_path = ?, temp_file_state = ?, completed_at = ?
             WHERE id = ? AND (? = 0 OR (status = ? AND temp_file_path = ?))
             """,
             (
                 JobStatus.COMPLETED.value,
                 path,
+                temp_file_state,
                 datetime.now().isoformat(),
                 job_id,
                 require_current,
@@ -592,6 +598,7 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
             id=row["id"],
             video_id=row["video_id"],
             temp_file_path=Path(row["temp_file_path"]) if row["temp_file_path"] else None,
+            temp_file_state=row["temp_file_state"] if "temp_file_state" in row.keys() else None,  # noqa: SIM118 - SQLite Row는 값을 비교한다
             status=JobStatus(row["status"]),
             progress_percent=row["progress_percent"],
             started_at=(datetime.fromisoformat(row["started_at"]) if row["started_at"] else None),

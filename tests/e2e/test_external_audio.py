@@ -140,8 +140,15 @@ def assert_clip_timing(path: Path, expected_frames: int) -> None:
     assert abs(ends["audio"] - ends["video"]) < 0.025
 
 
-def create_pulse_video(path: Path, *, duration: float, pulses: tuple[float, ...]) -> Path:
-    """긴 외부 녹음 매칭 테스트용 pulse 오디오 포함 영상 생성."""
+def create_pulse_video(
+    path: Path,
+    *,
+    duration: float,
+    pulses: tuple[float, ...],
+    audio_delay: float = 0.0,
+    multitrack: bool = False,
+) -> Path:
+    """기준음이 있는 카메라 테스트 영상을 생성한다."""
     audio_path = path.with_suffix(".wav")
     create_pulse_audio(audio_path, duration=duration, pulses=pulses)
     cmd = [
@@ -151,8 +158,17 @@ def create_pulse_video(path: Path, *, duration: float, pulses: tuple[float, ...]
         "lavfi",
         "-i",
         f"testsrc=duration={duration}:size=320x240:rate=30",
+        "-itsoffset",
+        str(audio_delay),
         "-i",
         str(audio_path),
+    ]
+    if multitrack:
+        # 기본 트랙이 무음이어도 시작 시각과 클랩은 모두 첫 트랙에서 얻어야 한다.
+        cmd += ["-f", "lavfi", "-i", f"anullsrc=d={duration}"]
+        cmd += ["-map", "0:v", "-map", "1:a", "-map", "2:a"]
+        cmd += ["-disposition:a:0", "0", "-disposition:a:1", "default"]
+    cmd += [
         "-c:v",
         "libx264",
         "-pix_fmt",
@@ -292,6 +308,61 @@ def test_resume_after_recorder_file_replaced(tmp_path: Path, use_directory: bool
 
 
 @pytest.mark.parametrize(
+    ("mode", "has_audio", "offset", "segment_start", "first_pulse"),
+    [
+        ("replace", True, -0.5, None, 0.5),
+        ("replace", True, 0.0, None, 0.1),
+        ("replace", True, 0.5, None, 0.6),
+        ("replace", True, -0.5, 1.0, 0.5),
+        ("replace", False, -0.5, None, 0.5),
+        ("mix", False, -0.5, None, 0.5),
+    ],
+)
+def test_replace_offset_keeps_video_timeline(
+    tmp_path: Path,
+    mode: str,
+    has_audio: bool,
+    offset: float,
+    segment_start: float | None,
+    first_pulse: float,
+) -> None:
+    """영상을 밀지 않고 화면 시작 전의 기준음과 선택 구간 밖의 소리를 제외한다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_test_video(
+        tmp_path / "clip.mp4", width=320, height=240, duration=3.0, audio=has_audio
+    )
+    # 1초부터 4초까지 선택한 경우 4.1초의 소리가 앞당겨져 들어오면 안 된다.
+    pulses = (0.1, 1.0) if segment_start is None else (1.1, 2.0, 4.1)
+    external = create_pulse_audio(tmp_path / "mic.wav", duration=4.5, pulses=pulses)
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=external,
+            external_audio_mode=mode,
+            external_audio_offset=offset,
+            external_audio_start=segment_start,
+            external_audio_duration=3.0 if segment_start is not None else None,
+        )
+
+    assert_clip_timing(output, expected_frames=90)
+    info = probe_video(output)
+    starts = {s["codec_type"]: float(s["start_time"]) for s in info["streams"]}
+    assert starts["video"] < 0.1
+    assert float(info["format"]["duration"]) == pytest.approx(3.0, abs=0.1)
+    rate = 8000
+    pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+    first = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.1)
+    assert first / rate + starts["audio"] - starts["video"] == pytest.approx(first_pulse, abs=0.01)
+    assert max(map(abs, pcm[2 * rate :])) < 0.01
+
+
+@pytest.mark.parametrize(
     ("offset", "segment_start", "clap", "expected_gap"),
     [
         (-0.3, None, False, 0.2),
@@ -381,18 +452,53 @@ def test_mix_keeps_camera_level_after_external_audio_ends(
 
 
 @pytest.mark.parametrize(
+    ("mode", "multitrack"), [("replace", False), ("mix", False), ("replace", True)]
+)
+def test_clap_sync_uses_camera_playback_time(tmp_path: Path, mode: str, multitrack: bool) -> None:
+    """카메라 오디오가 늦게 시작해도 기준음은 영상 시작 후 1.4초에 재생된다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_pulse_video(
+        tmp_path / "camera.mp4", duration=3.0, pulses=(1.0,), audio_delay=0.4, multitrack=multitrack
+    )
+    recording = create_pulse_audio(tmp_path / "mic.wav", duration=3.0, pulses=(1.0,))
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=recording,
+            external_audio_mode=mode,
+            camera_audio_volume=0,
+            sync_audio_clap=True,
+        )
+
+    assert_clip_timing(output, expected_frames=90)
+    streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+    pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+    start = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.1)
+    assert start / 8000 + streams["audio"] - streams["video"] == pytest.approx(1.4, abs=0.01)
+
+
+@pytest.mark.parametrize("audio_delay", [0.0, 0.4])
+@pytest.mark.parametrize(
     ("mode", "pulses"),
     [("mix", (4.0, 6.04)), ("replace", (2.5, 4.46))],
 )
 def test_drift_aligns_both_pulses_with_manual_offset(
-    tmp_path: Path, mode: str, pulses: tuple[float, float]
+    tmp_path: Path, mode: str, pulses: tuple[float, float], audio_delay: float
 ) -> None:
     """속도가 다른 녹음을 맞춘 뒤 두 기준음에 수동 보정이 한 번씩 적용된다."""
     from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
     from tubearchive.domain.media.scanner import scan_videos
     from tubearchive.domain.media.transcoder import Transcoder
 
-    video = create_pulse_video(tmp_path / "camera.mp4", duration=7.0, pulses=(3.0, 5.0))
+    video = create_pulse_video(
+        tmp_path / "camera.mp4", duration=7.0, pulses=(3.0, 5.0), audio_delay=audio_delay
+    )
     recording = create_pulse_audio(tmp_path / "mic.wav", duration=7.0, pulses=pulses)
     with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
         output, _, _ = worker.transcode_video(
@@ -417,11 +523,52 @@ def test_drift_aligns_both_pulses_with_manual_offset(
             i for i in range((second - 1) * rate, (second + 1) * rate) if abs(pcm[i]) > 0.1
         )
         video_time = start / rate + streams["audio"] - streams["video"]
-        assert video_time == pytest.approx(second + 0.1, abs=0.01)
+        assert video_time == pytest.approx(second + audio_delay + 0.1, abs=0.01)
 
 
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
+
+    @pytest.mark.parametrize(("source", "parallel"), [("file", 1), ("directory", 2), ("long", 2)])
+    def test_external_audio_preserves_template_sounds(
+        self,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        source: str,
+        parallel: int,
+    ) -> None:
+        """최종 영상에서 본편만 외부 녹음으로 교체되고 양쪽 템플릿의 원음은 남는다."""
+
+        def clip(name: str, frequency: int) -> Path:
+            audio = create_external_wav(e2e_video_dir / f"{name}.wav", frequency=frequency)
+            return create_video_from_audio_segment(
+                e2e_video_dir / f"{name}.mp4",
+                audio,
+                source_start=0.0,
+                duration=1.0,
+                creation_time_utc=datetime(2026, 1, 1),
+            )
+
+        recording = create_external_wav(e2e_output_dir / "recorder.wav", frequency=880)
+        args = make_pipeline_args(
+            [clip("body", 660)],
+            e2e_output_dir / "output.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            template_intro=clip("intro", 440),
+            template_outro=clip("outro", 550),
+            external_audio_path=None if source == "directory" else recording,
+            external_audio_dir=e2e_output_dir if source == "directory" else None,
+            external_audio_scope="long" if source == "long" else "single",
+            parallel=parallel,
+        )
+
+        output = run_pipeline(args)
+
+        frequencies = [measure_audio(output, start=i + 0.35, duration=0.3)[0] for i in range(3)]
+        assert frequencies == pytest.approx([440, 880, 550], abs=5)
 
     def test_external_audio_replace_pipeline(
         self,
@@ -595,6 +742,37 @@ class TestExternalAudio:
             assert tail_rms == pytest.approx(mixed_rms, rel=0.05)
         else:
             assert tail_rms < 1
+
+    def test_long_recording_keeps_camera_audio_delay(
+        self,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """PCM으로 매칭한 긴 녹음도 카메라 트랙의 시작 지연을 반영한다."""
+        from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+
+        clip = create_pulse_video(
+            e2e_video_dir / "camera.mp4", duration=3, pulses=(1.0, 2.0), audio_delay=0.4
+        )
+        recording = create_pulse_audio(e2e_output_dir / "long.wav", duration=6, pulses=(2.0, 3.0))
+        args = make_pipeline_args(
+            [clip],
+            e2e_output_dir / "matched.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            external_audio_path=recording,
+            external_audio_scope="long",
+            external_audio_mode="replace",
+            fade_duration=0,
+            external_audio_min_confidence=0.5,
+        )
+        output = run_pipeline(args)
+        streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
+        pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+        start = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.1)
+        assert start / 8000 + streams["audio"] - streams["video"] == pytest.approx(1.4, abs=0.03)
 
     def test_external_audio_long_scope_matches_segments_pipeline(
         self,

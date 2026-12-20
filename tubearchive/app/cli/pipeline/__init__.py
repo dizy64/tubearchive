@@ -595,8 +595,12 @@ def _run_transcoding(
     context: PipelineContext,
 ) -> list[TranscodeResult]:
     """입력 조립 결과로 옵션을 만들고 복사·순차·병렬 실행 중 하나를 선택한다."""
+    templates = (assembly.template_intro_file, assembly.template_outro_file)
     transcode_opts = _build_transcode_options(
-        validated_args, assembly.fade_map, assembly.external_audio_segments
+        validated_args,
+        assembly.fade_map,
+        assembly.external_audio_segments,
+        template_paths=frozenset(clip.path for clip in templates if clip is not None),
     )
 
     if _single_processed_upload(validated_args, len(assembly.main_video_files)):

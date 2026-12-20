@@ -156,6 +156,12 @@ class TestBGMFilter:
         )
         assert "volume=1.0" in filter_max
 
+    @pytest.mark.parametrize("volume", [-1.0, 1.01, float("nan"), float("inf")])
+    def test_bgm_filter_invalid_volume_raises(self, volume: float) -> None:
+        """고정 가중치를 계산하기 전에 유효 범위를 벗어난 볼륨을 거부한다."""
+        with pytest.raises(ValueError, match="BGM volume"):
+            create_bgm_filter(1.0, 2.0, bgm_volume=volume)
+
     def test_bgm_filter_zero_duration_raises(self) -> None:
         """bgm_duration=0일 때 ValueError 발생."""
         with pytest.raises(ValueError, match="BGM duration must be > 0"):
@@ -195,6 +201,7 @@ class TestBGMFilter:
             has_audio=False,
         )
         assert "[1:a]" in filter_str
+        assert "volume=0.3" in filter_str
         assert "[a_out]" in filter_str
         assert "amix" not in filter_str
         assert "[0:a]" not in filter_str
@@ -214,14 +221,17 @@ class TestBGMFilter:
         assert "[a_out]" in filter_str
 
     def test_bgm_filter_amix_weights(self) -> None:
-        """amix weights 파라미터 확인."""
+        """BGM에만 상대 볼륨을 적용한 뒤 두 입력에 같은 고정 가중치를 쓴다."""
         filter_str = create_bgm_filter(
             bgm_duration=60.0,
             video_duration=60.0,
-            bgm_volume=0.3,
+            bgm_volume=0.25,
             bgm_loop=False,
         )
-        assert "weights=1 0.3" in filter_str
+        assert filter_str.count("volume=") == 1
+        assert "volume=0.25" in filter_str
+        assert "weights=0.8 0.8" in filter_str
+        assert "normalize=0" in filter_str
 
     def test_bgm_filter_short_video_fade(self) -> None:
         """짧은 영상(2초)에서 fade_out 적용."""

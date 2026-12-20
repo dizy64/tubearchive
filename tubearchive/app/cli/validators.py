@@ -58,6 +58,7 @@ from tubearchive.shared.validators import (
     ValidationError,
     parse_clip_adjust_list,
     parse_finite_float,
+    validate_bgm_volume,
 )
 
 logger = logging.getLogger(__name__)
@@ -648,14 +649,13 @@ def validate_args(
 
     bgm_volume_arg = getattr(args, "bgm_volume", None)
     if bgm_volume_arg is not None:
-        if not (0.0 <= bgm_volume_arg <= 1.0):
-            raise ValueError(f"BGM volume must be in range [0.0, 1.0], got: {bgm_volume_arg}")
         bgm_volume = bgm_volume_arg
     else:
         # 환경변수/설정파일에서 기본값, 없으면 0.2
         env_bgm_volume = get_default_bgm_volume()
         bgm_volume = env_bgm_volume if env_bgm_volume is not None else 0.2
 
+    validate_bgm_volume(bgm_volume)
     bgm_loop_arg = getattr(args, "bgm_loop", False)
     bgm_loop = bgm_loop_arg or ("bgm_loop" not in disabled and get_default_bgm_loop())
 

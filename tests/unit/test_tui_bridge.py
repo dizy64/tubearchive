@@ -204,6 +204,13 @@ def test_build_bgm_options() -> None:
     assert result.bgm_loop is True
 
 
+@pytest.mark.parametrize("volume", [-0.1, 1.5, float("nan"), float("inf")])
+def test_build_rejects_invalid_bgm_volume(volume: float) -> None:
+    state = TuiOptionState(bgm_path="/tmp/bgm.mp3", bgm_volume=volume)
+    with pytest.raises(ValueError, match="BGM volume"):
+        build_validated_args([Path("/tmp/video.mp4")], state)
+
+
 def test_build_bgm_empty_path() -> None:
     """BGM 경로가 빈 문자열이면 None으로 변환된다."""
     targets = [Path("/tmp/test")]

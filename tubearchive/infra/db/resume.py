@@ -6,6 +6,7 @@
 
 import logging
 import sqlite3
+import stat
 from pathlib import Path
 from warnings import deprecated
 
@@ -13,6 +14,14 @@ from tubearchive.domain.models.job import JobStatus, TranscodingJob
 from tubearchive.infra.db.repository import TranscodingJobRepository
 
 logger = logging.getLogger(__name__)
+
+
+def completed_file_state(path: Path) -> str:
+    """의도적으로 짧게 편집한 결과도 재사용할 수 있도록 완료본 자체의 상태를 비교한다."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        raise OSError(f"정상적인 변환 파일이 아닙니다: {path}")
+    return f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
 class ResumeManager:
@@ -42,12 +51,20 @@ class ResumeManager:
         if job.temp_file_path is None or job.temp_file_path == path:
             return None
 
-        if job.temp_file_path.is_file():
-            return job.temp_file_path, job.id
+        try:
+            state = completed_file_state(job.temp_file_path)
+        except FileNotFoundError:
+            logger.info("Completed but temp file gone, marking as merged: %s", path)
+            self.job_repo.mark_merged_results([(job.id, job.temp_file_path)])
+            return None
+        except OSError as exc:
+            logger.warning("임시 파일을 확인할 수 없어 다시 변환합니다: %s", exc)
+            return None
 
-        logger.info("Completed but temp file gone, marking as merged: %s", path)
-        self.job_repo.mark_merged_results([(job.id, job.temp_file_path)])
-        return None
+        if state != job.temp_file_state:
+            logger.info("완료 당시의 임시 파일 상태와 달라 다시 변환합니다: %s", path)
+            return None
+        return job.temp_file_path, job.id
 
     def record_preparation_failure(self, video_id: int, error: Exception) -> None:
         """출력 경로를 정하기 전에 실패한 작업도 재개 정책에 따라 기록한다."""

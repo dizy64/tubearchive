@@ -259,7 +259,9 @@ def extract_mono_pcm_samples(
     if tempo_ratio != 1.0:
         cmd += ["-af", f"atempo={tempo_ratio:.15g}"]
     cmd += [
-        "-vn",
+        # 기본 트랙이 달라도 시작 시각 감지와 믹싱에 쓰는 첫 오디오를 분석한다.
+        "-map",
+        "0:a:0",
         "-ac",
         "1",
         "-ar",

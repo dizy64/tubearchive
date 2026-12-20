@@ -46,6 +46,7 @@ class TranscodingJob:
         started_at: 작업 시작 시각
         completed_at: 작업 완료 시각
         error_message: 실패 시 에러 메시지
+        temp_file_state: 변환 완료 시점의 임시 파일 상태 (원본 복사·미기록은 None)
     """
 
     id: int | None
@@ -56,6 +57,7 @@ class TranscodingJob:
     started_at: datetime | None
     completed_at: datetime | None
     error_message: str | None
+    temp_file_state: str | None = None
 
     def __post_init__(self) -> None:
         """검증."""
