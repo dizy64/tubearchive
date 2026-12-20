@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-labelledby="title desc">
+  <title id="title">TubeArchive</title>
+  <desc id="desc">A bear-head silhouette cut into timeline tracks and clips, with an editing playhead between the ears.</desc>
+  <rect width="96" height="96" rx="22" fill="#2F2520"/>
+  <rect x="0.5" y="0.5" width="95" height="95" rx="21.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.1"/>
+  <g fill="#F2E8DB">
+    <circle cx="24" cy="33" r="9.5"/>
+    <circle cx="72" cy="33" r="9.5"/>
+    <rect x="14" y="34" width="68" height="46" rx="16"/>
+  </g>
+  <g fill="#2F2520">
+    <rect x="12" y="55.5" width="72" height="3.5"/>
+    <rect x="65" y="57" width="3.5" height="25"/>
+    <rect x="45" y="26" width="6" height="56"/>
+  </g>
+  <g fill="#E9A45B">
+    <path d="M43 15.5a1.5 1.5 0 0 1 1.5-1.5h7a1.5 1.5 0 0 1 1.5 1.5v6.2l-5 5-5-5z"/>
+    <rect x="47" y="25" width="2" height="57" rx="1"/>
+  </g>
+</svg>
