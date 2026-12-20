@@ -540,13 +540,13 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
-        # 녹음이 먼저 끝나는지는 파일명으로 판단할 수 없어 고정 가중치로 믹싱한 결과만 재사용한다.
-        if (
-            resolved_external_audio_path is not None
-            and metadata.has_audio
-            and external_audio_mode == "mix"
-        ):
-            settings["mix_gain"] = "fixed"
+        if resolved_external_audio_path is not None:
+            # 파일명만으로 녹음이 먼저 끝나는지 알 수 없어 고정 가중치로 믹싱한 결과만 재사용한다.
+            if metadata.has_audio and external_audio_mode == "mix":
+                settings["mix_gain"] = "fixed"
+            elif external_audio_offset < 0 or sync_audio_clap:
+                # 재개 판단 시점에는 자동 싱크를 합산한 오프셋이 음수인지 알 수 없다.
+                settings["replace_offset"] = "trim"
         if (
             resolved_external_audio_path is not None
             and sync_audio_clap

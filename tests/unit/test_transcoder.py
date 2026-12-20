@@ -929,14 +929,17 @@ class TestTranscoderFallback:
         [
             ("mix", -0.3, "off", True, True),
             ("mix", 0.0, "clap", True, True),
+            ("replace", -0.3, "off", True, True),
+            ("replace", 0.0, "off", True, False),
             ("replace", 0.3, "off", True, False),
             ("mix", 0.0, "off", True, True),
+            ("mix", -0.3, "off", False, True),
             ("mix", 0.3, "off", False, False),
             ("replace", 0.0, "drift", True, True),
-            ("replace", 0.0, "clap", True, False),
+            ("replace", 0.0, "clap", True, True),
         ],
     )
-    def test_resume_reencodes_legacy_mixes_and_drift(
+    def test_resume_reencodes_legacy_external_audio(
         self,
         tmp_path: Path,
         mock_transcoder: MagicMock,
@@ -948,7 +951,7 @@ class TestTranscoderFallback:
         has_audio: bool,
         reencode: bool,
     ) -> None:
-        """믹싱 음량이나 드리프트 보정이 달라지는 이전 완료본만 다시 변환한다."""
+        """믹싱 음량이나 외부음의 속도·시작 시각 보정이 달라질 수 있는 완료본만 다시 변환한다."""
         from tubearchive.domain.media.audio_sync import AudioSyncDrift, AudioSyncOffset
 
         recording = tmp_path / "concert.wav"
@@ -965,7 +968,8 @@ class TestTranscoderFallback:
 
         def legacy_settings(settings: dict[str, object]) -> str:
             # 0.11.3은 믹싱 오프셋 보정 여부만 구분한다.
-            legacy = {k: v for k, v in settings.items() if k not in {"mix_gain", "drift_alignment"}}
+            new_keys = {"mix_gain", "drift_alignment", "replace_offset"}
+            legacy = {k: v for k, v in settings.items() if k not in new_keys}
             if mode == "mix" and has_audio and (offset or sync != "off"):
                 legacy["mix_offset"] = "samples"
             return json.dumps(legacy)

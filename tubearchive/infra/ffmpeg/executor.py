@@ -194,8 +194,10 @@ class FFmpegExecutor:
             if external_audio_duration is not None:
                 duration = max(0.0, external_audio_duration - seek)
                 cmd.extend(["-t", f"{duration:.15g}"])
-            if external_audio_offset and not mix_audio:
-                cmd.extend(["-itsoffset", f"{external_audio_offset:.15g}"])
+            if external_audio_offset > 0 and not mix_audio:
+                # -itsoffset은 1e-06 같은 지수 표기를 시간으로 해석하지 못한다.
+                seconds = f"{external_audio_offset:.6f}".rstrip("0").rstrip(".")
+                cmd.extend(["-itsoffset", seconds])
             cmd.extend(["-i", str(external_audio_path)])
 
         # 오디오 스트림이 없으면 lavfi 무음 입력 추가 (concat 호환성)
@@ -229,6 +231,11 @@ class FFmpegExecutor:
         external_filters: list[str] = []
         if external_audio_tempo != 1.0:
             external_filters.append(f"atempo={external_audio_tempo:.15g}")
+        # 음수 입력 시각은 -avoid_negative_ts가 영상까지 뒤로 민다. 속도 보정 후 앞부분을 잘라낸다.
+        if external_audio_offset < 0:
+            external_filters.extend(
+                [f"atrim=start={-external_audio_offset:.6f}", "asetpts=PTS-STARTPTS"]
+            )
         if mix_audio:
             # FFmpeg 6.1에서 영상과 함께 인코딩할 때 카메라 트랙 끝이 무음으로 잘리지 않도록 한다.
             # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.
@@ -241,13 +248,9 @@ class FFmpegExecutor:
             )
             if audio_filter:
                 mixed_audio_chain = f"{mixed_audio_chain},{audio_filter}"
-            # amix는 두 번째 입력의 시작 시각을 무시한다. 구간 선택과 속도 보정 후 샘플을 이동한다.
+            # amix는 두 번째 입력의 시작 시각을 무시하므로 지연 시간만큼 무음을 넣는다.
             if external_audio_offset > 0:
                 external_filters.append(f"adelay={external_audio_offset * 1000:.15g}:all=1")
-            elif external_audio_offset < 0:
-                external_filters.extend(
-                    [f"atrim=start={-external_audio_offset:.6f}", "asetpts=PTS-STARTPTS"]
-                )
             external_audio_chain = ",".join(external_filters) or "anull"
             # 무음 제거 등으로 합성 결과가 짧아져도 영상이 잘리지 않게 한다.
             mix_audio_filter = (

@@ -145,7 +145,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 **infra/ffmpeg/executor.py**: FFmpeg 명령 실행 및 진행률 추적
 - `FFmpegExecutor`: 명령 빌드(`build_*`) 및 실행(`run`, `run_analysis`) 오케스트레이터
 - `build_transcode_command()`: 트랜스코딩 명령 빌드
-  - 외부 오디오 replace: `-i video [-ss start -t duration] [-itsoffset offset] -i external -map 0:v:0 -map 1:a:0`
+  - 외부 오디오 replace: `-i video [-ss start -t duration] -i external -map 0:v:0 -map 1:a:0`. 양수 오프셋만 외부 입력 앞에 `-itsoffset`으로 지정한다. 음수는 속도 보정 후 `atrim`과 `asetpts`로 영상 시작 전의 소리를 제거하고 시작 시각을 0으로 맞춘다.
   - 외부 오디오 replace: 외부 오디오가 짧아도 영상 길이를 보존하도록 `apad` + `-shortest` 적용
   - 긴 외부 녹음: 외부 오디오 입력 앞에 `-ss {segment_start} -t {clip_duration}`를 적용해 클립별 구간만 사용
   - 외부 오디오 mix: 구간 선택과 속도 보정 후 외부음만 이동한다. 양수는 `adelay`로 모든 채널 앞에 무음을 넣고 음수는 `atrim`과 `asetpts`로 앞부분을 자른 뒤 시작 시각을 0으로 맞춘다. 카메라 오디오가 없으면 replace 경로를 쓴다.
