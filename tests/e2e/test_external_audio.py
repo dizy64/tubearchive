@@ -126,6 +126,12 @@ def measure_audio(
     return crossings / (2 * analyzed_duration), rms
 
 
+def estimate_audio_frequency(path: Path) -> float:
+    """외부 녹음이 교체되었는지 비교할 때 출력 주파수를 추정한다."""
+    frequency, _ = measure_audio(path)
+    return frequency
+
+
 def assert_clip_timing(path: Path, expected_frames: int) -> None:
     """영상 프레임을 보존하고 두 스트림이 AAC 한 패킷 이내에 끝나는지 확인한다."""
     streams = {s["codec_type"]: s for s in probe_video(path)["streams"]}
@@ -316,8 +322,7 @@ class TestExternalAudio:
         assert result_path.stat().st_size > 0
         assert get_audio_stream_count(result_path) >= 1
         assert abs(get_video_duration(result_path) - 2.0) < 1.0
-        frequency, _ = measure_audio(result_path)
-        assert frequency > 700.0
+        assert estimate_audio_frequency(result_path) > 700.0
 
     def test_external_audio_shorter_than_video_preserves_video_duration(
         self,
