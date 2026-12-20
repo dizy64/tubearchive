@@ -15,6 +15,7 @@ from tubearchive.config import (
     get_default_archive_destination,
     get_default_archive_policy,
     get_default_auto_lut,
+    get_default_auto_portrait,
     get_default_auto_white_balance,
     get_default_backup_include_originals,
     get_default_backup_remote,
@@ -30,6 +31,7 @@ from tubearchive.config import (
     get_default_notify,
     get_default_output_dir,
     get_default_parallel,
+    get_default_portrait_background,
     get_default_stabilize,
     get_default_stabilize_crop,
     get_default_stabilize_strength,
@@ -171,6 +173,8 @@ class ValidatedArgs:
     # 일반 처리에서는 정규화와 페이드가 기본으로 켜져 있어 명시한 경우만 구분한다.
     normalize_audio_requested: bool = False
     fade_requested: bool = False
+    portrait_background: str = "blur"
+    auto_portrait: bool = False
 
 
 class PresetError(ValueError):
@@ -194,6 +198,8 @@ def direct_upload_if_single(args: ValidatedArgs) -> bool:
         or args.bgm_path is not None
         or args.normalize_audio_requested
         or args.fade_requested
+        or args.auto_portrait
+        or args.portrait_background != "blur"
         or args.denoise
         or args.video_denoise
         or args.stabilize
@@ -818,7 +824,11 @@ def validate_args(
 
     hooks_config = hooks if hooks is not None else HooksConfig()
 
+    auto_portrait = getattr(args, "auto_portrait", None)
     validated = ValidatedArgs(
+        auto_portrait=get_default_auto_portrait() if auto_portrait is None else auto_portrait,
+        portrait_background=getattr(args, "portrait_background", None)
+        or get_default_portrait_background(),
         targets=targets,
         output=output,
         output_dir=output_dir,

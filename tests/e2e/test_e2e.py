@@ -313,6 +313,38 @@ class TestResumeAndRerun:
 class TestMixedInputs:
     """다양한 입력 조합 테스트."""
 
+    @pytest.mark.parametrize("mixed", [False, True])
+    def test_auto_portrait_merge(
+        self,
+        mixed: bool,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+        create_test_video(e2e_video_dir / "first.mov", width=180, height=320, duration=0.6)
+        width, height = (320, 180) if mixed else (180, 320)
+        create_test_video(
+            e2e_video_dir / "second.mov", width=width, height=height, duration=0.6, audio=False
+        )
+        result = run_pipeline(
+            ValidatedArgs(
+                targets=[e2e_video_dir],
+                output=e2e_output_dir / "auto.mp4",
+                output_dir=None,
+                no_resume=False,
+                keep_temp=False,
+                dry_run=False,
+                auto_portrait=True,
+                portrait_background="white",
+                parallel=1 if mixed else 2,
+                fade_duration=0,
+            )
+        )
+        stream = next(s for s in probe_video(result)["streams"] if s["codec_type"] == "video")
+        assert (stream["width"], stream["height"]) == ((3840, 2160) if mixed else (2160, 3840))
+
     def test_mixed_landscape_portrait_merge(
         self,
         mixed_videos: Path,

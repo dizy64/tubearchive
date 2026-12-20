@@ -63,12 +63,16 @@ def test_keeps_all_legacy_parser_defaults() -> None:
     baseline = Path(__file__).parents[1] / "fixtures" / "cli-defaults-0.6.3.json"
     expected = json.loads(baseline.read_text(encoding="utf-8"))
     actual = vars(create_parser().parse_args([]))
+    assert actual.pop("auto_portrait") is None
+    assert actual.pop("portrait_background") is None
     assert actual.pop("codec") is None
     assert actual.pop("progress") is None
     assert actual.pop("audio_master") is None
     assert actual.pop("audio_master_manifest") is None
     assert actual == expected
     normal = _validate([])
+    assert normal.auto_portrait is False
+    assert normal.portrait_background == "blur"
     assert normal.normalize_audio is True
     assert normal.fade_duration == 0.5
 

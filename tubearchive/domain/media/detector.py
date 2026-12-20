@@ -437,12 +437,12 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
             if math.isfinite(offset) and 0 < offset < 1e9:
                 video_start_offset = offset
 
-    # 회전 메타데이터 확인
-    rotation = int(video_stream.get("tags", {}).get("rotate", "0"))
-    is_rotated_vertical = rotation in (90, 270)
-
-    # 세로 영상 감지
-    is_portrait = is_rotated_vertical or (width < height)
+    # 표시 행렬이 이전 rotate 태그보다 우선한다. DB와 복사 판정에는 원본 크기를 유지한다.
+    rotation = next(
+        (item["rotation"] for item in video_stream.get("side_data_list", []) if "rotation" in item),
+        video_stream.get("tags", {}).get("rotate", "0"),
+    )
+    is_portrait = width > height if int(rotation) % 180 == 90 else width < height
 
     # 기기 모델 감지
     device_model = _extract_device_model(probe_data, video_path)

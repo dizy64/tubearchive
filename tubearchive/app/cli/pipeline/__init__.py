@@ -72,6 +72,7 @@ from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import PresetError, ValidatedArgs, direct_upload_if_single
 from tubearchive.config import HooksConfig
 from tubearchive.domain.media.audio_sync import ExternalAudioSegment
+from tubearchive.domain.media.detector import detect_metadata
 from tubearchive.domain.media.grouper import (
     FileSequenceGroup,
     compute_fade_map,
@@ -639,6 +640,16 @@ def _run_transcoding(
             no_resume=transcode_opts.no_resume,
         )
     logger.debug("Skip not eligible: %s", skip_reason)
+    if validated_args.auto_portrait:
+        # 템플릿도 같은 해상도로 병합해야 한다. 스킵 판정에서 읽은 정보는 재사용한다.
+        for clip in assembly.video_files:
+            if clip.path not in metadata_cache:
+                metadata_cache[clip.path] = detect_metadata(clip.path)
+            if not metadata_cache[clip.path].is_portrait:
+                break
+        else:
+            transcode_opts = replace(transcode_opts, vertical_output=True)
+            logger.info("모든 입력이 세로 영상이므로 2160x3840으로 출력합니다.")
     if parallel > 1:
         logger.info(f"Starting parallel transcoding (workers: {parallel})...")
         return _transcode_parallel(

@@ -42,6 +42,9 @@ ENV_YOUTUBE_CLIENT_SECRETS = "TUBEARCHIVE_YOUTUBE_CLIENT_SECRETS"
 ENV_YOUTUBE_TOKEN = "TUBEARCHIVE_YOUTUBE_TOKEN"
 ENV_YOUTUBE_PLAYLIST = "TUBEARCHIVE_YOUTUBE_PLAYLIST"
 ENV_UPLOAD_CHUNK_MB = "TUBEARCHIVE_UPLOAD_CHUNK_MB"
+PORTRAIT_BACKGROUNDS = ("blur", "black", "white")
+ENV_PORTRAIT_BACKGROUND = "TUBEARCHIVE_PORTRAIT_BACKGROUND"
+ENV_AUTO_PORTRAIT = "TUBEARCHIVE_AUTO_PORTRAIT"
 ENV_DENOISE = "TUBEARCHIVE_DENOISE"
 ENV_DENOISE_LEVEL = "TUBEARCHIVE_DENOISE_LEVEL"
 ENV_NORMALIZE_AUDIO = "TUBEARCHIVE_NORMALIZE_AUDIO"
@@ -193,6 +196,15 @@ class GeneralConfig:
         None, ENV_PARALLEL, fallback=1, env_check=_valid_workers, pcm=_valid_workers
     )
     db_path: str | None = _setting(None, ENV_DB_PATH)
+    portrait_background: str | None = _setting(
+        None,
+        ENV_PORTRAIT_BACKGROUND,
+        choices=PORTRAIT_BACKGROUNDS,
+        fallback="blur",
+        strict_choices=True,
+        pcm=True,
+    )
+    auto_portrait: bool | None = _setting(None, ENV_AUTO_PORTRAIT, fallback=False, pcm=True)
     denoise: bool | None = _setting(None, ENV_DENOISE, fallback=False, pcm=True)
     denoise_level: str | None = _setting(None, ENV_DENOISE_LEVEL, choices=_LEVELS, pcm=True)
     normalize_audio: bool | None = _setting(None, ENV_NORMALIZE_AUDIO, fallback=True, pcm=True)
@@ -735,6 +747,8 @@ class ConfigDefaults[T]:
 get_default_output_dir = ConfigDefaults[Path | None].bind(GeneralConfig, "output_dir")
 get_default_codec = ConfigDefaults[str | None].bind(GeneralConfig, "codec")
 get_default_parallel = ConfigDefaults[int].bind(GeneralConfig, "parallel")
+get_default_portrait_background = ConfigDefaults[str].bind(GeneralConfig, "portrait_background")
+get_default_auto_portrait = ConfigDefaults[bool].bind(GeneralConfig, "auto_portrait")
 get_default_denoise = ConfigDefaults[bool].bind(GeneralConfig, "denoise")
 get_default_denoise_level = ConfigDefaults[str | None].bind(GeneralConfig, "denoise_level")
 get_default_normalize_audio = ConfigDefaults[bool].bind(GeneralConfig, "normalize_audio")
