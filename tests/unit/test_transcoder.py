@@ -819,6 +819,29 @@ class TestTranscoderNoAudioPaths:
         meta.has_audio = False
         return meta
 
+    def test_required_denoise_needs_a_real_audio_source(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        with pytest.raises(ValueError, match="denoise"):
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, denoise=True, require_edits=True
+            )
+        mock_transcoder.executor.run.assert_not_called()
+
+    def test_required_denoise_accepts_external_audio(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        audio = video_file.path.with_suffix(".wav")
+        audio.touch()
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            denoise=True,
+            external_audio_path=audio,
+            require_edits=True,
+        )
+        mock_transcoder.executor.run.assert_called_once()
+
     def test_no_audio_passes_through(
         self,
         mock_transcoder: MagicMock,
@@ -910,6 +933,74 @@ class TestTranscoderFallback:
         meta.audio_stream_count = 1
         meta.audio_start_offset = 0.0
         return meta
+
+    def test_required_auto_lut_rejects_missing_device_match(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        mock_metadata.device_model = "Nikon Z6III"
+        with pytest.raises(FileNotFoundError, match="LUT"):
+            mock_transcoder.transcode_video(
+                video_file,
+                metadata=mock_metadata,
+                auto_lut=True,
+                require_edits=True,
+                device_luts={"nikon": str(video_file.path.with_suffix(".cube"))},
+            )
+        mock_transcoder.executor.run.assert_not_called()
+
+    def test_required_auto_lut_allows_unmapped_device(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        mock_metadata.device_model = "Canon R5"
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            auto_lut=True,
+            require_edits=True,
+            device_luts={"nikon": str(video_file.path.with_suffix(".cube"))},
+        )
+        mock_transcoder.executor.run.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("option", "message"),
+        [
+            ("--watermark", "drawtext"),
+            ("--trim-silence", "analysis failed"),
+            ("--stabilize", "안정화"),
+        ],
+    )
+    def test_single_upload_never_retries_without_requested_edit(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        option: str,
+        message: str,
+    ) -> None:
+        from tubearchive.app.cli.parser import create_parser
+        from tubearchive.app.cli.pipeline import run_pipeline
+        from tubearchive.app.cli.validators import validate_args
+        from tubearchive.infra.ffmpeg.executor import FFmpegError
+
+        argv = [str(video_file.path), "--upload", option, "-o", str(tmp_path / "out.mp4")]
+        args = validate_args(create_parser().parse_args(argv))
+        mock_transcoder.executor.run_analysis.side_effect = FFmpegError("analysis failed")
+        mock_transcoder.executor.run.side_effect = FFmpegError("No such filter: drawtext")
+        with (
+            patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path),
+            patch(
+                "tubearchive.app.cli.pipeline.transcode.Transcoder", return_value=mock_transcoder
+            ),
+            patch(
+                "tubearchive.app.cli.pipeline.transcode.detect_metadata", return_value=mock_metadata
+            ),
+            pytest.raises((FFmpegError, ValueError), match=message),
+        ):
+            run_pipeline(args)
+        assert mock_transcoder.executor.run.call_count == (1 if args.watermark else 0)
+        mock_transcoder.job_repo.mark_failed.assert_called_once()
+        mock_transcoder.job_repo.mark_completed.assert_not_called()
 
     def test_previous_stream_copy_is_not_a_transcoded_result(
         self,

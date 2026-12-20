@@ -44,6 +44,7 @@ class TestTimelapseGenerator:
             input_path=input_path,
             output_path=output_path,
             speed=10,
+            overwrite=False,
             keep_audio=False,
         )
 
@@ -52,6 +53,7 @@ class TestTimelapseGenerator:
         mock_executor.run.assert_called_once()
         cmd_args = mock_executor.run.call_args[1]["cmd"]
 
+        assert "-n" in cmd_args and "-y" not in cmd_args
         # 비디오 필터 확인
         assert "-filter:v" in cmd_args
         filter_v_idx = cmd_args.index("-filter:v")

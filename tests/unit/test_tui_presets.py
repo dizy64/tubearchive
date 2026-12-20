@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,6 @@ def test_list_presets_skips_corrupt_json(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 # 테스트마다 apply_config_to_env()를 호출하므로 env 격리가 필요하다.
-# monkeypatch가 테스트 종료 시 자동 rollback해 준다.
 
 _CONFIG_ENV_KEYS = [
     "TUBEARCHIVE_OUTPUT_DIR",
@@ -145,8 +145,9 @@ _CONFIG_ENV_KEYS = [
 @pytest.fixture()
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """config 관련 환경변수를 전부 제거해 테스트 간 격리한다."""
-    for key in _CONFIG_ENV_KEYS:
-        monkeypatch.delenv(key, raising=False)
+    # apply_config_to_env가 새로 추가한 키도 다음 단일 업로드 테스트에 남지 않게 한다.
+    clean_env = {key: value for key, value in os.environ.items() if key not in _CONFIG_ENV_KEYS}
+    monkeypatch.setattr(os, "environ", clean_env)
 
 
 def test_state_from_config_defaults(_clean_env: None) -> None:

@@ -206,10 +206,12 @@ def _resolve_output_path(validated_args: ValidatedArgs) -> Path:
     return output_dir / output_filename
 
 
-def _derived_video_paths(output: Path, args: ValidatedArgs) -> list[Path]:
+def _derived_output_paths(output: Path, args: ValidatedArgs) -> list[Path]:
     paths = []
-    if args.subtitle and args.subtitle_burn:
-        paths.append(subtitle_burn_path(output))
+    if args.subtitle:
+        paths.append(output.with_suffix(f".{args.subtitle_format}"))
+        if args.subtitle_burn:
+            paths.append(subtitle_burn_path(output))
     if args.timelapse_speed:
         paths.append(timelapse_output_path(output, args.timelapse_speed, args.output_dir))
     return paths
@@ -226,20 +228,22 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
     # 지문 이력의 근거인 이전 병합본과 제외한 원본을 새 결과로 덮어쓰지 않는다.
     output = _resolve_output_path(args)
     validate_output_path(output, allow_overwrite=False)
-    for path in _derived_video_paths(output, args):
+    for path in _derived_output_paths(output, args):
         validate_output_path(path, allow_overwrite=False)
     if not args.dry_run:
-        # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
-        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
-            probe = Path(folder) / "probe"
-            probe.touch()
-            try:
-                (probe.parent / "link").hardlink_to(probe)
-            except OSError as exc:
-                raise OSError(
-                    f"--skip-duplicates: 하드 링크 생성 실패: {output.parent} ({exc})"
-                ) from exc
+        _check_output_hardlinks(output, "--skip-duplicates")
     return scan
+
+
+def _check_output_hardlinks(output: Path, operation: str) -> None:
+    """덮어쓰기 없이 완성본을 공개할 수 있는지 변환 전에 출력 볼륨에서 확인한다."""
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".tubearchive-") as folder:
+        probe = Path(folder) / "probe"
+        probe.touch()
+        try:
+            (probe.parent / "link").hardlink_to(probe)
+        except OSError as exc:
+            raise OSError(f"{operation}: 하드 링크 생성 실패: {output.parent} ({exc})") from exc
 
 
 def _is_file_in_use(path: Path) -> bool:
@@ -586,9 +590,8 @@ def _scan_inputs(
     return video_files, scan
 
 
-def _resume_disabled(args: ValidatedArgs, count: int) -> bool:
-    # 같은 경로에 새 영상이 들어와도 이전 완료본이 전송되지 않도록 한다.
-    return args.no_resume or (args.upload and count == 1 and not direct_upload_if_single(args))
+def _single_processed_upload(args: ValidatedArgs, count: int) -> bool:
+    return count == 1 and args.upload and not direct_upload_if_single(args)
 
 
 def _run_transcoding(
@@ -605,8 +608,9 @@ def _run_transcoding(
         template_paths=frozenset(clip.path for clip in templates if clip is not None),
     )
 
-    if _resume_disabled(validated_args, len(assembly.main_video_files)):
-        transcode_opts = replace(transcode_opts, no_resume=True)
+    if _single_processed_upload(validated_args, len(assembly.main_video_files)):
+        # 같은 경로의 이전 완료본이나 요청한 편집이 빠진 결과가 전송되지 않도록 한다.
+        transcode_opts = replace(transcode_opts, no_resume=True, require_edits=True)
 
     if validated_args.stabilize:
         logger.info(
@@ -707,6 +711,8 @@ def _generate_additional_outputs(
     merge_job_id: int | None,
     generated_thumbnail_paths: list[Path] | None,
     context: PipelineContext,
+    *,
+    overwrite: bool,
 ) -> tuple[list[Path], Path | None]:
     """썸네일을 호출자에게 전달하고 백업 대상인 분할본과 타임랩스를 반환한다."""
     if generated_thumbnail_paths is not None:
@@ -714,7 +720,7 @@ def _generate_additional_outputs(
 
     context.check_cancelled()
     if validated_args.thumbnail:
-        thumbnail_paths = _generate_thumbnails(final_path, validated_args)
+        thumbnail_paths = _generate_thumbnails(final_path, validated_args, overwrite=overwrite)
         if generated_thumbnail_paths is not None:
             generated_thumbnail_paths.extend(thumbnail_paths)
         if thumbnail_paths:
@@ -728,7 +734,7 @@ def _generate_additional_outputs(
     timelapse_path: Path | None = None
     if validated_args.timelapse_speed:
         context.check_cancelled()
-        timelapse_path = _generate_timelapse(final_path, validated_args)
+        timelapse_path = _generate_timelapse(final_path, validated_args, overwrite=overwrite)
         if timelapse_path:
             print(f"\n⏩ 타임랩스 ({validated_args.timelapse_speed}x) 생성:")
             print(f"  - {timelapse_path}")
@@ -832,15 +838,33 @@ def run_pipeline(
     with context.stage("transcode"):
         assembly = _prepare_video_assembly(validated_args, video_files)
         # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
-        outputs = [previous_output]
-        outputs.extend(
-            output_stat(path) for path in _derived_video_paths(output_path, validated_args)
-        )
-        for info in outputs:
-            if info is not None and any(
-                os.path.samestat(info, video.path.stat()) for video in assembly.video_files
-            ):
+        outputs = {output_path: previous_output}
+        for derived in _derived_output_paths(output_path, validated_args):
+            outputs[derived] = output_stat(derived)
+        inputs = [video.path for video in assembly.video_files]
+        for path in (
+            validated_args.bgm_path,
+            validated_args.set_thumbnail,
+            validated_args.lut_path,
+            validated_args.external_audio_path,
+        ):
+            if path is not None:
+                inputs.append(path)
+        single_upload = _single_processed_upload(validated_args, len(assembly.main_video_files))
+        for destination, info in outputs.items():
+            if info is None:
+                continue
+            if any(os.path.samestat(info, path.stat()) for path in inputs):
                 raise ValueError("출력 경로가 입력 파일과 같습니다.")
+            if single_upload and destination != validated_args.output:
+                raise FileExistsError(
+                    f"자동 출력 파일이 이미 있습니다. 다른 -o 경로를 지정하세요: {destination}"
+                )
+        automatic_upload_output = single_upload and validated_args.output is None
+        if automatic_upload_output and scan is None:
+            _check_output_hardlinks(
+                output_path, "단일 편집 업로드 자동 출력 (대안: -o로 새 파일 지정)"
+            )
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()
 
@@ -876,7 +900,7 @@ def run_pipeline(
             context,
             output_path=output_path,
             previous_output=previous_output,
-            overwrite=scan is None,
+            overwrite=scan is None and not automatic_upload_output,
         )
         context.check_cancelled()
         _apply_post_merge_processing(
@@ -902,7 +926,12 @@ def run_pipeline(
             _link_merge_job_to_project(validated_args.project, merge_job_id)
 
         split_files, timelapse_path = _generate_additional_outputs(
-            final_path, validated_args, merge_job_id, generated_thumbnail_paths, context
+            final_path,
+            validated_args,
+            merge_job_id,
+            generated_thumbnail_paths,
+            context,
+            overwrite=not single_upload,
         )
         video_paths_for_archive = [(r.video_id, vf.path) for r, vf in main_clips]
         if validated_args.backup_remote:
@@ -975,7 +1004,10 @@ def _cmd_dry_run(validated_args: ValidatedArgs) -> None:
     if validated_args.codec:
         print(f"Video codec: {validated_args.codec}")
     print("Temp dir: /tmp/tubearchive/<uuid>")
-    print(f"Resume enabled: {not _resume_disabled(validated_args, len(video_files))}")
+    no_resume = validated_args.no_resume or _single_processed_upload(
+        validated_args, len(video_files)
+    )
+    print(f"Resume enabled: {not no_resume}")
     print(f"Keep temp files: {validated_args.keep_temp}")
     print(f"Parallel workers: {validated_args.parallel}")
     print(f"Denoise enabled: {validated_args.denoise}")

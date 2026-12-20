@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
@@ -106,6 +107,7 @@ class TranscodeOptions:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
+    require_edits: bool = dataclasses.field(default=False, kw_only=True)
     no_resume: bool = False
     codec: str = "hevc"
     template_paths: frozenset[Path] = frozenset()
@@ -301,6 +303,7 @@ def _transcode_single(
             video_file,
             metadata=metadata,
             codec=opts.codec,
+            require_edits=opts.require_edits,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,

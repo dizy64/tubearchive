@@ -161,6 +161,9 @@ class TubeArchiveApp(App[None]):
 
         try:
             state = self.query_one(OptionsPane).collect_state()
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
         except NoMatches:
             self.notify("옵션 패널을 찾을 수 없습니다.", severity="warning", timeout=2)
             return
@@ -182,6 +185,9 @@ class TubeArchiveApp(App[None]):
 
         try:
             state = self.query_one(OptionsPane).collect_state()
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
         except NoMatches:
             self.notify("옵션 패널을 찾을 수 없습니다.", severity="warning", timeout=2)
             return

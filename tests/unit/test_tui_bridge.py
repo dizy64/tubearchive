@@ -75,6 +75,25 @@ def test_build_audio_flags() -> None:
     assert result.denoise_level == "heavy"
 
 
+@pytest.mark.parametrize(
+    ("default", "enabled", "requested"),
+    [("false", True, True), ("false", False, False), ("true", True, False)],
+)
+def test_single_upload_normalizes_only_when_enabled_from_off(
+    monkeypatch: pytest.MonkeyPatch, default: str, enabled: bool, requested: bool
+) -> None:
+    from tubearchive.app.cli.validators import direct_upload_if_single
+
+    monkeypatch.setenv("TUBEARCHIVE_NORMALIZE_AUDIO", default)
+    monkeypatch.delenv("TUBEARCHIVE_CODEC", raising=False)
+    monkeypatch.delenv("TUBEARCHIVE_FADE_DURATION", raising=False)
+    state = TuiOptionState(upload=True, normalize_audio=enabled)
+    args = build_validated_args([Path("clip.mp4")], state)
+
+    assert args.normalize_audio_requested is requested
+    assert direct_upload_if_single(args) is not requested
+
+
 def test_build_external_audio_options() -> None:
     """TUI 외부 오디오 옵션이 ValidatedArgs로 전달된다."""
     targets = [Path("/tmp/test")]

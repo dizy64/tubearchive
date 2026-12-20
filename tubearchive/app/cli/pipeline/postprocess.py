@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -54,6 +56,12 @@ def _apply_post_merge_processing(
             restrict_replacement_mode(final_path.stat(), normalized_path)
             shutil.move(str(normalized_path), str(final_path))
             logger.info(f"Loudnorm applied: {final_path}")
+        elif (
+            validated_args.upload
+            and len(main_video_files) == 1
+            and validated_args.normalize_audio_requested
+        ):
+            raise ValueError("--normalize-audio를 적용하지 못해 업로드를 중단합니다.")
         else:
             logger.info("Loudnorm skipped (no audio or analysis failed); keeping merged output")
 
@@ -87,6 +95,7 @@ def _apply_post_merge_processing(
             language=validated_args.subtitle_lang,
             output_format=validated_args.subtitle_format,
             output_path=generated,
+            overwrite=not (validated_args.upload and len(main_video_files) == 1),
         )
         subtitle_path = subtitle_result.subtitle_path
         if subtitle_result.detected_language and validated_args.subtitle_lang is None:
@@ -323,6 +332,8 @@ def _detect_silence_only(
 def _generate_thumbnails(
     video_path: Path,
     validated_args: ValidatedArgs,
+    *,
+    overwrite: bool = True,
 ) -> list[Path]:
     """병합 영상에서 썸네일 생성.
 
@@ -346,6 +357,7 @@ def _generate_thumbnails(
             timestamps=timestamps,
             output_dir=validated_args.output_dir,
             quality=validated_args.thumbnail_quality,
+            overwrite=overwrite and validated_args.set_thumbnail is None,
         )
     except Exception:
         logger.warning("Failed to generate thumbnails", exc_info=True)
@@ -389,11 +401,22 @@ def _apply_subtitle_burn(
             *video_args,
             str(output_path),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode == 0:
-            return output_path
-        last_stderr = result.stderr
-        output_path.unlink(missing_ok=True)
+        # 인코딩 중 같은 경로로 교체된 파일을 삭제하거나 결과로 채택하지 않는다.
+        with output_path.open("xb") as reserved:
+            owned = os.fstat(reserved.fileno())
+            result = None
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True)
+            finally:
+                if result is None or result.returncode != 0:
+                    with suppress(FileNotFoundError):
+                        if os.path.samestat(output_path.lstat(), owned):
+                            output_path.unlink()
+            if result.returncode == 0:
+                if not os.path.samestat(output_path.lstat(), owned):
+                    raise OSError(f"자막 인코딩 중 출력 파일이 변경됐습니다: {output_path}")
+                return output_path
+            last_stderr = result.stderr
         if "videotoolbox" in profile.video_codec:
             logger.warning(
                 "Subtitle burn failed with %s, retrying in software", profile.video_codec
@@ -452,6 +475,8 @@ def _print_quality_report(
 def _generate_timelapse(
     video_path: Path,
     validated_args: ValidatedArgs,
+    *,
+    overwrite: bool = True,
 ) -> Path | None:
     """병합 영상에서 타임랩스 생성.
 
@@ -482,6 +507,7 @@ def _generate_timelapse(
             speed=validated_args.timelapse_speed,
             keep_audio=validated_args.timelapse_audio,
             resolution=validated_args.timelapse_resolution,
+            overwrite=overwrite,
         )
     except Exception:
         logger.warning("Failed to generate timelapse", exc_info=True)

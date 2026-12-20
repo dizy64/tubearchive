@@ -528,3 +528,21 @@ class TestPrepareThumbnailForYoutube:
         assert mock_run.call_count == (
             YOUTUBE_THUMBNAIL_MAX_QUALITY - YOUTUBE_THUMBNAIL_MIN_QUALITY + 1
         )
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_thumbnail_never_writes_through_a_link(tmp_path: Path, symlink: bool) -> None:
+    video = tmp_path / "out.mp4"
+    video.write_bytes(b"output")
+    source = tmp_path / "camera.mp4"
+    source.write_bytes(b"original")
+    thumbnail = tmp_path / "out_thumb_01.jpg"
+    if symlink:
+        thumbnail.symlink_to(source)
+    else:
+        thumbnail.hardlink_to(source)
+
+    with patch("tubearchive.infra.ffmpeg.thumbnail.subprocess.run") as run:
+        assert extract_thumbnails(video, timestamps=[0.1]) == []
+    run.assert_not_called()
+    assert source.read_bytes() == b"original"
