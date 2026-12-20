@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
@@ -105,9 +106,9 @@ class TranscodeOptions:
     watermark_size: int = 48
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
+    require_edits: bool = dataclasses.field(default=False, kw_only=True)
     no_resume: bool = False
     codec: str = "hevc"
-    require_edits: bool = False
 
 
 @dataclass(frozen=True)
