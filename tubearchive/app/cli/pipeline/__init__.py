@@ -571,6 +571,11 @@ def _scan_inputs(
         video_files = scan.retained
 
     has_external_audio = validated_args.external_audio_path or validated_args.external_audio_dir
+    if has_external_audio and validated_args.trim_silence and validated_args.upload:
+        raise ValueError(
+            "외부 오디오에 --trim-silence를 적용할 수 없어 업로드를 중단합니다. "
+            "먼저 외부 오디오를 적용한 뒤 결과 영상에 --trim-silence를 사용하세요."
+        )
     if (
         has_external_audio
         and validated_args.external_audio_scope != "long"

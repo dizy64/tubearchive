@@ -540,9 +540,6 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
-        if trim_silence:
-            # 오디오만 잘라 중간 무음을 없앤 이전 완료본을 제외한다.
-            settings["silence_trim"] = "av_edges"
         # 녹음이 먼저 끝나는지는 파일명으로 판단할 수 없어 고정 가중치로 믹싱한 결과만 재사용한다.
         if (
             resolved_external_audio_path is not None
@@ -557,6 +554,9 @@ class Transcoder:
         ):
             settings["drift_alignment"] = "after_atempo"
         # 임시 파일명은 작업과 함께 DB에 저장된다. 조건을 알 수 없는 이전 이름은 불일치한다.
+        if trim_silence:
+            # 무음 제거는 두 스트림의 양쪽 경계를 함께 자른 결과만 재사용한다.
+            settings["silence_trim"] = "av_edges"
         key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
         output_path = self.temp_dir / f"transcoded_{video_id}_{key}.mp4"
         existing = self.resume_mgr.find_existing_result(video_id, video_file.path)

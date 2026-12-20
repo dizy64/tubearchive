@@ -915,6 +915,25 @@ class TestTranscoderFallback:
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
 
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_resume_rejects_only_legacy_silence_trim(
+        self, tmp_path, mock_transcoder, mock_metadata, video_file, enabled
+    ) -> None:
+        mock_transcoder.executor.run_analysis.return_value = ""
+        with patch("tubearchive.domain.media.transcoder.json") as legacy_json:
+            legacy_json.dumps.side_effect = lambda settings: json.dumps(
+                {k: v for k, v in settings.items() if k != "silence_trim"}
+            )
+            previous = self._completed_clip(
+                tmp_path, mock_transcoder, video_file, mock_metadata, trim_silence=enabled
+            )
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, trim_silence=enabled
+            )
+        assert (output.name != previous.name) is enabled
+        assert mock_transcoder.executor.run.call_count == int(enabled)
+
     @pytest.mark.parametrize("same_file", [True, False])
     def test_resume_after_volume_remount(
         self,
@@ -1066,25 +1085,6 @@ class TestTranscoderFallback:
 
         assert (output.name != previous.name) is reencode
         assert mock_transcoder.executor.run.call_count == int(reencode)
-
-    @pytest.mark.parametrize("enabled", [True, False])
-    def test_resume_rejects_only_legacy_silence_trim(
-        self, tmp_path, mock_transcoder, mock_metadata, video_file, enabled
-    ) -> None:
-        mock_transcoder.executor.run_analysis.return_value = ""
-        with patch("tubearchive.domain.media.transcoder.json") as legacy_json:
-            legacy_json.dumps.side_effect = lambda settings: json.dumps(
-                {k: v for k, v in settings.items() if k != "silence_trim"}
-            )
-            previous = self._completed_clip(
-                tmp_path, mock_transcoder, video_file, mock_metadata, trim_silence=enabled
-            )
-        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
-            output, _, _ = mock_transcoder.transcode_video(
-                video_file, metadata=mock_metadata, trim_silence=enabled
-            )
-        assert (output.name != previous.name) is enabled
-        assert mock_transcoder.executor.run.call_count == int(enabled)
 
     def test_resume_rebuilds_clip_with_excess_silence(
         self,

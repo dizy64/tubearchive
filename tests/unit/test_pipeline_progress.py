@@ -125,6 +125,25 @@ def test_changed_source_does_not_publish_stale_fingerprint(tmp_path: Path) -> No
     mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={})
 
 
+@pytest.mark.parametrize("source_type", ["file", "directory"])
+def test_upload_refuses_skipped_external_audio_trim(tmp_path: Path, source_type: str) -> None:
+    source = tmp_path / "clip.mp4"
+    source.touch()
+    args = _pipeline_args(source, tmp_path / "out.mp4")
+    args.upload = True
+    args.trim_silence = True
+    if source_type == "file":
+        args.external_audio_path = tmp_path / "mic.wav"
+    else:
+        args.external_audio_dir = tmp_path
+    with (
+        patch.object(pipeline, "_prepare_video_assembly") as prepare,
+        pytest.raises(ValueError, match="--trim-silence"),
+    ):
+        pipeline.run_pipeline(args)
+    prepare.assert_not_called()
+
+
 def test_trim_uses_completed_clip_duration_for_chapters(tmp_path: Path) -> None:
     """이전 완료본을 재사용해도 챕터 길이는 실제로 병합할 파일 기준이다."""
     from datetime import datetime
