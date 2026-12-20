@@ -36,6 +36,7 @@ from tubearchive.infra.ffmpeg.parsers import (
 from tubearchive.infra.ffmpeg.parsers import (
     parse_silence_segments as parse_silence_segments,
 )
+from tubearchive.shared.validators import validate_bgm_volume
 
 # HDR 색공간 식별자 (FFmpeg color_transfer 값)
 HDR_TRANSFER_HLG = "arib-std-b67"
@@ -501,8 +502,7 @@ def create_bgm_filter(
         raise ValueError(f"BGM duration must be > 0, got: {bgm_duration}")
     if video_duration <= 0:
         raise ValueError(f"Video duration must be > 0, got: {video_duration}")
-    if not 0.0 <= bgm_volume <= 1.0:
-        raise ValueError(f"BGM volume must be in range [0.0, 1.0], got: {bgm_volume}")
+    validate_bgm_volume(bgm_volume)
 
     bgm_filters: list[str] = []
 
