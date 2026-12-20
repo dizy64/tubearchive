@@ -449,13 +449,18 @@ class Transcoder:
 
         resolved_external_audio_path = external_audio_path
         if resolved_external_audio_path is None and external_audio_dir is not None:
-            selected_audio = select_external_audio_candidate(
-                external_audio_dir,
-                video_creation_time=video_file.creation_time,
-                video_duration_seconds=metadata.duration_seconds,
-                ffprobe_path=self.executor.ffprobe_path,
-                match_window_seconds=external_audio_match_window,
-            )
+            try:
+                selected_audio = select_external_audio_candidate(
+                    external_audio_dir,
+                    video_creation_time=video_file.creation_time,
+                    video_duration_seconds=metadata.duration_seconds,
+                    ffprobe_path=self.executor.ffprobe_path,
+                    match_window_seconds=external_audio_match_window,
+                )
+            except (AudioSyncError, OSError) as exc:
+                # 음원을 고르기 전에는 변환 경로가 정해지지 않아 작업을 시작할 수 없다.
+                self.resume_mgr.record_preparation_failure(video_id, exc)
+                raise
             resolved_external_audio_path = selected_audio.path
             logger.info(
                 "Selected external audio: %s (score=%.2f duration_delta=%.2fs mtime_delta=%.2fs)",

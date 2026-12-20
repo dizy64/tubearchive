@@ -1364,6 +1364,41 @@ def test_job_state_after_transcode_error(
     assert video.path.read_bytes() == b"original"
 
 
+def test_missing_audio_candidate_records_failure(
+    tmp_path: Path, source_clip: tuple[VideoFile, VideoMetadata]
+) -> None:
+    """후보 선택 실패가 이전 완료본을 덮지 않고 통계에 한 번만 반영된다."""
+    from tubearchive.app.queries.stats import fetch_stats
+    from tubearchive.domain.media.audio_sync import AudioSyncError
+    from tubearchive.domain.media.transcoder import Transcoder
+    from tubearchive.domain.models.job import JobStatus
+
+    video, metadata = source_clip
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    with (
+        patch("tubearchive.domain.media.transcoder.FFmpegExecutor") as executor,
+        Transcoder(tmp_path / "jobs.db", tmp_path) as worker,
+    ):
+        video_id = worker.register_video(video, metadata)
+        previous = tmp_path / "completed.mp4"
+        previous.write_bytes(b"previous")
+        completed_id = worker.job_repo.create(video_id)
+        worker.job_repo.mark_completed(completed_id, previous)
+
+        with pytest.raises(AudioSyncError, match="No supported external audio") as error:
+            worker.transcode_video(video, metadata=metadata, external_audio_dir=recordings)
+
+        executor.return_value.run.assert_not_called()
+        stats = fetch_stats(worker.conn).transcoding
+        assert (stats.completed, stats.failed, stats.total) == (1, 1, 2)
+        failed, completed = worker.job_repo.get_by_video_id(video_id)
+        assert failed.status == JobStatus.FAILED
+        assert failed.error_message == str(error.value)
+        assert completed.id == completed_id and completed.status == JobStatus.COMPLETED
+        assert previous.read_bytes() == b"previous"
+
+
 def test_short_input_is_not_saved_as_a_resumable_result(
     tmp_path: Path, source_clip: tuple[VideoFile, VideoMetadata]
 ) -> None:

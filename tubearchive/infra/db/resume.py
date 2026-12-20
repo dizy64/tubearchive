@@ -49,6 +49,15 @@ class ResumeManager:
         self.job_repo.mark_merged_results([(job.id, job.temp_file_path)])
         return None
 
+    def record_preparation_failure(self, video_id: int, error: Exception) -> None:
+        """출력 경로를 정하기 전에 실패한 작업도 재개 정책에 따라 기록한다."""
+        try:
+            with self.job_repo.transaction():
+                job_id = self.get_or_create_job(video_id)
+                self.job_repo.mark_failed(job_id, str(error))
+        except sqlite3.Error:
+            logger.exception("Could not record preparation failure for video %s", video_id)
+
     def prepare_transcode(self, video_id: int, output_path: Path) -> int:
         """완료되지 않은 클립은 첫 프레임부터 다시 인코딩한다."""
         with self.job_repo.transaction():
