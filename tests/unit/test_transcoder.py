@@ -658,6 +658,19 @@ class TestTranscoderSilenceAnalysis:
         assert args["external_audio_start"] == 10
         assert "trim=" not in args["video_filter"] and "trim=" not in args["audio_filter"]
 
+    @pytest.mark.parametrize("fps", [60, 120])
+    def test_trim_keeps_aac_rounding_within_one_packet(
+        self, mock_transcoder, mock_metadata, video_file, fps
+    ) -> None:
+        mock_metadata.fps = fps
+        mock_transcoder.executor.run_analysis.return_value = (
+            "silence_start: 57\nsilence_end: 60.018666"
+        )
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert "trim=end=57" in args["video_filter"]
+        assert "atrim=end=57" in args["audio_filter"]
+
     def test_trim_silence_runs_analysis(
         self,
         mock_transcoder: MagicMock,

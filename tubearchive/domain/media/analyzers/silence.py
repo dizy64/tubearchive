@@ -6,7 +6,11 @@ from pathlib import Path
 
 from tubearchive.infra.ffmpeg.effects import create_silence_detect_filter
 from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
-from tubearchive.infra.ffmpeg.parsers import SilenceSegment, parse_silence_segments
+from tubearchive.infra.ffmpeg.parsers import (
+    AAC_END_TOLERANCE,
+    SilenceSegment,
+    parse_silence_segments,
+)
 
 
 @dataclass(frozen=True)
@@ -49,8 +53,12 @@ def silence_trim_bounds(
     if first.start == 0 and first.sound_resumes and first.end < duration:
         start = math.floor(first.end * fps) / fps
     end = None
-    # 영상과 오디오 종료 시각의 프레임 단위 차이는 실제로 무음이 끝까지 이어질 때만 허용한다.
-    if not last.sound_resumes and 0 < last.start < duration and abs(last.end - duration) <= 1 / fps:
+    # 고속 촬영에서는 마지막 AAC 패킷이 한 영상 프레임보다 길 수 있다.
+    if (
+        not last.sound_resumes
+        and 0 < last.start < duration
+        and abs(last.end - duration) <= max(1 / fps, AAC_END_TOLERANCE)
+    ):
         cut = math.ceil(last.start * fps) / fps
         if cut < duration:
             end = cut

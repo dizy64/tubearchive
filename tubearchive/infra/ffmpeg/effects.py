@@ -538,7 +538,13 @@ def create_audio_filter_chain(
     """
     filters: list[str] = []
     if denoise:
+        if silence_remove:
+            # afftdn은 48kHz에서 1,200샘플 늦게 출력한다. 끝의 발음까지 내보내고
+            # 같은 길이의 선행 지연을 제거한 뒤 원본에서 측정한 경계로 자른다.
+            filters.extend(["aresample=48000:first_pts=0", "apad=pad_len=1200"])
         filters.append(create_denoise_audio_filter(denoise_level))
+        if silence_remove:
+            filters.extend(["atrim=start_sample=1200", "asetpts=PTS-STARTPTS"])
 
     if silence_remove:
         filters.append(silence_remove)
@@ -779,6 +785,7 @@ def create_combined_filter(
     denoise: bool = False,
     denoise_level: str = "medium",
     trim_bounds: tuple[float, float | None] | None = None,
+    trim_frame_rate: str | None = None,
     loudnorm_analysis: LoudnormAnalysis | None = None,
     video_denoise: bool = False,
     video_denoise_strength: str = "medium",
@@ -813,6 +820,7 @@ def create_combined_filter(
         stabilize_filter: vidstabtransform 필터 문자열 (빈 문자열이면 미적용)
         denoise: 오디오 노이즈 제거 활성화 여부
         denoise_level: 노이즈 제거 강도 (light/medium/heavy)
+        trim_frame_rate: 가변 프레임 영상을 자르기 전에 맞출 출력 프레임률.
         trim_bounds: 양쪽 무음 제거 후 남길 원본 구간 (시작, 끝). 끝이 None이면 시작만 자른다.
         loudnorm_analysis: EBU R128 loudnorm 분석 결과 (None이면 미적용)
         lut_path: LUT 파일 경로 (None이면 미적용)
@@ -879,6 +887,9 @@ def create_combined_filter(
     )
     # 안정화 모션은 원본 프레임 번호를 사용하므로 안정화가 끝난 후 자른다.
     video_trim, audio_trim = create_trim_filters(*trim_bounds) if trim_bounds else ("", "")
+    # VFR에서 절단점이 두 프레임 사이에 있어도 표시 중이던 화면을 남긴다.
+    if trim_frame_rate and video_trim:
+        video_trim = f"fps={trim_frame_rate}:start_time=0:round=up,{video_trim}"
     video_filter = _VideoFilterChain(
         stabilize=stabilize_filter,
         trim=video_trim,

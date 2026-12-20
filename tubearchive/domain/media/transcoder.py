@@ -22,6 +22,7 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 
@@ -659,6 +660,7 @@ class Transcoder:
                     resolved_external_audio_tempo,
                 )
 
+            profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
             silence_segments: list[SilenceSegment] | None = None
             duration = metadata.duration_seconds
             if trim_silence and resolved_external_audio_path is not None:
@@ -676,13 +678,18 @@ class Transcoder:
                         min_duration=silence_min_duration,
                         for_trim=True,
                     )
-                    bounds = silence_trim_bounds(silence_segments, duration, metadata.fps)
+                    trim_rate = profile.frame_rate if metadata.is_vfr else None
+                    fps = float(Fraction(trim_rate)) if trim_rate else metadata.fps
+                    bounds = silence_trim_bounds(silence_segments, duration, fps)
                     if bounds:
                         start, end = bounds
                         duration = (duration if end is None else end) - start
                         logger.info("Keeping video and audio from %.6fs for %.6fs", start, duration)
                         build_filters = partial(
-                            build_filters, total_duration=duration, trim_bounds=bounds
+                            build_filters,
+                            total_duration=duration,
+                            trim_bounds=bounds,
+                            trim_frame_rate=trim_rate,
                         )
                 except (FFmpegError, ValueError) as e:
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
@@ -703,7 +710,6 @@ class Transcoder:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
                 filters = build_filters(stabilize_filter=transform)
-                profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
                 retries_left = 2
                 while True:

@@ -254,6 +254,77 @@ class TestSilenceRemoval:
         assert max(t for t in active if t < midpoint) == pytest.approx(first_end, abs=0.01)
         assert min(t for t in active if t > midpoint) == pytest.approx(second_start, abs=0.01)
 
+    @pytest.mark.parametrize("denoise", [False, True])
+    def test_trim_keeps_vfr_flash_and_final_syllable(self, tmp_path: Path, denoise: bool) -> None:
+        """잘라낼 경계에 새 프레임이 없어도 섬광과 소리의 시각 및 마지막 음절을 보존한다."""
+        source = tmp_path / "gap.mov"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=160x90:d=8:r=30,drawbox=color=white:t=fill:enable='gte(t,3)',"
+                "select='not(between(n,60,74))'",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc='0.5*sin(2*PI*440*t)*(between(t,2,2.1)+between(t,3,3.1)"
+                "+between(t,5.98,5.999))':s=48000:d=8",
+                "-fps_mode",
+                "vfr",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "pcm_s16le",
+                str(source),
+            ],
+            check=True,
+            timeout=30,
+        )
+        with Transcoder(tmp_path / "jobs.db", tmp_path / "work") as worker:
+            output, _, _ = worker.transcode_video(
+                VideoFile(source, datetime.now(), source.stat().st_size),
+                target_width=320,
+                target_height=180,
+                fade_duration=0,
+                trim_silence=True,
+                denoise=denoise,
+            )
+        streams = {s["codec_type"]: s for s in probe_video(output)["streams"]}
+        frames = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(output),
+                "-vf",
+                "scale=1:1",
+                "-an",
+                "-pix_fmt",
+                "gray",
+                # AAC 지연으로 영상이 늦게 시작해도 첫 프레임을 복제하지 않는다.
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            timeout=20,
+        )
+        assert len(frames) == int(streams["video"]["nb_frames"])
+        flash = next(i for i, pixel in enumerate(frames) if pixel > 128) * 1001 / 30000
+        offset = float(streams["audio"]["start_time"]) - float(streams["video"]["start_time"])
+        pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+        active = [i / 8000 + offset for i, value in enumerate(pcm) if abs(value) > 0.1]
+        second = next(t for t in active if t > 0.5)
+        assert flash == pytest.approx(second, abs=0.035)
+        assert active[-1] - second == pytest.approx(2.999, abs=0.01)
+        assert float(streams["video"]["duration"]) == pytest.approx(4, abs=0.07)
+
     def test_trim_silence_removes_quiet_parts(
         self, sample_video_with_silence: Path, tmp_path: Path
     ) -> None:
