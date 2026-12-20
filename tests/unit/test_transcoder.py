@@ -578,6 +578,7 @@ class TestTranscoderSilenceAnalysis:
         meta.duration_seconds = 60.0
         meta.fps = 29.97
         meta.audio_sample_rate = 48000
+        meta.video_start_offset = 0.0
         meta.is_portrait = False
         meta.is_vfr = False
         meta.device_model = "Nikon Z6III"
@@ -860,6 +861,7 @@ class TestTranscoderFallback:
         meta = MagicMock()
         meta.width = 3840
         meta.height = 2160
+        meta.video_start_offset = 0.0
         meta.duration_seconds = 60.0
         meta.fps = 29.97
         meta.is_portrait = False

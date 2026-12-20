@@ -680,12 +680,14 @@ class Transcoder:
                     )
                     trim_rate = profile.frame_rate if metadata.is_vfr else None
                     fps = float(Fraction(trim_rate)) if trim_rate else metadata.fps
+                    video_end = duration + metadata.video_start_offset
                     bounds = silence_trim_bounds(
-                        silence_segments, duration, fps, metadata.audio_sample_rate
+                        silence_segments, video_end, fps, metadata.audio_sample_rate
                     )
+                    duration = video_end
                     if bounds:
                         start, end = bounds
-                        duration = (duration if end is None else end) - start
+                        duration = (video_end if end is None else end) - start
                         logger.info("Keeping video and audio from %.6fs for %.6fs", start, duration)
                     build_filters = partial(
                         build_filters,

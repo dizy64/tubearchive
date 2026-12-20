@@ -337,8 +337,10 @@ class TestSilenceRemoval:
         second = next(t for t in active if t > 0.5)
         assert flash == pytest.approx(second, abs=0.035)
         assert active[-1] - second == pytest.approx(2.999, abs=0.01)
-        if not late_video:
-            assert float(streams["video"]["duration"]) == pytest.approx(4, abs=0.07)
+        timing = FFmpegExecutor().probe_clip_timing(output)
+        assert timing.format_start is not None
+        assert timing.video_end - timing.format_start == pytest.approx(4, abs=0.07)
+        assert timing.audio_end == pytest.approx(timing.video_end, abs=0.035)
 
     def test_trim_silence_removes_quiet_parts(
         self, sample_video_with_silence: Path, tmp_path: Path

@@ -429,6 +429,14 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         video_stream.get("duration") or probe_data.get("format", {}).get("duration", "0")
     )
 
+    # 컨테이너 길이로 대체한 경우에는 영상이 시작되기 전의 시간도 이미 포함되어 있다.
+    video_start_offset = 0.0
+    if video_stream.get("duration"):
+        with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+            offset = float(video_stream["start_time"]) - float(probe_data["format"]["start_time"])
+            if math.isfinite(offset) and 0 < offset < 1e9:
+                video_start_offset = offset
+
     # 회전 메타데이터 확인
     rotation = int(video_stream.get("tags", {}).get("rotate", "0"))
     is_rotated_vertical = rotation in (90, 270)
@@ -496,6 +504,7 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         width=width,
         height=height,
         duration_seconds=duration_seconds,
+        video_start_offset=video_start_offset,
         fps=fps,
         codec=codec,
         pixel_format=pixel_format,
