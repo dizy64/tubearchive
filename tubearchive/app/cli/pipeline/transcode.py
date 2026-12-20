@@ -111,6 +111,8 @@ class TranscodeOptions:
     no_resume: bool = False
     codec: str = "hevc"
     template_paths: frozenset[Path] = frozenset()
+    portrait_background: str = "blur"
+    vertical_output: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,6 +151,7 @@ def _build_transcode_options(
     return TranscodeOptions(
         no_resume=validated_args.no_resume,
         codec=validated_args.codec or "hevc",
+        portrait_background=validated_args.portrait_background,
         denoise=validated_args.denoise,
         denoise_level=validated_args.denoise_level,
         external_audio_path=None if long_audio else validated_args.external_audio_path,
@@ -303,6 +306,9 @@ def _transcode_single(
             video_file,
             metadata=metadata,
             codec=opts.codec,
+            portrait_background=opts.portrait_background,
+            target_width=2160 if opts.vertical_output else 3840,
+            target_height=3840 if opts.vertical_output else 2160,
             require_edits=opts.require_edits,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,

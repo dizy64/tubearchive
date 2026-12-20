@@ -3,7 +3,7 @@
 영상·오디오 효과에 필요한 FFmpeg ``-filter_complex`` 문자열을 구성한다.
 
 지원 효과:
-    - **세로 영상 레이아웃**: 블러 배경 위에 원본 오버레이 (3840x2160)
+    - **세로 영상 레이아웃**: 블러·단색 배경 또는 세로 출력
     - **HDR → SDR**: BT.2020 → BT.709 색공간 변환
     - **Dip-to-Black**: 클립 시작/끝 페이드 인·아웃
     - **오디오 노이즈 제거**: afftdn 기반 (light/medium/heavy)
@@ -805,6 +805,7 @@ def create_combined_filter(
     watermark_size: int = 48,
     watermark_color: str = "white",
     watermark_alpha: float = 1.0,
+    portrait_background: str = "blur",
 ) -> tuple[str, str]:
     """영상·오디오 필터를 결합하여 최종 FFmpeg ``-filter_complex`` 문자열을 생성한다.
 
@@ -881,8 +882,20 @@ def create_combined_filter(
         fade_out_filter = f"fade=t=out:st={fade_out_start}:d={effective_fade_out}"
         fade_filters = ",".join(filter(None, [fade_filters, fade_out_filter]))
 
-    layout = (
-        _portrait_layout(
+    if not is_portrait:
+        layout = _landscape_layout(target_width, target_height)
+    elif target_height > target_width or portrait_background != "blur":
+        # 9:16 이외의 세로 원본도 자르지 않고 남는 공간만 검정으로 채운다.
+        color = "black" if target_height > target_width else portrait_background
+        if color not in ("black", "white"):
+            raise ValueError(f"지원하지 않는 세로 영상 배경: {color}")
+        layout = (
+            f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2:out_range=tv,"
+            f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color={color},setsar=1"
+        )
+    else:
+        layout = _portrait_layout(
             source_width,
             source_height,
             target_width,
@@ -890,9 +903,6 @@ def create_combined_filter(
             blur_radius,
             limited_range=True,
         )
-        if is_portrait
-        else _landscape_layout(target_width, target_height)
-    )
     # 안정화 모션은 원본 프레임 번호를 사용하므로 안정화가 끝난 후 자른다.
     video_trim, audio_trim = create_trim_filters(*trim_bounds) if trim_bounds else ("", "")
     # VFR에서 절단점이 두 프레임 사이에 있어도 표시 중이던 화면을 남긴다.

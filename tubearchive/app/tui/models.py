@@ -132,6 +132,10 @@ class TuiOptionState:
     upload_privacy: str = "unlisted"
     upload_playlists: list[str] | None = None
 
+    # Video Effects
+    portrait_background: str = "blur"
+    auto_portrait: bool = False
+
 
 # ---------------------------------------------------------------------------
 # 카테고리 정의
@@ -268,6 +272,13 @@ CATEGORY_DEFS: tuple[CategoryDef, ...] = (
     CategoryDef(
         title="Video Effects",
         options=(
+            OptionDef(
+                "portrait_background",
+                "가로 출력 시 세로 영상 배경",
+                "select",
+                choices=(("블러", "blur"), ("검정", "black"), ("흰색", "white")),
+            ),
+            OptionDef("auto_portrait", "모두 세로이면 9:16 출력", "switch"),
             OptionDef("stabilize", "영상 안정화 (vidstab)", "switch"),
             OptionDef(
                 "stabilize_strength",
@@ -439,6 +450,7 @@ def state_from_config(config: AppConfig) -> TuiOptionState:
         ENV_SILENCE_MIN_DURATION,
         ENV_SILENCE_THRESHOLD,
         get_default_auto_lut,
+        get_default_auto_portrait,
         get_default_bgm_loop,
         get_default_bgm_volume,
         get_default_denoise,
@@ -446,6 +458,7 @@ def state_from_config(config: AppConfig) -> TuiOptionState:
         get_default_fade_duration,
         get_default_group_sequences,
         get_default_normalize_audio,
+        get_default_portrait_background,
         get_default_stabilize,
         get_default_stabilize_crop,
         get_default_stabilize_strength,
@@ -470,6 +483,8 @@ def state_from_config(config: AppConfig) -> TuiOptionState:
         state.parallel = config.general.parallel
 
     # bool/enum 필드: get_default_*() 가 ENV > config 이미 병합
+    state.auto_portrait = get_default_auto_portrait()
+    state.portrait_background = get_default_portrait_background()
     state.denoise = get_default_denoise()
     state.normalize_audio = get_default_normalize_audio()
     state.stabilize = get_default_stabilize()
@@ -595,7 +610,8 @@ def save_state_as_defaults(state: TuiOptionState, path: Path | None = None) -> P
     임시 파일 → os.replace() atomic write로 부분 쓰기를 방지한다.
 
     저장 대상 (run-time 전용 플래그 제외):
-    - [general]: parallel, denoise, denoise_level, normalize_audio, group_sequences,
+    - [general]: portrait_background, auto_portrait, parallel, denoise, denoise_level,
+                 normalize_audio, group_sequences,
                  fade_duration, trim_silence, silence_threshold, silence_min_duration,
                  stabilize, stabilize_strength, stabilize_crop,
                  subtitle_model, subtitle_format, subtitle_burn, output_dir(비어있으면 제거)
@@ -624,6 +640,8 @@ def save_state_as_defaults(state: TuiOptionState, path: Path | None = None) -> P
         del gen["output_dir"]
 
     gen["parallel"] = state.parallel
+    gen["auto_portrait"] = state.auto_portrait
+    gen["portrait_background"] = state.portrait_background
     gen["denoise"] = state.denoise
     gen["denoise_level"] = state.denoise_level
     gen["normalize_audio"] = state.normalize_audio

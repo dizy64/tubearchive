@@ -10,6 +10,8 @@
 # output_dir = "~/Videos/output"            # TUBEARCHIVE_OUTPUT_DIR
 # parallel = 1                              # TUBEARCHIVE_PARALLEL
 # db_path = "~/.tubearchive/tubearchive.db" # TUBEARCHIVE_DB_PATH
+# portrait_background = "blur"             # blur/black/white (TUBEARCHIVE_PORTRAIT_BACKGROUND)
+# auto_portrait = false                    # 모두 세로이면 9:16 출력 (TUBEARCHIVE_AUTO_PORTRAIT)
 # denoise = false                           # TUBEARCHIVE_DENOISE
 # denoise_level = "medium"                  # light/medium/heavy (TUBEARCHIVE_DENOISE_LEVEL)
 # normalize_audio = true                    # EBU R128 loudnorm (TUBEARCHIVE_NORMALIZE_AUDIO)

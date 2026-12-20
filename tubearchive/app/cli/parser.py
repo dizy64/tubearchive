@@ -19,6 +19,7 @@ from tubearchive.config import (
     ENV_YOUTUBE_PLAYLIST,
     MIN_CHUNK_MB,
     OUTPUT_CODECS,
+    PORTRAIT_BACKGROUNDS,
     PROGRESS_MODES,
     UploadChunk,
 )
@@ -339,6 +340,16 @@ def create_parser() -> CLIArgumentParser:
         help=f"병렬 트랜스코딩 수 (환경변수: {ENV_PARALLEL}, 기본: 1)",
     )
 
+    parser.add_argument(
+        "--portrait-background",
+        choices=PORTRAIT_BACKGROUNDS,
+        help="가로 출력 시 세로 영상 배경 (기본: blur)",
+    )
+    parser.add_argument(
+        "--auto-portrait",
+        action=argparse.BooleanOptionalAction,
+        help="템플릿 포함 모든 영상이 세로이면 9:16으로 출력 (기본: 끔)",
+    )
     parser.add_argument(
         "--denoise",
         action="store_true",

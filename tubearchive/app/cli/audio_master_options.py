@@ -44,6 +44,7 @@ _ALLOWED_OPTIONS = frozenset(
 )
 _BOOLEAN_EFFECTS = (
     config.ENV_NORMALIZE_AUDIO,
+    config.ENV_AUTO_PORTRAIT,
     config.ENV_DENOISE,
     config.ENV_TRIM_SILENCE,
     config.ENV_STABILIZE,
@@ -60,6 +61,7 @@ _BOOLEAN_EFFECTS = (
     config.ENV_NOTIFY_SLACK,
 )
 _VALUE_EFFECTS = (
+    config.ENV_PORTRAIT_BACKGROUND,
     config.ENV_DENOISE_LEVEL,
     config.ENV_STABILIZE_STRENGTH,
     config.ENV_STABILIZE_CROP,
@@ -78,6 +80,8 @@ _VALUE_EFFECTS = (
 _FORBIDDEN_FIELDS = (
     "codec",
     "normalize_audio",
+    "auto_portrait",
+    "portrait_background",
     "denoise",
     "denoise_level",
     "external_audio",

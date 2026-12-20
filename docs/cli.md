@@ -18,7 +18,7 @@
 
 - **인터랙티브 TUI**: 파일 선택, 옵션 조정, 프리셋, 진행률, 프로젝트/통계/이력 조회
 - **스마트 파일 스캔**: 3가지 케이스 지원 (현재 디렉토리 / 특정 파일 / 디렉토리)
-- **세로 영상 자동 레이아웃**: 블러 배경 + 중앙 전경
+- [세로 영상 레이아웃](#세로-영상-레이아웃)에서 블러·검정·흰색 배경과 세로 9:16 출력을 선택할 수 있습니다.
 - **Resume 기능**: SQLite 기반 상태 추적, 중단된 작업 자동 재개
 - **VideoToolbox 하드웨어 가속**: Mac M1/M2에서 고속 인코딩
 - **기기별 자동 감지**: Nikon N-Log, iPhone, GoPro, DJI 자동 인식
@@ -1158,6 +1158,22 @@ scripts/repackage.py
 ## FFmpeg 필터 참조
 
 ### 세로 영상 레이아웃
+
+기본 출력은 가로 16:9(3840×2160)입니다. 세로 영상 양옆에 원본을 흐리게 채우는 대신 검정이나 흰색을 선택할 수 있습니다.
+
+```bash
+tubearchive --portrait-background black ~/Videos/
+tubearchive --portrait-background white ~/Videos/
+tubearchive --auto-portrait --portrait-background black ~/Videos/
+```
+
+마지막 명령은 인트로·아웃트로까지 모두 세로이면 9:16(2160×3840)으로 저장합니다. 9:16 원본은 화면을 가득 채우고, 비율이 다른 세로 원본은 자르지 않고 남는 공간만 검정으로 채웁니다. 가로 또는 정사각형 영상이 하나라도 있으면 가로로 저장하고 세로 영상 양옆을 검정으로 채웁니다.
+
+설정 파일의 `[general]`에 `auto_portrait = true`와 `portrait_background = "black"`을 저장할 수 있습니다. 한 번만 가로 출력으로 바꾸려면 `--no-auto-portrait`를 사용하세요. 배경은 `blur`(기본), `black`, `white` 중에서 고릅니다.
+
+**업데이트 시 참고 사항** — iPhone 등에서 가로로 저장하고 표시 행렬로 90도 회전한 세로 영상도 이제 세로로 인식합니다. 이전에 가로로 인식해 검정 여백을 붙였던 영상은 기본 설정에서 블러 배경으로 바뀝니다. 검정 여백을 유지하려면 `--portrait-background black`을 사용하세요. 방향 판정이나 전경 크기가 달라진 클립은 작업을 재개할 때 다시 변환합니다.
+
+기본 블러 필터의 구성은 다음과 같습니다.
 
 ```bash
 [0:v]split=2[bg][fg];

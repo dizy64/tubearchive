@@ -4,7 +4,7 @@
 지원하는 코덱은 VideoToolbox를 우선 사용하고, 실패 시 같은 코덱의 소프트웨어 인코더를 사용한다.
 
 주요 기능:
-    - 세로 영상 → 가로(3840x2160) 레이아웃 자동 변환 (블러 배경)
+    - 세로 영상 → 가로 배경 합성 또는 세로 9:16 출력
     - HDR(HLG/PQ) → SDR 톤매핑
     - 오디오 노이즈 제거 (afftdn)
     - 클립 간 Dip-to-Black 페이드
@@ -264,7 +264,7 @@ class Transcoder:
         """세로/가로 영상에 맞는 FFmpeg 커맨드를 생성한다.
 
         세로 영상(portrait)은 ``filter_complex`` 인자로 전달하여
-        split→blur→overlay 파이프라인을 구성하고,
+        배경 합성 또는 단색 여백을 적용하고,
         가로 영상은 ``video_filter`` (-vf) 인자를 사용한다.
 
         Args:
@@ -278,7 +278,7 @@ class Transcoder:
         Returns:
             FFmpeg 명령어 인자 리스트.
         """
-        # 세로: filter_complex (split → blur → overlay), 가로: -vf
+        # 세로: filter_complex, 가로: -vf
         if metadata.is_portrait:
             return self.executor.build_transcode_command(
                 input_path=video_file.path,
@@ -396,6 +396,7 @@ class Transcoder:
         progress_info_callback: Callable[[ProgressInfo], None] | None = None,
         codec: str = "hevc",
         *,
+        portrait_background: str = "blur",
         external_audio_method: str | None = None,
         require_edits: bool = False,
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
@@ -518,10 +519,14 @@ class Transcoder:
                 )
 
         # 실제 필터 인자를 재개 판단에도 사용한다. 분석 중 생기는 임시 모션 파일명은 제외한다.
+        width, height = metadata.width, metadata.height
+        if metadata.is_portrait and width > height:
+            # FFmpeg는 표시 행렬에 따라 필터 적용 전에 영상을 회전한다.
+            width, height = height, width
         build_filters = partial(
             create_combined_filter,
-            source_width=metadata.width,
-            source_height=metadata.height,
+            source_width=width,
+            source_height=height,
             total_duration=metadata.duration_seconds,
             is_portrait=metadata.is_portrait,
             target_width=target_width,
@@ -543,6 +548,9 @@ class Transcoder:
             watermark_color=watermark_color,
             watermark_alpha=watermark_alpha,
         )
+        # 기존 완료본 키는 실제 레이아웃이 달라질 때만 변경한다.
+        if metadata.is_portrait and target_width >= target_height and portrait_background != "blur":
+            build_filters.keywords["portrait_background"] = portrait_background
         inputs = [video_file.path]
         if resolved_external_audio_path is not None:
             inputs.append(resolved_external_audio_path)

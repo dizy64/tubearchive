@@ -1900,3 +1900,24 @@ def test_resume_reencodes_only_changed_audio_edits(
         )
         assert (output != old) is (edit != "none")
         assert execute.call_count == int(edit != "none")
+
+
+def test_rotated_portrait_blur_uses_display_size(
+    mock_transcoder: MagicMock, source_clip: tuple[VideoFile, VideoMetadata]
+) -> None:
+    """표시 행렬로 회전한 세로 영상의 전경을 늘리지 않고 기본 블러 키를 유지한다."""
+    from dataclasses import replace
+
+    from tubearchive.infra.ffmpeg.effects import create_combined_filter
+
+    video, metadata = source_clip
+    rotated = replace(metadata, width=1920, height=1080, is_portrait=True)
+    with patch(
+        "tubearchive.domain.media.transcoder.create_combined_filter", wraps=create_combined_filter
+    ) as filters:
+        mock_transcoder.transcode_video(video, metadata=rotated)
+    args = filters.call_args.kwargs
+    assert (args["source_width"], args["source_height"]) == (1080, 1920)
+    assert "portrait_background" not in args
+    graph = mock_transcoder.executor.build_transcode_command.call_args.kwargs["filter_complex"]
+    assert "[fg]scale=1215:2160" in graph

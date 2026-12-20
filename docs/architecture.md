@@ -191,8 +191,9 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 `parse_loudnorm_stats()`는 유한성과 FFmpeg 2차 필터 인자 범위를 확인한다. `parse_silence_segments()`는 지수 표기를 포함한 시간값을 읽고 음수·비유한 값·역순 구간을 거부한다. 기존 `effects` 모듈에서도 두 함수와 결과 타입을 가져올 수 있다. vidstab과 drawtext 지원 여부는 FFmpeg 오류 메시지와 stderr를 함께 보고 판별한다.
 
 **infra/ffmpeg/effects.py**: 필터 생성기
-- `create_combined_filter()`: 세로/가로 영상 → 3840x2160 표준화 (`stabilize_filter` 파라미터로 안정화 적용)
-- 세로: split → blur background (`PORTRAIT_BLUR_RADIUS=20`) → overlay foreground
+- `create_combined_filter()`: 기본 3840x2160, `--auto-portrait`에서 템플릿까지 모두 세로이면 2160x3840으로 통일 (`stabilize_filter` 파라미터로 안정화 적용)
+- 세로 단색 배경과 9:16 출력은 scale → pad → setsar로 원본 전체를 중앙에 맞춘다.
+- 세로 기본 블러: split → blur background (`PORTRAIT_BLUR_RADIUS=20`) → overlay foreground
 - HDR→SDR: `colorspace=all=bt709:iall=bt2020` (color_transfer가 HLG/PQ인 경우)
 - Dip-to-Black: fade in/out 0.5초
 - Silence: 무음 구간 감지 및 제거
