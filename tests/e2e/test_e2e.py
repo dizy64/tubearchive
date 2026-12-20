@@ -345,6 +345,37 @@ class TestMixedInputs:
         stream = next(s for s in probe_video(result)["streams"] if s["codec_type"] == "video")
         assert (stream["width"], stream["height"]) == ((3840, 2160) if mixed else (2160, 3840))
 
+    @pytest.mark.parametrize("template", ["intro", "outro"])
+    def test_auto_portrait_with_landscape_template(
+        self,
+        template: str,
+        portrait_video: Path,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """가로 템플릿이 하나라도 있으면 세로 본편도 가로로 변환한다."""
+        monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+        clip = create_test_video(e2e_video_dir / "template.mov", duration=0.6)
+        result = run_pipeline(
+            ValidatedArgs(
+                targets=[portrait_video],
+                output=e2e_output_dir / "templated.mp4",
+                output_dir=None,
+                no_resume=False,
+                keep_temp=False,
+                dry_run=False,
+                auto_portrait=True,
+                template_intro=clip if template == "intro" else None,
+                template_outro=clip if template == "outro" else None,
+                fade_duration=0,
+            )
+        )
+        stream = next(s for s in probe_video(result)["streams"] if s["codec_type"] == "video")
+        assert (stream["width"], stream["height"]) == (3840, 2160)
+        assert float(stream["duration"]) >= 2.5
+
     def test_mixed_landscape_portrait_merge(
         self,
         mixed_videos: Path,
