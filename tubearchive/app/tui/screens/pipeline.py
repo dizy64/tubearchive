@@ -295,7 +295,7 @@ class PipelinePane(Widget):
     def _refresh_analyze_button(self, targets: list[Path]) -> None:
         """scope=long이고 외부 오디오 디렉토리가 설정된 경우에만 사전 분석 버튼 활성화."""
         options = self.query_one(OptionsPane)
-        state = options.collect_state()
+        state = options.collect_state(validate_fade=False)
         can_analyze = (
             bool(targets)
             and state.external_audio_scope == "long"
@@ -331,7 +331,7 @@ class PipelinePane(Widget):
         browser = self.query_one(FileBrowserPane)
         options = self.query_one(OptionsPane)
         targets = browser.get_selected_targets()
-        state = options.collect_state()
+        state = options.collect_state(validate_fade=False)
         wav_dir = Path(state.external_audio_dir.strip()).expanduser()
         temp_dir = get_temp_dir()
         # run_pipeline과 동일한 필터를 사전 분석에도 적용해 제외 대상(템플릿/타임랩스 등)이
@@ -414,8 +414,11 @@ class PipelinePane(Widget):
 
     def _launch_pipeline(self) -> None:
         """ValidatedArgs 빌드 → worker 실행."""
+        from tubearchive.app.tui.app import TubeArchiveApp
         from tubearchive.app.tui.bridge import build_validated_args
 
+        app = self.app
+        config = app.config if isinstance(app, TubeArchiveApp) else None
         browser = self.query_one(FileBrowserPane)
         options = self.query_one(OptionsPane)
         targets = browser.get_selected_targets()
@@ -423,25 +426,24 @@ class PipelinePane(Widget):
         try:
             state = options.collect_state()
             # YouTube 탭에서 Apply/Save한 값을 파이프라인 상태에 반영
-            yt = getattr(self.app, "_youtube_applied", {})
+            yt = getattr(app, "_youtube_applied", {})
             if "upload_privacy" in yt:
                 state.upload_privacy = str(yt["upload_privacy"])
             if "upload_playlists" in yt:
                 state.upload_playlists = list(yt["upload_playlists"])
-            validated_args = build_validated_args(targets, state)
+            validated_args = build_validated_args(
+                targets, state, device_luts=config.color_grading.device_luts if config else None
+            )
         except ValueError as exc:
             self.query_one("#pipeline-status", Label).update(f"[red]{exc}[/]")
             return
 
         notifier = None
-        if getattr(validated_args, "notify", False):
+        if validated_args.notify and config is not None:
             try:
-                from tubearchive.app.tui.app import TubeArchiveApp
                 from tubearchive.infra.notification.notifier import Notifier
 
-                app = self.app
-                if isinstance(app, TubeArchiveApp):
-                    notifier = Notifier(app.config.notification)
+                notifier = Notifier(config.notification)
             except Exception as exc:
                 logger.warning("Notifier 초기화 실패, 알림 비활성화: %s", exc)
 

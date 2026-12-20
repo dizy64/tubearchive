@@ -83,7 +83,7 @@ class _OptionRow(Horizontal):
         elif opt.widget in ("input", "input_float", "input_int"):
             placeholder = opt.hint or ""
             yield Input(
-                value=str(raw_val) if raw_val not in ("", 0, 0.0) else "",
+                value=str(raw_val) if raw_val is not None else "",
                 placeholder=placeholder,
                 id=widget_id,
             )
@@ -164,8 +164,8 @@ class OptionsPane(Widget):
             event.stop()
             self.post_message(self.PresetAction(event.button.id))
 
-    def collect_state(self) -> TuiOptionState:
-        """현재 위젯 값을 읽어 TuiOptionState를 반환한다."""
+    def collect_state(self, *, validate_fade: bool = True) -> TuiOptionState:
+        """위젯 값을 수집한다. 페이드를 사용하지 않는 오디오 사전 분석은 입력 중에도 허용한다."""
         state = TuiOptionState()
         for category in CATEGORY_DEFS:
             for opt in category.options:
@@ -187,6 +187,12 @@ class OptionsPane(Widget):
                         raw = self.query_one(f"#{wid}", Input).value.strip()
                         if raw:
                             setattr(state, opt.field, int(raw))
+                elif opt.field == "fade_duration" and validate_fade:
+                    # 잘못된 입력을 기본값으로 바꾸면 원본 업로드로 판정될 수 있다.
+                    try:
+                        state.fade_duration = float(self.query_one(f"#{wid}", Input).value)
+                    except ValueError as exc:
+                        raise ValueError("페이드 시간은 숫자로 입력하세요.") from exc
                 elif opt.widget == "input_float":
                     with contextlib.suppress(Exception):
                         raw = self.query_one(f"#{wid}", Input).value.strip()

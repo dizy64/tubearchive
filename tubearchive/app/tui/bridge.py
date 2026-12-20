@@ -11,19 +11,22 @@ from pathlib import Path
 
 from tubearchive.app.cli.validators import ValidatedArgs, validate_edit_options
 from tubearchive.app.tui.models import TuiOptionState
-from tubearchive.config import get_default_codec, get_default_fade_duration
+from tubearchive.config import get_default_codec
 from tubearchive.shared.validators import parse_clip_adjust_list
 
 
 def build_validated_args(
     targets: list[Path],
     state: TuiOptionState,
+    *,
+    device_luts: dict[str, str] | None = None,
 ) -> ValidatedArgs:
     """TUI 상태에서 ValidatedArgs를 생성한다.
 
     Args:
         targets: 파일 브라우저에서 선택된 대상 경로 목록.
         state: 옵션 패널에서 수집된 TUI 옵션 상태.
+        device_luts: 앱 설정에서 읽은 기기별 LUT 경로.
 
     Returns:
         실행 준비된 :class:`ValidatedArgs` 인스턴스.
@@ -31,6 +34,8 @@ def build_validated_args(
     Raises:
         ValueError: targets가 비어있거나 유효하지 않은 값이 있을 경우.
     """
+    from tubearchive.config import get_default_fade_duration, get_default_normalize_audio
+
     if not targets:
         raise ValueError("처리할 파일이나 디렉토리를 선택하세요.")
 
@@ -100,6 +105,7 @@ def build_validated_args(
         dry_run=state.dry_run,
         # Audio
         normalize_audio=state.normalize_audio,
+        normalize_audio_requested=state.normalize_audio and not get_default_normalize_audio(),
         denoise=state.denoise,
         denoise_level=state.denoise_level,
         external_audio_path=external_audio_path,
@@ -134,6 +140,7 @@ def build_validated_args(
         # Color
         lut_path=lut_path,
         auto_lut=state.auto_lut,
+        device_luts=device_luts or None,
         lut_before_hdr=state.lut_before_hdr,
         # Watermark
         watermark=state.watermark,

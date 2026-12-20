@@ -411,6 +411,84 @@ async def test_options_pane_preserves_zero_float_value() -> None:
     assert state.camera_audio_volume == 0.0
 
 
+@pytest.mark.asyncio
+async def test_single_upload_preserves_zero_fade_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tubearchive.app.cli.validators import direct_upload_if_single
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.widgets.option_panels import OptionsPane
+
+    monkeypatch.setenv("TUBEARCHIVE_FADE_DURATION", "0")
+    monkeypatch.delenv("TUBEARCHIVE_CODEC", raising=False)
+    app = TubeArchiveApp(initial_path=tmp_path)
+    async with app.run_test(headless=True, size=(120, 40)):
+        options = app.query_one(OptionsPane)
+        options.set_field_value("upload", True)
+        args = build_validated_args([tmp_path / "clip.mp4"], options.collect_state())
+
+    assert args.fade_duration == 0
+    assert direct_upload_if_single(args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["abc", ""])
+async def test_single_upload_rejects_invalid_fade_before_worker(tmp_path: Path, value: str) -> None:
+    from unittest.mock import patch
+
+    from textual.widgets import Label
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.widgets.file_browser import FileBrowserPane
+    from tubearchive.app.tui.widgets.option_panels import OptionsPane
+
+    app = TubeArchiveApp(initial_path=tmp_path)
+    async with app.run_test(headless=True, size=(120, 40)):
+        pane = app.query_one(PipelinePane)
+        browser = pane.query_one(FileBrowserPane)
+        options = pane.query_one(OptionsPane)
+        options.set_field_value("upload", True)
+        options.set_field_value("fade_duration", value)
+        with (
+            patch.object(browser, "get_selected_targets", return_value=[tmp_path / "clip.mp4"]),
+            patch.object(pane, "_run_pipeline_worker") as worker,
+        ):
+            pane._refresh_run_button()
+            pane._launch_pipeline()
+        worker.assert_not_called()
+        assert "페이드" in str(pane.query_one("#pipeline-status", Label).render())
+
+
+@pytest.mark.asyncio
+async def test_single_upload_passes_device_luts_for_auto_lut(tmp_path: Path) -> None:
+    """파일이 없는 매핑도 기기 확인 후 누락을 감지할 수 있도록 전달한다."""
+    from unittest.mock import patch
+
+    from tubearchive.app.tui.app import TubeArchiveApp
+    from tubearchive.app.tui.widgets.file_browser import FileBrowserPane
+    from tubearchive.app.tui.widgets.option_panels import OptionsPane
+    from tubearchive.config import AppConfig, ColorGradingConfig
+
+    device_luts = {"nikon": str(tmp_path / "missing.cube")}
+    config = AppConfig(color_grading=ColorGradingConfig(device_luts=device_luts))
+    app = TubeArchiveApp(initial_path=tmp_path, config=config)
+    async with app.run_test(headless=True, size=(120, 40)):
+        pane = app.query_one(PipelinePane)
+        browser = pane.query_one(FileBrowserPane)
+        options = pane.query_one(OptionsPane)
+        options.set_field_value("upload", True)
+        options.set_field_value("auto_lut", True)
+        with (
+            patch.object(browser, "get_selected_targets", return_value=[tmp_path / "clip.mp4"]),
+            patch.object(pane, "_run_pipeline_worker") as worker,
+        ):
+            pane._launch_pipeline()
+        args = worker.call_args.args[0]
+        assert args.auto_lut
+        assert args.device_luts == device_luts
+
+
 # ---------------------------------------------------------------------------
 # Notifier 조건부 생성 경로 테스트
 # ---------------------------------------------------------------------------
