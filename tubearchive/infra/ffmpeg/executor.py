@@ -224,7 +224,6 @@ class FFmpegExecutor:
         # 필터 및 스트림 매핑
         mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
         if mix_audio:
-            base_video_filter = filter_complex or video_filter or "null"
             # 카메라 입력이 먼저 끝나면 amix가 외부음의 크기를 두 배로 올린다.
             # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.
             camera_audio_chain = f"volume={camera_audio_volume:g}"
@@ -245,17 +244,11 @@ class FFmpegExecutor:
                 f"[1:a:0]{external_audio_chain}[external_a];"
                 f"{mixed_audio_chain},apad[a_out]"
             )
-            if filter_complex:
-                cmd.extend(["-filter_complex", f"{base_video_filter};{mix_audio_filter}"])
-                cmd.extend(["-map", "[v_out]", "-map", "[a_out]"])
-            else:
-                if "[v_out]" in base_video_filter:
-                    video_graph = base_video_filter
-                else:
-                    video_graph = f"[0:v]{base_video_filter}[v_out]"
-                cmd.extend(["-filter_complex", f"{video_graph};{mix_audio_filter}"])
-                cmd.extend(["-map", "[v_out]", "-map", "[a_out]"])
-        elif filter_complex:
+            # FFmpeg 6.1은 영상과 무한 apad가 한 그래프에 있으면 -shortest 종료 시 ENOSPC를 낸다.
+            cmd.extend(["-filter_complex", mix_audio_filter])
+            audio_map = "[a_out]"
+
+        if filter_complex:
             cmd.extend(["-filter_complex", filter_complex])
             cmd.extend(["-map", "[v_out]", "-map", audio_map])
         elif video_filter or external_audio_path is not None:

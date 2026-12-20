@@ -213,11 +213,31 @@ class TestFFmpegExecutor:
         assert "[0:a:0]volume=0.12" in filter_complex
         assert cmd[cmd.index("-itsoffset") + 1] == "0.42"
         assert f"[1:a:0]{external_filter}" in filter_complex
+        assert "0:v:0" in cmd
+        if video_filter:
+            assert cmd[cmd.index("-vf") + 1] == video_filter
         assert "amix=inputs=2:duration=longest" in filter_complex
         assert "afade=t=in:st=0:d=0.5,apad[a_out]" in filter_complex
         assert "-af" not in cmd
         assert "-shortest" in cmd
         assert "[a_out]" in cmd
+
+    def test_mix_keeps_portrait_graph_separate(self, executor: FFmpegExecutor) -> None:
+        """영상과 무한 패딩을 같은 그래프에 넣으면 FFmpeg 6.1에서 종료 시 실패한다."""
+        portrait = "[0:v]split[bg][fg];[bg]boxblur=2[blur];[blur][fg]overlay[v_out]"
+        cmd = executor.build_transcode_command(
+            input_path=Path("/input/video.mp4"),
+            output_path=Path("/output/video.mp4"),
+            profile=PROFILE_SDR,
+            filter_complex=portrait,
+            external_audio_path=Path("/input/mic.wav"),
+            external_audio_mode="mix",
+            video_duration=2.0,
+        )
+        graphs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-filter_complex"]
+        assert portrait in graphs
+        assert any("amix=" in graph and "apad[a_out]" in graph for graph in graphs)
+        assert [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-map"] == ["[v_out]", "[a_out]"]
 
     def test_build_command_with_external_audio_tempo_uses_atempo_and_apad(
         self, executor: FFmpegExecutor
