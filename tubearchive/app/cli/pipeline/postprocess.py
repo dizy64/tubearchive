@@ -227,8 +227,9 @@ def _apply_post_merge_loudnorm(
         return video_path
 
     logger.info("Running post-merge loudnorm analysis pass")
+    executor = FFmpegExecutor()
     try:
-        analysis = LoudnormAnalyzer(FFmpegExecutor()).analyze(
+        analysis = LoudnormAnalyzer(executor).analyze(
             video_path, target_tp=POST_MERGE_AAC_TARGET_TP
         )
     except (FFmpegError, ValueError) as e:
@@ -246,6 +247,17 @@ def _apply_post_merge_loudnorm(
         peak_safe_analysis,
         target_tp=POST_MERGE_AAC_TARGET_TP,
     )
+    # FFmpeg 6.1은 영상 복사 시 마지막 프레임을 짧게 표시할 수 있다.
+    # AAC 패딩까지 겹치지 않도록 병합본의 영상 끝을 기준으로 오디오만 제한한다.
+    try:
+        timing = executor.probe_clip_timing(video_path)
+    except ValueError as exc:
+        logger.warning("정규화 시 AAC 패딩 제한 생략: %s", exc)
+    else:
+        # 원래부터 영상보다 한 패킷 넘게 긴 오디오는 패딩으로 단정할 수 없다.
+        if not timing.has_excess_audio:
+            loudnorm_filter += f",atrim=end={timing.video_end:.6f}"
+
     cmd = [
         "ffmpeg",
         "-y",

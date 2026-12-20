@@ -363,6 +363,42 @@ def test_loudnorm_preserves_audio_timeline(tmp_path: Path, gap: bool) -> None:
         assert onset / 8000 == pytest.approx(0.2, abs=0.005)
 
 
+def test_loudnorm_bounds_aac_padding_after_concat(tmp_path: Path) -> None:
+    """B 프레임 없이 병합한 영상의 시작 지연에 AAC 패딩이 더해지지 않아야 한다."""
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=160x90:r=30:d=3.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=3.5",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-c:a",
+            "aac",
+            str(clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+    merged = tmp_path / "merged.mp4"
+    Merger(temp_dir=tmp_path / "merge_tmp").merge([clip, clip], merged)
+    output = tmp_path / "normalized.mp4"
+    assert _apply_post_merge_loudnorm(merged, output) == output
+    timing = FFmpegExecutor().probe_clip_timing(output)
+    assert timing.video_frames == 210
+    assert abs(timing.audio_end - timing.video_end) <= AAC_END_TOLERANCE
+
+
 # ---------- Loudnorm 샘플레이트 회귀 테스트 (핵심) ----------
 
 
