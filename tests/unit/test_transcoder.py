@@ -839,6 +839,34 @@ class TestTranscoderFallback:
         mock_transcoder.executor.run.assert_not_called()
         mock_transcoder.job_repo.mark_processing.assert_not_called()
 
+    @pytest.mark.parametrize("same_file", [True, False])
+    def test_resume_after_volume_remount(
+        self,
+        tmp_path: Path,
+        mock_transcoder: MagicMock,
+        mock_metadata: MagicMock,
+        video_file: MagicMock,
+        same_file: bool,
+    ) -> None:
+        """재마운트로 장치 번호만 바뀐 원본과 생성 시각이 다른 파일을 구분한다."""
+        from types import SimpleNamespace
+
+        info = SimpleNamespace(
+            st_dev=10, st_ino=8, st_size=0, st_mtime_ns=100, st_ctime_ns=100, st_birthtime=1.0
+        )
+        video_file.path = MagicMock(spec=Path, wraps=video_file.path)
+        video_file.path.stat.return_value = info
+        previous = self._completed_clip(tmp_path, mock_transcoder, video_file, mock_metadata)
+        if same_file:
+            info.st_dev += 1
+        else:
+            info.st_birthtime += 1
+
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(video_file, metadata=mock_metadata)
+        assert (output == previous) is same_file
+        assert mock_transcoder.executor.run.call_count == int(not same_file)
+
     @pytest.mark.parametrize("changed", ["legacy", "source", "fade", "watermark", "denoise"])
     def test_resume_rejects_different_clip_conditions(
         self,

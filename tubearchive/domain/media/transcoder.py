@@ -136,7 +136,7 @@ def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | N
     return str(resolved)
 
 
-def _input_state(path: Path) -> tuple[str, int, int, int, int, int] | None:
+def _input_state(path: Path) -> tuple[str, float | None, int, int, int, int] | None:
     """긴 영상과 녹음을 매번 읽지 않고 교체·수정 여부를 확인한다."""
     try:
         info = path.stat()
@@ -145,7 +145,8 @@ def _input_state(path: Path) -> tuple[str, int, int, int, int, int] | None:
         return None
     return (
         str(path.absolute()),
-        info.st_dev,
+        # 장치 번호는 같은 볼륨을 다시 연결해도 달라질 수 있다.
+        getattr(info, "st_birthtime", None),
         info.st_ino,
         info.st_size,
         info.st_mtime_ns,
