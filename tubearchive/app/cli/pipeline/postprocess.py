@@ -401,15 +401,16 @@ def _apply_subtitle_burn(
         ]
         # 실패 시 삭제할 중간 파일의 이름을 먼저 확보한다.
         output_path.touch(exist_ok=False)
+        result = None
         try:
             result = subprocess.run(cmd, capture_output=True, text=True)
-        except OSError, subprocess.SubprocessError:
-            output_path.unlink(missing_ok=True)
-            raise
+        finally:
+            # Ctrl+C로 중단된 파일이 다음 시도의 배타적 생성을 막지 않게 한다.
+            if result is None or result.returncode != 0:
+                output_path.unlink(missing_ok=True)
         if result.returncode == 0:
             return output_path
         last_stderr = result.stderr
-        output_path.unlink(missing_ok=True)
         if "videotoolbox" in profile.video_codec:
             logger.warning(
                 "Subtitle burn failed with %s, retrying in software", profile.video_codec

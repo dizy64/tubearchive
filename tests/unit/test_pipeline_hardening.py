@@ -172,6 +172,44 @@ def test_subtitle_burn_uses_videotoolbox_then_libx265_fallback(tmp_path: Path) -
     ]
 
 
+def test_interrupted_subtitle_burn_can_retry_without_removing_existing_files(
+    tmp_path: Path,
+) -> None:
+    """중단된 인코딩의 조각만 지우고, 재시도에 성공한 파일은 다음 호출에서도 보호한다."""
+    from tubearchive.app.cli.pipeline.postprocess import _apply_subtitle_burn, subtitle_burn_path
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"original")
+    captions = tmp_path / "captions.srt"
+    captions.write_text("captions", encoding="utf-8")
+    output = subtitle_burn_path(video)
+
+    def interrupt(cmd: list[str], **_: object) -> None:
+        Path(cmd[-1]).write_bytes(b"partial")
+        raise KeyboardInterrupt
+
+    with (
+        patch("tubearchive.app.cli.pipeline.postprocess.subprocess.run", side_effect=interrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _apply_subtitle_burn(video, captions)
+    assert not output.exists()
+
+    def complete(cmd: list[str], **_: object) -> SimpleNamespace:
+        Path(cmd[-1]).write_bytes(b"complete")
+        return SimpleNamespace(returncode=0)
+
+    with patch(
+        "tubearchive.app.cli.pipeline.postprocess.subprocess.run", side_effect=complete
+    ) as run:
+        assert _apply_subtitle_burn(video, captions) == output
+        with pytest.raises(FileExistsError):
+            _apply_subtitle_burn(video, captions)
+        run.assert_called_once()
+    assert output.read_bytes() == b"complete"
+    assert video.read_bytes() == b"original"
+
+
 def test_subtitle_result_replaces_final_without_preemptive_unlink(tmp_path: Path) -> None:
     """교체 실패 전까지 기존 병합 결과를 먼저 삭제하지 않는다."""
     from tubearchive.app.cli.pipeline.postprocess import _apply_post_merge_processing
