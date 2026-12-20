@@ -109,7 +109,7 @@ class TestTranscoderMetadataReuse:
             mock_transcoder.executor.run.return_value = None
             mock_transcoder.executor.build_transcode_command.return_value = ["ffmpeg"]
 
-            mock_transcoder.transcode_video(
+            output, _, _ = mock_transcoder.transcode_video(
                 video_file,
                 external_audio_path=external_audio,
                 sync_audio_clap=True,
@@ -124,6 +124,7 @@ class TestTranscoderMetadataReuse:
         assert build_call.kwargs["external_audio_offset"] == pytest.approx(0.6)
         assert build_call.kwargs["external_audio_mode"] == "mix"
         assert build_call.kwargs["camera_audio_volume"] == 0.12
+        mock_transcoder.executor.trim_padded_audio.assert_called_once_with(output)
 
     def test_external_audio_dir_selects_candidate_and_applies_drift(
         self,

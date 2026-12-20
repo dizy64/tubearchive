@@ -187,17 +187,23 @@ class TestFFmpegExecutor:
         assert "1:a:0" in cmd
         assert "-vf" not in cmd
 
+    @pytest.mark.parametrize(
+        ("video_filter", "tempo", "external_filter"),
+        [("scale=3840:2160", 1.0, "anull"), (None, 1.002, "atempo=1.002")],
+    )
     def test_build_command_with_external_audio_mix_uses_amix(
-        self, executor: FFmpegExecutor
+        self, executor: FFmpegExecutor, video_filter: str | None, tempo: float, external_filter: str
     ) -> None:
         """mix 모드는 외부 오디오와 카메라 오디오를 amix로 합성한다."""
         cmd = executor.build_transcode_command(
             input_path=Path("/input/video.mp4"),
             output_path=Path("/output/video.mp4"),
             profile=PROFILE_SDR,
-            video_filter="scale=3840:2160",
+            video_filter=video_filter,
             external_audio_path=Path("/input/mic.wav"),
             external_audio_mode="mix",
+            external_audio_offset=0.42,
+            external_audio_tempo=tempo,
             camera_audio_volume=0.12,
             audio_filter="afade=t=in:st=0:d=0.5",
         )
@@ -205,11 +211,12 @@ class TestFFmpegExecutor:
         assert "-filter_complex" in cmd
         filter_complex = cmd[cmd.index("-filter_complex") + 1]
         assert "[0:a:0]volume=0.12" in filter_complex
-        assert "[1:a:0]anull" in filter_complex
-        assert "amix=inputs=2" in filter_complex
-        assert "afade=t=in:st=0:d=0.5" in filter_complex
+        assert cmd[cmd.index("-itsoffset") + 1] == "0.42"
+        assert f"[1:a:0]{external_filter}" in filter_complex
+        assert "amix=inputs=2:duration=longest" in filter_complex
+        assert "afade=t=in:st=0:d=0.5,apad[a_out]" in filter_complex
         assert "-af" not in cmd
-        assert "duration=first" in filter_complex
+        assert "-shortest" in cmd
         assert "[a_out]" in cmd
 
     def test_build_command_with_external_audio_tempo_uses_atempo_and_apad(

@@ -77,19 +77,22 @@ def create_pulse_audio(path: Path, *, duration: float, pulses: tuple[float, ...]
     return path
 
 
-def estimate_audio_frequency(
+def measure_audio(
     path: Path,
     *,
     sample_rate: int = 8000,
+    start: float = 0.0,
     duration: float = 0.75,
-) -> float:
-    """출력 오디오의 대략적 주파수를 zero-crossing으로 추정한다."""
+) -> tuple[float, float]:
+    """지정한 구간의 추정 주파수와 PCM 샘플의 RMS를 반환한다."""
     cmd = [
         "ffmpeg",
         "-v",
         "error",
         "-i",
         str(path),
+        "-ss",
+        str(start),
         "-vn",
         "-ac",
         "1",
@@ -119,7 +122,16 @@ def estimate_audio_frequency(
         previous = sign
 
     analyzed_duration = len(samples) / sample_rate
-    return crossings / (2 * analyzed_duration)
+    rms = (sum(sample * sample for sample in samples) / len(samples)) ** 0.5
+    return crossings / (2 * analyzed_duration), rms
+
+
+def assert_clip_timing(path: Path, expected_frames: int) -> None:
+    """영상 프레임을 보존하고 두 스트림이 AAC 한 패킷 이내에 끝나는지 확인한다."""
+    streams = {s["codec_type"]: s for s in probe_video(path)["streams"]}
+    assert int(streams["video"]["nb_frames"]) == expected_frames
+    ends = {kind: float(s["start_time"]) + float(s["duration"]) for kind, s in streams.items()}
+    assert abs(ends["audio"] - ends["video"]) < 0.025
 
 
 def create_pulse_video(path: Path, *, duration: float, pulses: tuple[float, ...]) -> Path:
@@ -304,7 +316,8 @@ class TestExternalAudio:
         assert result_path.stat().st_size > 0
         assert get_audio_stream_count(result_path) >= 1
         assert abs(get_video_duration(result_path) - 2.0) < 1.0
-        assert estimate_audio_frequency(result_path) > 700.0
+        frequency, _ = measure_audio(result_path)
+        assert frequency > 700.0
 
     def test_external_audio_shorter_than_video_preserves_video_duration(
         self,
@@ -370,6 +383,47 @@ class TestExternalAudio:
         assert result_path.stat().st_size > 0
         assert get_audio_stream_count(result_path) >= 1
         assert abs(get_video_duration(result_path) - 2.0) < 1.0
+        assert_clip_timing(result_path, expected_frames=60)
+
+    @pytest.mark.parametrize("external_duration", [3.0, 0.7])
+    def test_mix_preserves_video_after_camera_audio_ends(
+        self,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        external_duration: float,
+    ) -> None:
+        """내장음이 먼저 끝나면 남은 외부음을 재생하고 두 입력이 끝나면 무음으로 채운다."""
+        camera = create_external_wav(e2e_output_dir / "camera.wav", duration=0.4, frequency=440)
+        video = create_video_from_audio_segment(
+            e2e_video_dir / "clip.mp4",
+            camera,
+            source_start=0,
+            duration=2.0,
+            creation_time_utc=datetime(2026, 1, 1),
+        )
+        external = create_external_wav(e2e_output_dir / "mic.wav", duration=external_duration)
+        result = run_pipeline(
+            make_pipeline_args(
+                [video],
+                e2e_output_dir / "mixed.mp4",
+                db_path=e2e_db,
+                monkeypatch=monkeypatch,
+                external_audio_path=external,
+                external_audio_mode="mix",
+                fade_duration=0,
+            )
+        )
+
+        assert_clip_timing(result, expected_frames=60)
+        frequency, tail_rms = measure_audio(result, start=1.2)
+        if external_duration > 2:
+            _, mixed_rms = measure_audio(result, start=0.1, duration=0.2)
+            assert frequency == pytest.approx(880, abs=5)
+            assert tail_rms == pytest.approx(mixed_rms, rel=0.05)
+        else:
+            assert tail_rms < 1
 
     def test_external_audio_long_scope_matches_segments_pipeline(
         self,
@@ -471,27 +525,30 @@ class TestExternalAudio:
         assert abs(get_video_duration(result_path) - 2.0) < 1.0
 
 
+@pytest.mark.parametrize(("mode", "has_audio"), [("replace", True), ("mix", True), ("mix", False)])
 def test_external_audio_ends_with_short_video(
     e2e_video_dir: Path,
     e2e_output_dir: Path,
     e2e_db: Path,
     monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    has_audio: bool,
 ) -> None:
     """영상 뒤에 외부 녹음이 계속 재생되면 안 된다."""
-    video = create_test_video(e2e_video_dir / "short.mp4", duration=0.4, width=320, height=180)
+    video = create_test_video(
+        e2e_video_dir / "short.mp4", duration=0.4, width=320, height=180, audio=has_audio
+    )
     external = create_external_wav(e2e_output_dir / "long.wav", duration=1.5)
     result = run_pipeline(
         make_pipeline_args(
             [video],
-            e2e_output_dir / "replaced.mp4",
+            e2e_output_dir / "output.mp4",
             db_path=e2e_db,
             monkeypatch=monkeypatch,
             external_audio_path=external,
+            external_audio_mode=mode,
             fade_duration=0,
         )
     )
 
-    streams = {s["codec_type"]: s for s in probe_video(result)["streams"]}
-    ends = {kind: float(s["start_time"]) + float(s["duration"]) for kind, s in streams.items()}
-    assert int(streams["video"]["nb_frames"]) == 12
-    assert abs(ends["audio"] - ends["video"]) < 0.025
+    assert_clip_timing(result, expected_frames=12)

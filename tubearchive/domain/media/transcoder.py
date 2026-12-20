@@ -253,6 +253,7 @@ class Transcoder:
                 output_path=output_path,
                 profile=profile,
                 filter_complex=video_filter,
+                video_duration=metadata.duration_seconds,
                 audio_filter=audio_filter,
                 has_audio=metadata.has_audio,
                 external_audio_path=external_audio_path,
@@ -268,6 +269,7 @@ class Transcoder:
             output_path=output_path,
             profile=profile,
             video_filter=video_filter,
+            video_duration=metadata.duration_seconds,
             audio_filter=audio_filter,
             has_audio=metadata.has_audio,
             external_audio_path=external_audio_path,
@@ -421,10 +423,10 @@ class Transcoder:
         logger.info(f"Detected: {metadata.device_model}, {metadata.width}x{metadata.height}")
         video_id = self.register_video(video_file, metadata)
 
-        # 카메라 오디오가 없는 mix 요청도 외부 오디오 단독 사용으로 처리된다.
-        padded_audio = not metadata.has_audio or (
-            external_audio_mode == "replace"
-            and (external_audio_path is not None or external_audio_dir is not None)
+        padded_audio = (
+            not metadata.has_audio
+            or external_audio_path is not None
+            or external_audio_dir is not None
         )
 
         # 이전 실행에서 만든 변환본은 직접 수정하지 않는다.

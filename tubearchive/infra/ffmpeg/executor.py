@@ -137,6 +137,7 @@ class FFmpegExecutor:
         external_audio_tempo: float = 1.0,
         external_audio_start: float | None = None,
         external_audio_duration: float | None = None,
+        video_duration: float | None = None,
     ) -> list[str]:
         """
         트랜스코딩 FFmpeg 명령어 빌드.
@@ -160,6 +161,7 @@ class FFmpegExecutor:
             external_audio_tempo: drift 보정용 외부 오디오 atempo 비율.
             external_audio_start: 긴 외부 녹음에서 사용할 시작 시점(초).
             external_audio_duration: 긴 외부 녹음에서 사용할 길이(초).
+            video_duration: mix에서 카메라 오디오를 무음으로 채울 영상 구간 길이(초).
 
         Returns:
             FFmpeg 명령어 리스트
@@ -223,8 +225,13 @@ class FFmpegExecutor:
         mix_audio = external_audio_path is not None and external_audio_mode == "mix" and has_audio
         if mix_audio:
             base_video_filter = filter_complex or video_filter or "null"
+            # 카메라 입력이 먼저 끝나면 amix가 외부음의 크기를 두 배로 올린다.
+            # 무음 제거 필터에 무한 입력을 보내지 않도록 영상 길이까지만 채운다.
+            camera_audio_chain = f"volume={camera_audio_volume:g}"
+            if video_duration is not None:
+                camera_audio_chain += f",apad=whole_dur={video_duration:.6f}"
             mixed_audio_chain = (
-                "[camera_a][external_a]amix=inputs=2:duration=first:"
+                "[camera_a][external_a]amix=inputs=2:duration=longest:"
                 "dropout_transition=0:weights=1 1"
             )
             if audio_filter:
@@ -232,10 +239,11 @@ class FFmpegExecutor:
             external_audio_chain = (
                 f"atempo={external_audio_tempo:g}" if external_audio_tempo != 1.0 else "anull"
             )
+            # 무음 제거 등으로 합성 결과가 짧아져도 영상이 잘리지 않게 한다.
             mix_audio_filter = (
-                f"[0:a:0]volume={camera_audio_volume:g}[camera_a];"
+                f"[0:a:0]{camera_audio_chain}[camera_a];"
                 f"[1:a:0]{external_audio_chain}[external_a];"
-                f"{mixed_audio_chain}[a_out]"
+                f"{mixed_audio_chain},apad[a_out]"
             )
             if filter_complex:
                 cmd.extend(["-filter_complex", f"{base_video_filter};{mix_audio_filter}"])
@@ -259,8 +267,7 @@ class FFmpegExecutor:
 
         # 오디오 필터는 실제 오디오가 있을 때만 적용 (무음에는 불필요)
         effective_audio_filter = audio_filter
-        pad_external_audio = external_audio_path is not None and not mix_audio
-        if pad_external_audio:
+        if external_audio_path is not None and not mix_audio:
             external_filters: list[str] = []
             if external_audio_tempo != 1.0:
                 external_filters.append(f"atempo={external_audio_tempo:g}")
@@ -283,10 +290,7 @@ class FFmpegExecutor:
         cmd.extend(["-avoid_negative_ts", "make_zero"])
 
         # -shortest로 apad와 anullsrc의 생성을 멈춘 뒤 이미 출력된 초과분을 검사한다.
-        # amix는 영상 필터를 지정했을 때만 더 짧은 스트림에 맞춰 종료한다.
-        if pad_external_audio or (
-            (not has_audio or mix_audio) and (filter_complex or video_filter)
-        ):
+        if external_audio_path is not None or (not has_audio and (filter_complex or video_filter)):
             cmd.append("-shortest")
 
         # 출력 파일
