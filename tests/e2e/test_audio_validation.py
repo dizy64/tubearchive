@@ -21,12 +21,15 @@ from pathlib import Path
 import pytest
 
 from tubearchive.app.cli.main import run_pipeline
+from tubearchive.app.cli.pipeline import _apply_post_merge_loudnorm
+from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
 from tubearchive.domain.media.merger import (
     Merger,
     probe_audio_sample_rate,
     probe_stream_durations,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
+from tubearchive.infra.ffmpeg.parsers import AAC_END_TOLERANCE
 
 from .conftest import (
     create_mismatched_av_video,
@@ -308,6 +311,116 @@ class TestMergerMergeWithValidation:
         info = probe_video(output)
         audio_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
         assert len(audio_streams) >= 1
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_loudnorm_preserves_audio_timeline(tmp_path: Path, gap: bool) -> None:
+    """늦게 시작하는 오디오의 기준음과 종료 시각을 정규화 후에도 보존한다."""
+    source = tmp_path / "merged.mp4"
+    # 짧고 큰 기준음으로 동적 loudnorm을 유도한다. 클립 경계에 해당하는
+    # 약 43ms의 빈 구간은 실제 입력 시각의 일부이므로 뒤의 소리가 당겨지면 안 된다.
+    pulses = r"if(between(t\,3\,3.05)+between(t\,5\,5.05)\,0.8*sin(2*PI*1000*t)\,0)"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=160x90:r=30:d=7",
+            "-itsoffset",
+            "0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            f"aevalsrc={pulses}:s=48000:d=6.6",
+            "-af",
+            "aselect='not(between(t,1,1.04))'" if gap else "anull",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    output = tmp_path / "normalized.mp4"
+    assert _apply_post_merge_loudnorm(source, output) == output
+    timing = FFmpegExecutor().probe_clip_timing(output)
+    assert timing.video_frames == 210
+    assert abs(timing.audio_end - timing.video_end) <= AAC_END_TOLERANCE
+    # 구간별로 탐색해 디코딩된 샘플 개수만으로는 드러나지 않는 패킷 시각 오류를 잡는다.
+    for expected in (3.4, 5.4):
+        samples = extract_mono_pcm_samples(
+            output, sample_rate=8000, start_seconds=expected - 0.2, duration_seconds=0.4
+        )
+        onset = next(i for i, sample in enumerate(samples) if abs(sample) > 0.1)
+        assert onset / 8000 == pytest.approx(0.2, abs=0.005)
+
+
+@pytest.mark.parametrize("start", [0.0, 0.4])
+def test_loudnorm_bounds_aac_padding_after_concat(tmp_path: Path, start: float) -> None:
+    """B 프레임 없이 병합한 영상의 시작 지연에 AAC 패딩이 더해지지 않아야 한다."""
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=160x90:r=30:d=3.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=3.5",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-c:a",
+            "aac",
+            str(clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+    merged = tmp_path / "merged.mp4"
+    Merger(temp_dir=tmp_path / "merge_tmp").merge([clip, clip], merged)
+    if start:
+        shifted = tmp_path / "shifted.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(merged),
+                "-c",
+                "copy",
+                "-output_ts_offset",
+                str(start),
+                str(shifted),
+            ],
+            check=True,
+            timeout=30,
+        )
+        merged = shifted
+    assert float(probe_video(merged)["format"]["start_time"]) == pytest.approx(start, abs=0.001)
+    executor = FFmpegExecutor()
+    before = executor.probe_clip_timing(merged)
+    output = tmp_path / "normalized.mp4"
+    assert _apply_post_merge_loudnorm(merged, output) == output
+    timing = executor.probe_clip_timing(output)
+    assert timing.video_frames == 210
+    assert abs(timing.audio_end - timing.video_end) <= AAC_END_TOLERANCE
+    assert timing.audio_end <= before.video_end - start + 0.001
 
 
 # ---------- Loudnorm 샘플레이트 회귀 테스트 (핵심) ----------

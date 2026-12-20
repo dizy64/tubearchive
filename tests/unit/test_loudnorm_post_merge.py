@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tubearchive.infra.ffmpeg.parsers import ClipTiming
+
 LOUDNORM_JSON_STDERR = """
 [Parsed_loudnorm_0 @ 0x7f9b4] Summary:
 {
@@ -128,6 +130,9 @@ def test_runs_analysis_then_applies_loudnorm(
         mock_executor.run_analysis.return_value = LOUDNORM_JSON_STDERR.replace(
             '"0.50"', f'"{offset}"'
         )
+        mock_executor.probe_clip_timing.return_value = ClipTiming(
+            7.428, 7.44, 210, format_start=0.4
+        )
 
         result = _apply_post_merge_loudnorm(merged_video, output)
 
@@ -151,10 +156,41 @@ def test_runs_analysis_then_applies_loudnorm(
     # loudnorm 2nd pass 필터에 measured_I 측정값이 박혀 있어야 한다
     audio_filter_idx = cmd.index("-af") + 1
     audio_filter = cmd[audio_filter_idx]
-    assert "loudnorm" in audio_filter
+    # 분석과 적용에 같은 입력 시간축을 사용해야 한다.
+    input_filter, _ = analysis_audio_filter.split(",loudnorm=")
+    assert audio_filter.startswith(f"{input_filter},loudnorm=")
+    assert audio_filter.endswith(",asetpts=STARTPTS+N/SR/TB,atrim=end=7.028000")
     assert "TP=-2.8" in audio_filter
     assert "measured_I=-24.5" in audio_filter
     assert f"offset={expected}" in audio_filter
+
+
+@pytest.mark.parametrize(
+    "timing", [ClipTiming(7.0, 7.5, 210, format_start=0.0), ClipTiming(7.0, 7.0, 210), None]
+)
+def test_loudnorm_preserves_unconfirmed_audio_tail(
+    merged_video: Path, tmp_path: Path, timing: ClipTiming | None
+) -> None:
+    """한 패킷을 넘거나 길이를 모르는 오디오 꼬리는 임의로 자르지 않는다."""
+    from tubearchive.app.cli.pipeline import _apply_post_merge_loudnorm
+
+    output = tmp_path / "normalized.mp4"
+    with (
+        patch("tubearchive.app.cli.pipeline.postprocess._has_audio_stream", return_value=True),
+        patch("tubearchive.infra.ffmpeg.executor.FFmpegExecutor") as executor,
+        patch("tubearchive.app.cli.pipeline.postprocess.subprocess.run") as run,
+    ):
+        executor.return_value.run_analysis.return_value = LOUDNORM_JSON_STDERR
+        if timing is None:
+            executor.return_value.probe_clip_timing.side_effect = ValueError("missing duration")
+        else:
+            executor.return_value.probe_clip_timing.return_value = timing
+        run.return_value = _CompletedProc(returncode=0)
+
+        assert _apply_post_merge_loudnorm(merged_video, output) == output
+
+    cmd = run.call_args.args[0]
+    assert "atrim" not in cmd[cmd.index("-af") + 1]
 
 
 def test_ffmpeg_2nd_pass_failure_raises(merged_video: Path, tmp_path: Path) -> None:

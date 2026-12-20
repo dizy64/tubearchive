@@ -90,12 +90,13 @@ def test_silence_ignores_metadata_and_reads_filter_events(prefix):
 
 
 def test_clip_timing_accounts_for_different_stream_starts() -> None:
-    timing = parse_clip_timing("""{"streams":[
+    timing = parse_clip_timing("""{"format":{"start_time":"-0.025"},"streams":[
         {"codec_type":"video","start_time":"0.066","duration":"0.4","nb_frames":"12"},
-        {"codec_type":"audio","start_time":"0.045","duration":"0.43"}
+        {"codec_type":"audio","start_time":"-0.025","duration":"0.50"}
     ]}""")
     assert timing.video_end == pytest.approx(0.466)
     assert timing.audio_end == pytest.approx(0.475)
+    assert timing.format_start == pytest.approx(-0.025)
     assert not timing.has_excess_audio
 
 

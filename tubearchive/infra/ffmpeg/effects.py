@@ -60,6 +60,10 @@ LOUDNORM_TARGET_TP = -1.5
 LOUDNORM_TARGET_LRA = 11.0
 """라우드니스 범위 (Loudness Range) 목표 (LU)."""
 
+# 두 패스에서 클립 경계의 빈 구간을 무음으로 채워 샘플 수에 반영한다.
+# 기본 보정 기준(100ms)보다 짧은 AAC 한 패킷의 간격도 보존한다.
+_LOUDNORM_INPUT = "aresample=async=1:min_hard_comp=0.001"
+
 # 세로 영상 배경 블러 반경
 PORTRAIT_BLUR_RADIUS = 20
 
@@ -438,7 +442,9 @@ def create_loudnorm_analysis_filter(
     target_lra: float = LOUDNORM_TARGET_LRA,
 ) -> str:
     """1st pass: loudnorm 분석용 필터 문자열 생성."""
-    return f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+    return (
+        f"{_LOUDNORM_INPUT},loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+    )
 
 
 def create_loudnorm_filter(
@@ -448,14 +454,16 @@ def create_loudnorm_filter(
     target_lra: float = LOUDNORM_TARGET_LRA,
 ) -> str:
     """2nd pass: loudnorm 적용 필터 문자열 생성 (measured 값 포함)."""
+    # 동적 loudnorm은 끝의 짧은 블록에도 100ms 간격을 줄 수 있다.
+    # 첫 시각을 유지하고 이후 시각은 실제 출력 샘플 수로 계산한다.
     return (
-        f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+        f"{_LOUDNORM_INPUT},loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
         f":measured_I={analysis.input_i}"
         f":measured_TP={analysis.input_tp}"
         f":measured_LRA={analysis.input_lra}"
         f":measured_thresh={analysis.input_thresh}"
         f":offset={analysis.target_offset}"
-        f":linear=true"
+        ":linear=true,asetpts=STARTPTS+N/SR/TB"
     )
 
 

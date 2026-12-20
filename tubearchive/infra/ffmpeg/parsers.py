@@ -16,6 +16,7 @@ class ClipTiming:
     video_end: float
     audio_end: float
     video_frames: int
+    format_start: float | None = None
 
     @property
     def has_excess_audio(self) -> bool:
@@ -25,7 +26,8 @@ class ClipTiming:
 def parse_clip_timing(output: str) -> ClipTiming:
     """make_zero와 AAC 인코더 지연으로 두 스트림의 시작 시각이 다를 수 있다."""
     try:
-        streams = {s["codec_type"]: s for s in json.loads(output)["streams"]}
+        info = json.loads(output)
+        streams = {s["codec_type"]: s for s in info["streams"]}
         ends = {}
         for kind in ("video", "audio"):
             stream = streams[kind]
@@ -38,11 +40,15 @@ def parse_clip_timing(output: str) -> ClipTiming:
         frames = int(streams["video"]["nb_frames"])
         if frames <= 0:
             raise ValueError("nb_frames")
+        raw_start = info.get("format", {}).get("start_time")
+        format_start = float(raw_start) if raw_start is not None else None
+        if format_start is not None and not 0 < ends["video"] - format_start < 1e9:
+            raise ValueError("format.start_time")
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(
             "변환본의 영상·오디오 종료 시각 또는 프레임 수를 확인할 수 없습니다."
         ) from exc
-    return ClipTiming(ends["video"], ends["audio"], frames)
+    return ClipTiming(ends["video"], ends["audio"], frames, format_start)
 
 
 @dataclass(frozen=True)
