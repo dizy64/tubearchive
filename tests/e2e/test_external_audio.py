@@ -292,6 +292,61 @@ def test_resume_after_recorder_file_replaced(tmp_path: Path, use_directory: bool
 
 
 @pytest.mark.parametrize(
+    ("mode", "has_audio", "offset", "segment_start", "first_pulse"),
+    [
+        ("replace", True, -0.5, None, 0.5),
+        ("replace", True, 0.0, None, 0.1),
+        ("replace", True, 0.5, None, 0.6),
+        ("replace", True, -0.5, 1.0, 0.5),
+        ("replace", False, -0.5, None, 0.5),
+        ("mix", False, -0.5, None, 0.5),
+    ],
+)
+def test_replace_offset_keeps_video_timeline(
+    tmp_path: Path,
+    mode: str,
+    has_audio: bool,
+    offset: float,
+    segment_start: float | None,
+    first_pulse: float,
+) -> None:
+    """영상을 밀지 않고 화면 시작 전의 기준음과 선택 구간 밖의 소리를 제외한다."""
+    from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+    from tubearchive.domain.media.scanner import scan_videos
+    from tubearchive.domain.media.transcoder import Transcoder
+
+    video = create_test_video(
+        tmp_path / "clip.mp4", width=320, height=240, duration=3.0, audio=has_audio
+    )
+    # 1초부터 4초까지 선택한 경우 4.1초의 소리가 앞당겨져 들어오면 안 된다.
+    pulses = (0.1, 1.0) if segment_start is None else (1.1, 2.0, 4.1)
+    external = create_pulse_audio(tmp_path / "mic.wav", duration=4.5, pulses=pulses)
+    with Transcoder(tmp_path / "jobs.db", tmp_path / "output") as worker:
+        output, _, _ = worker.transcode_video(
+            scan_videos([video])[0],
+            target_width=320,
+            target_height=240,
+            fade_duration=0,
+            external_audio_path=external,
+            external_audio_mode=mode,
+            external_audio_offset=offset,
+            external_audio_start=segment_start,
+            external_audio_duration=3.0 if segment_start is not None else None,
+        )
+
+    assert_clip_timing(output, expected_frames=90)
+    info = probe_video(output)
+    starts = {s["codec_type"]: float(s["start_time"]) for s in info["streams"]}
+    assert starts["video"] < 0.1
+    assert float(info["format"]["duration"]) == pytest.approx(3.0, abs=0.1)
+    rate = 8000
+    pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+    first = next(i for i, sample in enumerate(pcm) if abs(sample) > 0.1)
+    assert first / rate + starts["audio"] - starts["video"] == pytest.approx(first_pulse, abs=0.01)
+    assert max(map(abs, pcm[2 * rate :])) < 0.01
+
+
+@pytest.mark.parametrize(
     ("offset", "segment_start", "clap", "expected_gap"),
     [
         (-0.3, None, False, 0.2),

@@ -124,8 +124,9 @@ class TestFFmpegExecutor:
         assert "-filter_complex" in cmd
         assert "-map" in cmd
 
+    @pytest.mark.parametrize(("offset", "seconds"), [(0.42, "0.42"), (1e-6, "0.000001")])
     def test_build_command_with_external_audio_maps_second_input(
-        self, executor: FFmpegExecutor
+        self, executor: FFmpegExecutor, offset: float, seconds: str
     ) -> None:
         """외부 오디오 지정 시 두 번째 입력의 오디오를 매핑한다."""
         cmd = executor.build_transcode_command(
@@ -135,14 +136,14 @@ class TestFFmpegExecutor:
             video_filter="scale=3840:2160",
             audio_filter="afade=t=in:st=0:d=0.5",
             external_audio_path=Path("/input/mic.wav"),
-            external_audio_offset=0.42,
+            external_audio_offset=offset,
         )
 
         assert cmd.count("-i") == 2
         assert "/input/video.mp4" in cmd
         assert "/input/mic.wav" in cmd
         assert "-itsoffset" in cmd
-        assert cmd[cmd.index("-itsoffset") + 1] == "0.42"
+        assert cmd[cmd.index("-itsoffset") + 1] == seconds
         assert "1:a:0" in cmd
         assert "-af" in cmd
         assert "-shortest" in cmd
@@ -182,12 +183,31 @@ class TestFFmpegExecutor:
             external_audio_offset=-0.42,
         )
 
-        assert cmd[cmd.index("-itsoffset") + 1] == "-0.42"
-        assert "apad" in cmd[cmd.index("-af") + 1]
+        assert "-itsoffset" not in cmd
+        assert cmd[cmd.index("-af") + 1] == "atrim=start=0.420000,asetpts=PTS-STARTPTS,apad"
         assert "-shortest" in cmd
         assert "0:v:0" in cmd
         assert "1:a:0" in cmd
         assert "-vf" not in cmd
+
+    def test_replace_trims_negative_offset_after_tempo_before_fade(
+        self, executor: FFmpegExecutor
+    ) -> None:
+        """보정한 속도로 계산한 오프셋을 먼저 적용하고 남은 구간에 페이드를 건다."""
+        cmd = executor.build_transcode_command(
+            input_path=Path("video.mp4"),
+            output_path=Path("output.mp4"),
+            profile=PROFILE_SDR,
+            external_audio_path=Path("mic.wav"),
+            external_audio_offset=-0.012345,
+            external_audio_tempo=1.002,
+            audio_filter="afade=t=in:st=0:d=0.5",
+        )
+
+        assert "-itsoffset" not in cmd
+        assert cmd[cmd.index("-af") + 1] == (
+            "atempo=1.002,atrim=start=0.012345,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,apad"
+        )
 
     @pytest.mark.parametrize(
         ("video_filter", "tempo", "offset", "external_filter"),
