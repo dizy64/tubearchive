@@ -9,9 +9,9 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from tubearchive.app.cli.validators import ValidatedArgs
+from tubearchive.app.cli.validators import ValidatedArgs, validate_edit_options
 from tubearchive.app.tui.models import TuiOptionState
-from tubearchive.config import get_default_codec
+from tubearchive.config import get_default_codec, get_default_fade_duration
 from tubearchive.shared.validators import parse_clip_adjust_list
 
 
@@ -34,6 +34,12 @@ def build_validated_args(
     if not targets:
         raise ValueError("처리할 파일이나 디렉토리를 선택하세요.")
 
+    validate_edit_options(
+        fade_duration=state.fade_duration,
+        upload=state.upload,
+        subtitle=state.subtitle,
+        subtitle_burn=state.subtitle_burn,
+    )
     output_dir = _to_path_or_none(state.output_dir)
     external_audio_path = _to_path_or_none(state.external_audio_path)
     external_audio_dir = _to_path_or_none(state.external_audio_dir)
@@ -122,6 +128,9 @@ def build_validated_args(
         stabilize_strength=state.stabilize_strength,
         stabilize_crop=state.stabilize_crop,
         fade_duration=state.fade_duration,
+        # TUI는 CLI와 달리 변경하지 않은 페이드 시간도 전달한다.
+        fade_requested=state.fade_duration > 0
+        and state.fade_duration != get_default_fade_duration(),
         # Color
         lut_path=lut_path,
         auto_lut=state.auto_lut,

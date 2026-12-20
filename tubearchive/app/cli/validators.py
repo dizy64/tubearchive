@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -282,7 +283,7 @@ def _resolve_template_path(template_arg: str | Path | None) -> Path | None:
     Returns:
         검증된 Path 또는 미지정 시 None
     """
-    if not template_arg:
+    if template_arg is None:
         return None
 
     template = Path(template_arg).expanduser().resolve()
@@ -314,6 +315,18 @@ def validate_timelapse_resolution(resolution: str) -> None:
     width, height = TimelapseGenerator.parse_resolution(resolution)
     if width % 2 or height % 2:
         raise ValueError("타임랩스 해상도의 너비와 높이는 짝수여야 합니다.")
+
+
+def validate_edit_options(
+    *, fade_duration: float, upload: bool, subtitle: bool, subtitle_burn: bool
+) -> None:
+    """CLI와 TUI에서 입력한 페이드 시간과 업로드용 자막 조합을 검증한다."""
+    if not math.isfinite(fade_duration) or fade_duration < 0:
+        raise ValueError(f"Fade duration must be finite and >= 0, got: {fade_duration}")
+    if upload and subtitle_burn and not subtitle:
+        raise ValueError(
+            "업로드할 영상에 자막을 입히려면 --subtitle-burn과 --subtitle을 함께 지정하세요."
+        )
 
 
 def validate_args(
@@ -444,16 +457,17 @@ def validate_args(
     # 외부 마이크 오디오 치환/싱크 옵션
     external_audio_arg = getattr(args, "external_audio", None)
     external_audio_path: Path | None = None
-    if external_audio_arg:
+    if external_audio_arg is not None:
         external_audio_path = Path(external_audio_arg).expanduser()
         if not external_audio_path.is_file():
             raise FileNotFoundError(f"External audio file not found: {external_audio_arg}")
 
     external_audio_dir_arg = getattr(args, "external_audio_dir", None)
     external_audio_dir: Path | None = None
-    if external_audio_dir_arg:
+    if external_audio_dir_arg is not None:
         external_audio_dir = Path(external_audio_dir_arg).expanduser()
-        if not external_audio_dir.is_dir():
+        # Path("")는 현재 디렉토리이므로 명시한 빈 값은 경로와 별도로 검사한다.
+        if not str(external_audio_dir_arg).strip() or not external_audio_dir.is_dir():
             raise FileNotFoundError(f"External audio directory not found: {external_audio_dir_arg}")
     if external_audio_path is not None and external_audio_dir is not None:
         raise ValueError("--external-audio and --external-audio-dir cannot both be specified")
@@ -545,8 +559,6 @@ def validate_args(
         fade_duration = (
             fade_duration_arg if fade_duration_arg is not None else get_default_fade_duration()
         )
-    if fade_duration < 0:
-        raise ValueError(f"Fade duration must be >= 0, got: {fade_duration}")
     if audio_master is not None:
         fade_duration = 0.0
 
@@ -609,10 +621,9 @@ def validate_args(
         subtitle_lang = subtitle_lang.strip().lower() or None
 
     subtitle_burn = bool(getattr(args, "subtitle_burn", False))
-    if upload and subtitle_burn and not subtitle:
-        raise ValueError(
-            "업로드할 영상에 자막을 입히려면 --subtitle-burn과 --subtitle을 함께 지정하세요."
-        )
+    validate_edit_options(
+        fade_duration=fade_duration, upload=upload, subtitle=subtitle, subtitle_burn=subtitle_burn
+    )
     if not subtitle_burn:
         subtitle_burn = get_default_subtitle_burn()
 
@@ -704,7 +715,7 @@ def validate_args(
     # LUT 옵션 검증 (CLI 인자 > 환경변수 > config > 기본값)
     lut_path_arg = getattr(args, "lut", None)
     lut_path: Path | None = None
-    if lut_path_arg:
+    if lut_path_arg is not None:
         lut_path = Path(lut_path_arg).expanduser().resolve()
         if not lut_path.is_file():
             raise FileNotFoundError(f"LUT file not found: {lut_path_arg}")

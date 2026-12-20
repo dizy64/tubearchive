@@ -103,9 +103,26 @@ def test_upload_cannot_skip_burn_without_subtitles() -> None:
         validate_args(create_parser().parse_args(["--upload", "--subtitle-burn"]))
 
 
-def test_empty_bgm_does_not_allow_original_upload() -> None:
-    with pytest.raises(FileNotFoundError, match="BGM"):
-        validate_args(create_parser().parse_args(["--upload", "--bgm", ""]))
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        ("--bgm", "BGM"),
+        ("--lut", "LUT"),
+        ("--external-audio", "External audio file"),
+        ("--external-audio-dir", "External audio directory"),
+        ("--template-intro", "Template"),
+        ("--template-outro", "Template"),
+    ],
+)
+def test_empty_edit_path_does_not_allow_original_upload(option: str, message: str) -> None:
+    with pytest.raises(FileNotFoundError, match=message):
+        validate_args(create_parser().parse_args(["--upload", option, ""]))
+
+
+@pytest.mark.parametrize("duration", ["nan", "inf"])
+def test_nonfinite_fade_does_not_allow_upload(duration: str) -> None:
+    with pytest.raises(ValueError, match="Fade duration"):
+        validate_args(create_parser().parse_args(["--upload", "--fade-duration", duration]))
 
 
 def test_explicit_normalization_cannot_be_skipped_for_single_upload(tmp_path: Path) -> None:
@@ -217,6 +234,25 @@ def test_dashboard_honors_configured_codec(monkeypatch: pytest.MonkeyPatch) -> N
     assert not direct_upload_if_single(args)
 
 
+def test_dashboard_uses_edited_fade_for_single_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    monkeypatch.delenv("TUBEARCHIVE_FADE_DURATION", raising=False)
+    state = TuiOptionState(upload=True)
+    assert direct_upload_if_single(build_validated_args([Path("test.mp4")], state))
+    state.fade_duration = 2.5
+    assert not direct_upload_if_single(build_validated_args([Path("test.mp4")], state))
+
+
+def test_dashboard_upload_cannot_skip_burn_without_subtitles() -> None:
+    from tubearchive.app.tui.bridge import build_validated_args
+    from tubearchive.app.tui.models import TuiOptionState
+
+    with pytest.raises(ValueError, match="--subtitle"):
+        build_validated_args([Path("test.mp4")], TuiOptionState(upload=True, subtitle_burn=True))
+
+
 @pytest.mark.parametrize(
     ("codec", "options"),
     [
@@ -311,6 +347,86 @@ def test_upload_never_overwrites_source_with_derived_video(
         patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
         patch("tubearchive.app.cli.pipeline._run_transcoding") as transcode,
         pytest.raises(ValueError, match="입력 파일"),
+    ):
+        run_pipeline(args)
+    transcode.assert_not_called()
+    assert source.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize(
+    ("option", "filename"),
+    [("--bgm", "music.mp4"), ("--external-audio", "mic.wav"), ("--lut", "color.cube")],
+)
+def test_edit_input_cannot_be_overwritten_by_upload(
+    tmp_path: Path, option: str, filename: str
+) -> None:
+    from tubearchive.app.cli.main import main
+
+    source = tmp_path / "source.mp4"
+    source.touch()
+    asset = tmp_path / filename
+    asset.write_bytes(b"original")
+    output = asset if option == "--bgm" else tmp_path / "out.mp4"
+    if output != asset:
+        output.hardlink_to(asset)
+    config = tmp_path / "empty.toml"
+    config.touch()
+    argv = [
+        "tubearchive",
+        str(source),
+        "--config",
+        str(config),
+        "--upload",
+        option,
+        str(asset),
+        "-o",
+        str(output),
+    ]
+    with (
+        patch("sys.argv", argv),
+        patch("tubearchive.app.cli.main.setup_logging"),
+        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
+        patch("tubearchive.app.cli.pipeline._run_transcoding") as transcode,
+        patch("tubearchive.app.cli.main._upload_after_pipeline") as send,
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    assert error.value.code == 1
+    transcode.assert_not_called()
+    send.assert_not_called()
+    assert asset.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("suffix", ["srt", "vtt"])
+@pytest.mark.parametrize("symlink", [False, True])
+def test_subtitle_link_cannot_overwrite_original(
+    tmp_path: Path, suffix: str, symlink: bool
+) -> None:
+    from tubearchive.app.cli.pipeline import run_pipeline
+
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"original")
+    output = tmp_path / "out.mp4"
+    subtitle = output.with_suffix(f".{suffix}")
+    if symlink:
+        subtitle.symlink_to(source)
+    else:
+        subtitle.hardlink_to(source)
+    argv = [
+        str(source),
+        "--upload",
+        "--subtitle",
+        "--subtitle-burn",
+        "--subtitle-format",
+        suffix,
+        "-o",
+        str(output),
+    ]
+    args = validate_args(create_parser().parse_args(argv))
+    with (
+        patch("tubearchive.app.cli.pipeline.get_temp_dir", return_value=tmp_path / "work"),
+        patch("tubearchive.app.cli.pipeline._run_transcoding") as transcode,
+        pytest.raises(ValueError, match="심볼릭 링크" if symlink else "입력 파일"),
     ):
         run_pipeline(args)
     transcode.assert_not_called()

@@ -689,6 +689,29 @@ class TestTranscoderNoAudioPaths:
         meta.has_audio = False
         return meta
 
+    def test_required_denoise_needs_a_real_audio_source(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        with pytest.raises(ValueError, match="denoise"):
+            mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, denoise=True, require_edits=True
+            )
+        mock_transcoder.executor.run.assert_not_called()
+
+    def test_required_denoise_accepts_external_audio(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        audio = video_file.path.with_suffix(".wav")
+        audio.touch()
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            denoise=True,
+            external_audio_path=audio,
+            require_edits=True,
+        )
+        mock_transcoder.executor.run.assert_called_once()
+
     def test_no_audio_passes_through(
         self,
         mock_transcoder: MagicMock,
@@ -777,6 +800,33 @@ class TestTranscoderFallback:
         meta.color_transfer = None
         meta.has_audio = True
         return meta
+
+    def test_required_auto_lut_rejects_missing_device_match(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        mock_metadata.device_model = "Nikon Z6III"
+        with pytest.raises(FileNotFoundError, match="LUT"):
+            mock_transcoder.transcode_video(
+                video_file,
+                metadata=mock_metadata,
+                auto_lut=True,
+                require_edits=True,
+                device_luts={"nikon": str(video_file.path.with_suffix(".cube"))},
+            )
+        mock_transcoder.executor.run.assert_not_called()
+
+    def test_required_auto_lut_allows_unmapped_device(
+        self, mock_transcoder: MagicMock, mock_metadata: MagicMock, video_file: MagicMock
+    ) -> None:
+        mock_metadata.device_model = "Canon R5"
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            auto_lut=True,
+            require_edits=True,
+            device_luts={"nikon": str(video_file.path.with_suffix(".cube"))},
+        )
+        mock_transcoder.executor.run.assert_called_once()
 
     @pytest.mark.parametrize(
         ("option", "message"),

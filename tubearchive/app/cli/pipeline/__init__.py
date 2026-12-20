@@ -206,10 +206,12 @@ def _resolve_output_path(validated_args: ValidatedArgs) -> Path:
     return output_dir / output_filename
 
 
-def _derived_video_paths(output: Path, args: ValidatedArgs) -> list[Path]:
+def _derived_output_paths(output: Path, args: ValidatedArgs) -> list[Path]:
     paths = []
-    if args.subtitle and args.subtitle_burn:
-        paths.append(subtitle_burn_path(output))
+    if args.subtitle:
+        paths.append(output.with_suffix(f".{args.subtitle_format}"))
+        if args.subtitle_burn:
+            paths.append(subtitle_burn_path(output))
     if args.timelapse_speed:
         paths.append(timelapse_output_path(output, args.timelapse_speed, args.output_dir))
     return paths
@@ -226,7 +228,7 @@ def _scan_for_deduplication(videos: list[VideoFile], args: ValidatedArgs) -> Dup
     # 지문 이력의 근거인 이전 병합본과 제외한 원본을 새 결과로 덮어쓰지 않는다.
     output = _resolve_output_path(args)
     validate_output_path(output, allow_overwrite=False)
-    for path in _derived_video_paths(output, args):
+    for path in _derived_output_paths(output, args):
         validate_output_path(path, allow_overwrite=False)
     if not args.dry_run:
         # 완성본 공개에 필요한 하드 링크를 실제 출력 볼륨에서 변환 전에 확인한다.
@@ -825,12 +827,18 @@ def run_pipeline(
         # 마운트 해제 후에도 다른 경로로 접근 가능한 원본을 기존 출력으로 오인하지 않는다.
         outputs = [previous_output]
         outputs.extend(
-            output_stat(path) for path in _derived_video_paths(output_path, validated_args)
+            output_stat(path) for path in _derived_output_paths(output_path, validated_args)
         )
+        inputs = [video.path for video in assembly.video_files]
+        for path in (
+            validated_args.bgm_path,
+            validated_args.lut_path,
+            validated_args.external_audio_path,
+        ):
+            if path is not None:
+                inputs.append(path)
         for info in outputs:
-            if info is not None and any(
-                os.path.samestat(info, video.path.stat()) for video in assembly.video_files
-            ):
+            if info is not None and any(os.path.samestat(info, path.stat()) for path in inputs):
                 raise ValueError("출력 경로가 입력 파일과 같습니다.")
         results = _run_transcoding(assembly, validated_args, context)
         context.check_cancelled()

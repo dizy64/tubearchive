@@ -90,7 +90,9 @@ def _resolve_auto_wb(device_model: str, device_wb: dict[str, str]) -> int | None
     return WB_PRESETS.get(best_preset)
 
 
-def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | None:
+def _resolve_auto_lut(
+    device_model: str, device_luts: dict[str, str], *, require_file: bool = False
+) -> str | None:
     """기기 모델명 기반으로 LUT 파일 경로를 자동 매칭한다.
 
     부분 문자열 매칭(대소문자 무시)을 사용하며,
@@ -104,6 +106,7 @@ def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | N
     Args:
         device_model: FFprobe에서 감지된 기기 모델명
         device_luts: 기기 키워드 → LUT 파일 경로 매핑
+        require_file: 매칭된 파일이 없으면 효과를 생략하지 않고 중단
 
     Returns:
         매칭된 LUT 파일의 확장(절대) 경로 또는 None
@@ -130,6 +133,8 @@ def _resolve_auto_lut(device_model: str, device_luts: dict[str, str]) -> str | N
     # config.toml에서 ~/LUTs/nikon.cube 같은 경로가 올 수 있으므로 확장
     resolved = Path(best_path).expanduser()
     if not resolved.is_file():
+        if require_file:
+            raise FileNotFoundError(f"Auto-LUT file not found: {best_path}")
         logger.warning("Auto-LUT file not found: %s", best_path)
         return None
 
@@ -453,8 +458,9 @@ class Transcoder:
         )
 
         resolved_external_audio_path = external_audio_path
-        if resolved_external_audio_path is None and external_audio_dir is not None:
-            try:
+        resolved_lut = lut_path
+        try:
+            if resolved_external_audio_path is None and external_audio_dir is not None:
                 selected_audio = select_external_audio_candidate(
                     external_audio_dir,
                     video_creation_time=video_file.creation_time,
@@ -462,24 +468,32 @@ class Transcoder:
                     ffprobe_path=self.executor.ffprobe_path,
                     match_window_seconds=external_audio_match_window,
                 )
-            except (AudioSyncError, OSError) as exc:
-                # 음원을 고르기 전에는 변환 경로가 정해지지 않아 작업을 시작할 수 없다.
-                self.resume_mgr.record_preparation_failure(video_id, exc)
-                raise
-            resolved_external_audio_path = selected_audio.path
-            logger.info(
-                "Selected external audio: %s (score=%.2f duration_delta=%.2fs mtime_delta=%.2fs)",
-                selected_audio.path,
-                selected_audio.score,
-                selected_audio.duration_delta_seconds,
-                selected_audio.mtime_delta_seconds,
-            )
-
-        resolved_lut: str | None = lut_path
-        if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
-            resolved_lut = _resolve_auto_lut(metadata.device_model, device_luts)
-            if resolved_lut:
-                logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
+                resolved_external_audio_path = selected_audio.path
+                logger.info(
+                    "Selected external audio: %s (score=%.2f duration_delta=%.2fs "
+                    "mtime_delta=%.2fs)",
+                    selected_audio.path,
+                    selected_audio.score,
+                    selected_audio.duration_delta_seconds,
+                    selected_audio.mtime_delta_seconds,
+                )
+            if (
+                require_edits
+                and denoise
+                and not metadata.has_audio
+                and resolved_external_audio_path is None
+            ):
+                raise ValueError("오디오가 없어 --denoise를 적용할 수 없습니다.")
+            if resolved_lut is None and auto_lut and device_luts and metadata.device_model:
+                resolved_lut = _resolve_auto_lut(
+                    metadata.device_model, device_luts, require_file=require_edits
+                )
+                if resolved_lut:
+                    logger.info(f"Auto-LUT matched: {resolved_lut} for {metadata.device_model}")
+        except (ValueError, OSError) as exc:
+            # 음원과 LUT가 정해져야 변환 경로를 만들고 작업을 시작할 수 있다.
+            self.resume_mgr.record_preparation_failure(video_id, exc)
+            raise
 
         resolved_wb_kelvin: int | None = wb_kelvin
         if resolved_wb_kelvin is None and auto_white_balance and metadata.device_model:
