@@ -490,7 +490,7 @@ def create_bgm_filter(
         filter_complex 문자열 (BGM 입력은 [1:a], 원본 오디오는 [0:a])
 
     Raises:
-        ValueError: bgm_duration 또는 video_duration이 0 이하인 경우
+        ValueError: 길이가 0 이하이거나 bgm_volume이 [0, 1] 범위를 벗어난 경우
 
     Examples:
         BGM 길이 < 영상: 루프 재생
@@ -501,6 +501,8 @@ def create_bgm_filter(
         raise ValueError(f"BGM duration must be > 0, got: {bgm_duration}")
     if video_duration <= 0:
         raise ValueError(f"Video duration must be > 0, got: {video_duration}")
+    if not 0.0 <= bgm_volume <= 1.0:
+        raise ValueError(f"BGM volume must be in range [0.0, 1.0], got: {bgm_volume}")
 
     bgm_filters: list[str] = []
 
@@ -528,9 +530,10 @@ def create_bgm_filter(
         # 오디오 트랙 없는 영상: BGM만 단독 출력
         return f"[1:a]{bgm_chain}[a_out]"
 
-    # amix로 원본 오디오와 BGM 믹싱
-    # weights: 원본=1, BGM=bgm_volume (amix 정규화 상쇄)
-    amix = f"amix=inputs=2:duration=first:dropout_transition=0:weights=1 {bgm_volume}"
+    # 상대 볼륨은 위에서 적용했다. 두 신호의 합산 피크를 제한하고 BGM 종료 후에도
+    # 본편 음량을 유지하도록 amix의 자동 정규화 대신 같은 고정 가중치를 쓴다.
+    weight = 1.0 / (1.0 + bgm_volume)
+    amix = f"amix=inputs=2:duration=first:weights={weight} {weight}:normalize=0"
     return f"[1:a]{bgm_chain}[bgm_out];[0:a][bgm_out]{amix}[a_out]"
 
 
