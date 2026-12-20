@@ -28,7 +28,7 @@ def test_loudnorm_passes_peak_target_and_preserves_negative_offset():
         "-i",
         "merged.mp4",
         "-af",
-        "loudnorm=I=-14.0:TP=-2.8:LRA=11.0:print_format=json",
+        "aresample=async=1:min_hard_comp=0.001,loudnorm=I=-14.0:TP=-2.8:LRA=11.0:print_format=json",
         "-vn",
     ]
 

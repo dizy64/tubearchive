@@ -151,7 +151,10 @@ def test_runs_analysis_then_applies_loudnorm(
     # loudnorm 2nd pass 필터에 measured_I 측정값이 박혀 있어야 한다
     audio_filter_idx = cmd.index("-af") + 1
     audio_filter = cmd[audio_filter_idx]
-    assert "loudnorm" in audio_filter
+    # 분석과 적용에 같은 입력 시간축을 사용해야 한다.
+    input_filter, _ = analysis_audio_filter.split(",loudnorm=")
+    assert audio_filter.startswith(f"{input_filter},loudnorm=")
+    assert audio_filter.endswith(",asetpts=STARTPTS+N/SR/TB")
     assert "TP=-2.8" in audio_filter
     assert "measured_I=-24.5" in audio_filter
     assert f"offset={expected}" in audio_filter
