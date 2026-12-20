@@ -35,7 +35,7 @@ from tubearchive.domain.media.audio_sync import (
 from tubearchive.domain.media.detector import detect_metadata, probe_video_codec
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.infra.db.repository import VideoRepository
-from tubearchive.infra.db.resume import ResumeManager
+from tubearchive.infra.db.resume import ResumeManager, completed_file_state
 from tubearchive.infra.db.schema import init_database
 from tubearchive.infra.ffmpeg.effects import (
     StabilizeCrop,
@@ -226,13 +226,18 @@ class Transcoder:
         job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
         try:
             yield job_id
+            self.job_repo.mark_completed(
+                job_id,
+                output_path,
+                require_current=True,
+                temp_file_state=completed_file_state(output_path),
+            )
         except Exception as exc:
             try:
                 self.job_repo.mark_failed(job_id, str(exc), expected_path=output_path)
             except sqlite3.Error:
                 logger.error("Could not record failure for transcoding job %s", job_id)
             raise
-        self.job_repo.mark_completed(job_id, output_path, require_current=True)
 
     def _build_transcode_cmd(
         self,

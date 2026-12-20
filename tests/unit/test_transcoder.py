@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
+from tubearchive.infra.db.resume import completed_file_state
 
 
 @pytest.fixture
@@ -32,6 +33,8 @@ def mock_transcoder(tmp_path: Path) -> Generator[MagicMock]:
         patch.object(transcoder.resume_mgr, "get_or_create_job", return_value=1),
     ):
         transcoder.executor = MagicMock()
+        # FFmpeg를 대체하므로 완료 시점에 측정할 임시 파일도 준비한다.
+        transcoder.job_repo.mark_processing.side_effect = lambda _, path: path.write_bytes(b"ready")
         transcoder.job_repo.get_latest_by_video_id.return_value = None
         transcoder.job_repo.get_by_id.return_value = MagicMock(
             status=JobStatus.PENDING, progress_percent=0
@@ -821,7 +824,10 @@ class TestTranscoderFallback:
         mock_transcoder.executor.reset_mock()
         mock_transcoder.job_repo.reset_mock()
         mock_transcoder.job_repo.get_latest_by_video_id.return_value = MagicMock(
-            id=83, status=JobStatus.COMPLETED, temp_file_path=previous
+            id=83,
+            status=JobStatus.COMPLETED,
+            temp_file_path=previous,
+            temp_file_state=completed_file_state(previous),
         )
         return previous
 
@@ -1395,6 +1401,7 @@ def source_clip(tmp_path: Path) -> tuple[VideoFile, VideoMetadata]:
         ("file_bytes", FileNotFoundError),
         ("retry_filter", FileNotFoundError),
         ("command", ValueError),
+        ("empty_output", OSError),
         ("interrupt", KeyboardInterrupt),
     ],
 )
@@ -1433,6 +1440,14 @@ def test_job_state_after_transcode_error(
             )
         elif failure == "command":
             executor.return_value.build_transcode_command.side_effect = ValueError("bad command")
+        elif failure == "empty_output":
+
+            def write_empty_output(*args: object, **kwargs: object) -> None:
+                executor.return_value.build_transcode_command.call_args.kwargs[
+                    "output_path"
+                ].touch()
+
+            executor.return_value.run.side_effect = write_empty_output
         elif failure == "interrupt":
             executor.return_value.run.side_effect = KeyboardInterrupt
 
@@ -1445,7 +1460,9 @@ def test_job_state_after_transcode_error(
             )
         with pytest.raises(RuntimeError, match="No completed transcode"):
             _ = transcoder.completed_job_id
-        assert executor.return_value.run.call_count == int(failure in {"retry_filter", "interrupt"})
+        assert executor.return_value.run.call_count == int(
+            failure in {"retry_filter", "empty_output", "interrupt"}
+        )
 
     with (
         patch("tubearchive.domain.media.transcoder.FFmpegExecutor"),
@@ -1549,6 +1566,9 @@ def test_stale_transcode_cannot_update_resumed_job(
         video_id = first.register_video(video, metadata)
 
         def supersede(cmd: list[str], duration: float, progress: Callable[[int], None]) -> None:
+            first.executor.build_transcode_command.call_args.kwargs["output_path"].write_bytes(
+                b"result"
+            )
             job_id = newer.resume_mgr.prepare_transcode(video_id, new_output)
             newer.resume_mgr.save_progress(job_id, 20)
             if newer_failed:
