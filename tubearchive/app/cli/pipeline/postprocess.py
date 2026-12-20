@@ -255,8 +255,9 @@ def _apply_post_merge_loudnorm(
         logger.warning("정규화 시 AAC 패딩 제한 생략: %s", exc)
     else:
         # 원래부터 영상보다 한 패킷 넘게 긴 오디오는 패딩으로 단정할 수 없다.
-        if not timing.has_excess_audio:
-            loudnorm_filter += f",atrim=end={timing.video_end:.6f}"
+        if timing.format_start is not None and not timing.has_excess_audio:
+            # -copyts 없이 실행하는 필터의 시각은 파일 시작점 기준이다.
+            loudnorm_filter += f",atrim=end={timing.video_end - timing.format_start:.6f}"
 
     cmd = [
         "ffmpeg",

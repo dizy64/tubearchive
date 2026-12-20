@@ -130,7 +130,9 @@ def test_runs_analysis_then_applies_loudnorm(
         mock_executor.run_analysis.return_value = LOUDNORM_JSON_STDERR.replace(
             '"0.50"', f'"{offset}"'
         )
-        mock_executor.probe_clip_timing.return_value = ClipTiming(7.028, 7.04, 210)
+        mock_executor.probe_clip_timing.return_value = ClipTiming(
+            7.428, 7.44, 210, format_start=0.4
+        )
 
         result = _apply_post_merge_loudnorm(merged_video, output)
 
@@ -163,7 +165,9 @@ def test_runs_analysis_then_applies_loudnorm(
     assert f"offset={expected}" in audio_filter
 
 
-@pytest.mark.parametrize("timing", [ClipTiming(7.0, 7.5, 210), None])
+@pytest.mark.parametrize(
+    "timing", [ClipTiming(7.0, 7.5, 210, format_start=0.0), ClipTiming(7.0, 7.0, 210), None]
+)
 def test_loudnorm_preserves_unconfirmed_audio_tail(
     merged_video: Path, tmp_path: Path, timing: ClipTiming | None
 ) -> None:

@@ -307,7 +307,7 @@ class FFmpegExecutor:
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,start_time,duration,nb_frames",
+                "format=start_time:stream=codec_type,start_time,duration,nb_frames",
                 "-of",
                 "json",
                 str(path),
