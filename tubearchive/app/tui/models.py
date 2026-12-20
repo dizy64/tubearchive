@@ -440,6 +440,7 @@ def state_from_config(config: AppConfig) -> TuiOptionState:
         ENV_SILENCE_THRESHOLD,
         get_default_auto_lut,
         get_default_bgm_loop,
+        get_default_bgm_volume,
         get_default_denoise,
         get_default_denoise_level,
         get_default_fade_duration,
@@ -531,12 +532,9 @@ def state_from_config(config: AppConfig) -> TuiOptionState:
     elif config.bgm.bgm_path is not None:
         state.bgm_path = config.bgm.bgm_path
 
-    env_vol = os.environ.get(ENV_BGM_VOLUME)
-    if env_vol:
-        with contextlib.suppress(ValueError):
-            state.bgm_volume = float(env_vol)
-    elif config.bgm.bgm_volume is not None:
-        state.bgm_volume = config.bgm.bgm_volume
+    volume = get_default_bgm_volume() if ENV_BGM_VOLUME in os.environ else config.bgm.bgm_volume
+    if volume is not None:
+        state.bgm_volume = volume
 
     return state
 

@@ -12,6 +12,12 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+def validate_bgm_volume(volume: float) -> None:
+    """본편과 BGM에 적용할 상대 볼륨이 유효한지 검사한다."""
+    if not 0.0 <= volume <= 1.0:
+        raise ValueError(f"BGM volume must be in range [0.0, 1.0], got: {volume}")
+
+
 def parse_finite_float(raw: str, label: str) -> float:
     """``raw`` 문자열을 float으로 파싱하고 유한한 수인지 검증한다.
 
