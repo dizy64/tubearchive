@@ -540,7 +540,7 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
-        # 0.11.2까지는 믹싱 시 입력 시각만 바꿔 외부음의 실제 위치가 어긋날 수 있다.
+        # 믹싱 오프셋을 외부음 샘플에 반영한 완료본만 재사용하도록 파일명에 쓰는 키를 구분한다.
         if (
             resolved_external_audio_path is not None
             and metadata.has_audio
