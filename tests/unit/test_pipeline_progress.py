@@ -125,6 +125,33 @@ def test_changed_source_does_not_publish_stale_fingerprint(tmp_path: Path) -> No
     mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={})
 
 
+def test_trim_uses_completed_clip_duration_for_chapters(tmp_path: Path) -> None:
+    """이전 완료본을 재사용해도 챕터 길이는 실제로 병합할 파일 기준이다."""
+    from datetime import datetime
+
+    from tubearchive.app.cli.pipeline.transcode import TranscodeOptions, _transcode_single
+    from tubearchive.domain.models.video import VideoFile
+    from tubearchive.infra.ffmpeg.parsers import ClipTiming
+
+    source = tmp_path / "original.mov"
+    source.touch()
+    output = tmp_path / "trimmed.mp4"
+    worker = MagicMock()
+    worker.transcode_video.return_value = (output, 1, None)
+    worker.executor.probe_clip_timing.return_value = ClipTiming(6.05, 6.04, 180, 0.02)
+    result = _transcode_single(
+        VideoFile(source, datetime.now(), 0),
+        tmp_path,
+        TranscodeOptions(trim_silence=True),
+        cached_metadata=MagicMock(duration_seconds=10, device_model="Camera"),
+        transcoder=worker,
+    )
+    worker.executor.probe_clip_timing.assert_called_once_with(output)
+    assert result.clip_info.duration == pytest.approx(6.03)
+    assert result.clip_info.name == source.name
+    assert result.clip_info.device == "Camera"
+
+
 def test_transcode_sequential_emits_start_and_done_events(tmp_path: Path) -> None:
     """_transcode_sequential이 FileStartEvent와 FileDoneEvent를 emit한다."""
     from tubearchive.app.cli.context import FileDoneEvent, FileStartEvent, PipelineContext

@@ -26,6 +26,7 @@ from functools import partial
 from pathlib import Path
 
 from tubearchive.domain.media.analyzers import SilenceAnalyzer, VidstabAnalyzer
+from tubearchive.domain.media.analyzers.silence import silence_trim_bounds
 from tubearchive.domain.media.audio_sync import (
     AudioSyncError,
     calculate_clap_sync_drift,
@@ -41,7 +42,6 @@ from tubearchive.infra.ffmpeg.effects import (
     StabilizeCrop,
     StabilizeStrength,
     create_combined_filter,
-    create_silence_remove_filter,
 )
 from tubearchive.infra.ffmpeg.executor import FFmpegError, FFmpegExecutor
 from tubearchive.infra.ffmpeg.parsers import (
@@ -540,6 +540,9 @@ class Transcoder:
                 external_audio_min_confidence,
             ),
         }
+        if trim_silence:
+            # 오디오만 잘라 중간 무음을 없앤 이전 완료본을 제외한다.
+            settings["silence_trim"] = "av_edges"
         # 녹음이 먼저 끝나는지는 파일명으로 판단할 수 없어 고정 가중치로 믹싱한 결과만 재사용한다.
         if (
             resolved_external_audio_path is not None
@@ -656,28 +659,31 @@ class Transcoder:
                     resolved_external_audio_tempo,
                 )
 
-            audio_analysis_path = resolved_external_audio_path or video_file.path
-            has_processing_audio = metadata.has_audio or resolved_external_audio_path is not None
-            # 5.5 무음 구간 분석 (활성화된 경우)
             silence_segments: list[SilenceSegment] | None = None
-            silence_remove_filter = ""
-            if trim_silence and not has_processing_audio:
+            duration = metadata.duration_seconds
+            if trim_silence and resolved_external_audio_path is not None:
+                # 구간 선택·동기화·믹싱 전 녹음의 무음 위치는 영상의 무음 위치와 다를 수 있다.
+                logger.warning(
+                    "외부 오디오 사용 시 영상 길이와 싱크 보존을 위해 --trim-silence를 건너뜁니다."
+                )
+            elif trim_silence and not metadata.has_audio:
                 logger.info("No audio stream, skipping silence analysis")
             elif trim_silence:
                 try:
                     silence_segments = SilenceAnalyzer(self.executor).analyze(
-                        audio_analysis_path,
+                        video_file.path,
                         threshold=silence_threshold,
                         min_duration=silence_min_duration,
+                        for_trim=True,
                     )
-                    if silence_segments:
-                        silence_remove_filter = create_silence_remove_filter(
-                            threshold=silence_threshold,
-                            min_duration=silence_min_duration,
-                            trim_start=True,
-                            trim_end=True,
+                    bounds = silence_trim_bounds(silence_segments, duration, metadata.fps)
+                    if bounds:
+                        start, end = bounds
+                        duration = (duration if end is None else end) - start
+                        logger.info("Keeping video and audio from %.6fs for %.6fs", start, duration)
+                        build_filters = partial(
+                            build_filters, total_duration=duration, trim_bounds=bounds
                         )
-                        logger.info(f"Found {len(silence_segments)} silence segments, will trim")
                 except (FFmpegError, ValueError) as e:
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
@@ -696,9 +702,7 @@ class Transcoder:
                 if transform:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
                 watermark_enabled = bool(watermark_text)
-                filters = build_filters(
-                    stabilize_filter=transform, silence_remove=silence_remove_filter
-                )
+                filters = build_filters(stabilize_filter=transform)
                 profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
                 retries_left = 2
@@ -720,7 +724,7 @@ class Transcoder:
                         )
                         self._run_transcode(
                             cmd,
-                            metadata.duration_seconds,
+                            duration,
                             job_id,
                             output_path,
                             progress_info_callback,
@@ -737,7 +741,6 @@ class Transcoder:
                                 watermark_enabled = False
                                 filters = build_filters(
                                     stabilize_filter=transform,
-                                    silence_remove=silence_remove_filter,
                                     watermark_text=None,
                                 )
                                 continue

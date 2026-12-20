@@ -324,6 +324,11 @@ def _transcode_single(
             progress_info_callback=_on_progress_info,
         )
         clip_info = _collect_clip_info(video_file, metadata)
+        if opts.trim_silence:
+            # 재사용한 완료본에는 분석 구간이 없다. 다음 챕터는 병합할 파일의 실제 끝에서 시작한다.
+            timing = worker.executor.probe_clip_timing(output_path)
+            duration = max(timing.video_end, timing.audio_end) - (timing.format_start or 0.0)
+            clip_info = clip_info._replace(duration=duration)
         return TranscodeResult(
             output_path=output_path,
             video_id=video_id,

@@ -584,6 +584,80 @@ class TestTranscoderSilenceAnalysis:
         meta.has_audio = True
         return meta
 
+    @pytest.mark.parametrize(
+        ("events", "start", "end"),
+        [
+            ([(0, 2.01, True), (10, 15, True), (56.99, 60, False)], 2, 57),
+            ([(0, 2.01, True)], 2, 60),
+            ([(56.99, 60, False)], 0, 57),
+            ([(56.99, 59.99, False)], 0, 57),
+        ],
+    )
+    def test_trim_uses_matching_frame_boundaries_and_shortened_fades(
+        self, mock_transcoder, mock_metadata, video_file, events, start, end
+    ) -> None:
+        mock_metadata.fps = 30
+        mock_transcoder.executor.run_analysis.return_value = "".join(
+            f"silence_start: {a}\nsilence_end: {b}\n"
+            + (f"[Parsed_ametadata_2 @ 0x01] lavfi.silence_end={b}\n" if resumes else "")
+            for a, b, resumes in events
+        )
+        _, _, segments = mock_transcoder.transcode_video(
+            video_file, metadata=mock_metadata, trim_silence=True
+        )
+        assert [(s.start, s.end, s.sound_resumes) for s in segments] == events
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        for name, prefix in [("video_filter", ""), ("audio_filter", "a")]:
+            chain = args[name]
+            assert f"{prefix}trim=" in chain
+            if start:
+                assert f"start={start}" in chain
+            if end < 60:
+                assert f"end={end}" in chain
+            assert f"{prefix}fade=t=out:st={end - start - 0.5}" in chain
+        assert mock_transcoder.executor.run.call_args.args[1] == end - start
+
+    @pytest.mark.parametrize(
+        "events",
+        [
+            "silence_start: 0\nsilence_end: 60",
+            "silence_start: 0\nsilence_end: 45",
+            "silence_start: 0.01\nsilence_end: 59.99\n"
+            "[Parsed_ametadata_2 @ 0x1] lavfi.silence_end=59.99",
+            "silence_start: 3\nsilence_end: 1e30",
+        ],
+    )
+    def test_trim_keeps_silent_tracks_and_internal_pauses(
+        self, mock_transcoder, mock_metadata, video_file, events
+    ) -> None:
+        mock_transcoder.executor.run_analysis.return_value = events
+        mock_transcoder.transcode_video(video_file, metadata=mock_metadata, trim_silence=True)
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert "trim=" not in args["video_filter"]
+        assert "trim=" not in args["audio_filter"]
+        assert "silenceremove" not in args["audio_filter"]
+
+    @pytest.mark.parametrize("mode", ["mix", "replace"])
+    def test_trim_preserves_external_audio_timeline(
+        self, mock_transcoder, mock_metadata, video_file, tmp_path, mode, caplog
+    ) -> None:
+        recording = tmp_path / "mic.wav"
+        recording.touch()
+        mock_transcoder.executor.run_analysis.return_value = "silence_start: 0\nsilence_end: 12"
+        mock_transcoder.transcode_video(
+            video_file,
+            metadata=mock_metadata,
+            external_audio_path=recording,
+            external_audio_mode=mode,
+            external_audio_start=10.0,
+            trim_silence=True,
+        )
+        mock_transcoder.executor.run_analysis.assert_not_called()
+        assert "--trim-silence" in caplog.text
+        args = mock_transcoder.executor.build_transcode_command.call_args.kwargs
+        assert args["external_audio_start"] == 10
+        assert "trim=" not in args["video_filter"] and "trim=" not in args["audio_filter"]
+
     def test_trim_silence_runs_analysis(
         self,
         mock_transcoder: MagicMock,
@@ -992,6 +1066,25 @@ class TestTranscoderFallback:
 
         assert (output.name != previous.name) is reencode
         assert mock_transcoder.executor.run.call_count == int(reencode)
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_resume_rejects_only_legacy_silence_trim(
+        self, tmp_path, mock_transcoder, mock_metadata, video_file, enabled
+    ) -> None:
+        mock_transcoder.executor.run_analysis.return_value = ""
+        with patch("tubearchive.domain.media.transcoder.json") as legacy_json:
+            legacy_json.dumps.side_effect = lambda settings: json.dumps(
+                {k: v for k, v in settings.items() if k != "silence_trim"}
+            )
+            previous = self._completed_clip(
+                tmp_path, mock_transcoder, video_file, mock_metadata, trim_silence=enabled
+            )
+        with patch("tubearchive.domain.media.transcoder.probe_video_codec", return_value="hevc"):
+            output, _, _ = mock_transcoder.transcode_video(
+                video_file, metadata=mock_metadata, trim_silence=enabled
+            )
+        assert (output.name != previous.name) is enabled
+        assert mock_transcoder.executor.run.call_count == int(enabled)
 
     def test_resume_rebuilds_clip_with_excess_silence(
         self,

@@ -14,10 +14,13 @@ from pathlib import Path
 
 import pytest
 
+from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+from tubearchive.domain.media.transcoder import Transcoder
+from tubearchive.domain.models.video import VideoFile
 from tubearchive.infra.ffmpeg.effects import parse_silence_segments
 from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
 
-from .conftest import get_video_duration
+from .conftest import probe_video
 
 # ffmpeg 없으면 전체 모듈 스킵
 pytestmark = [
@@ -179,13 +182,82 @@ class TestSilenceDetection:
 class TestSilenceRemoval:
     """무음 구간 제거 테스트."""
 
+    @pytest.mark.parametrize(
+        ("signal", "audio_start", "frames", "first_end", "second_start"),
+        [
+            ("between(t,0,2.5)+between(t,5.5,8)", 0, 240, 2.5, 5.5),
+            ("between(t,2,2.1)+between(t,5.5,6)", 0, 120, 0.1, 3.5),
+            ("between(t,0,0.1)+between(t,7.98,8)", 0, 240, 0.1, 7.98),
+            ("0", 0, 240, None, None),
+            ("0", 0.25, 240, None, None),
+        ],
+        ids=["middle", "edges-and-short-speech", "short-final-speech", "silent", "delayed-silent"],
+    )
+    def test_trim_preserves_sound_positions(
+        self,
+        tmp_path: Path,
+        signal: str,
+        audio_start: float,
+        frames: int,
+        first_end: float | None,
+        second_start: float | None,
+    ) -> None:
+        source = tmp_path / "speech.mov"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:d=8:r=30",
+                "-itsoffset",
+                str(audio_start),
+                "-f",
+                "lavfi",
+                "-i",
+                f"aevalsrc='0.5*sin(2*PI*440*t)*({signal})':s=48000:d={8 - audio_start}",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "pcm_s16le",
+                str(source),
+            ],
+            check=True,
+            timeout=30,
+        )
+        with Transcoder(db_path=tmp_path / "test.db", temp_dir=tmp_path) as transcoder:
+            output, _, _ = transcoder.transcode_video(
+                VideoFile(source, datetime.now(), source.stat().st_size),
+                target_width=320,
+                target_height=180,
+                fade_duration=0,
+                trim_silence=True,
+            )
+
+        streams = {s["codec_type"]: s for s in probe_video(output)["streams"]}
+        assert int(streams["video"]["nb_frames"]) == frames
+        timing = FFmpegExecutor().probe_clip_timing(output)
+        assert timing.audio_end == pytest.approx(timing.video_end, abs=0.035)
+        rate = 8000
+        pcm = extract_mono_pcm_samples(output, sample_rate=rate)
+        if first_end is None or second_start is None:
+            assert max(map(abs, pcm)) < 0.01
+            return
+
+        # AAC 인코더 지연을 빼고 첫 영상 프레임을 기준으로 발음의 끝과 재시작을 잰다.
+        offset = float(streams["audio"]["start_time"]) - float(streams["video"]["start_time"])
+        active = [i / rate + offset for i, sample in enumerate(pcm) if abs(sample) > 0.1]
+        assert active[0] == pytest.approx(0, abs=0.01)
+        midpoint = (first_end + second_start) / 2
+        assert max(t for t in active if t < midpoint) == pytest.approx(first_end, abs=0.01)
+        assert min(t for t in active if t > midpoint) == pytest.approx(second_start, abs=0.01)
+
     def test_trim_silence_removes_quiet_parts(
         self, sample_video_with_silence: Path, tmp_path: Path
     ) -> None:
         """무음 제거 확인 (영상 길이 변화)."""
-        from tubearchive.domain.media.transcoder import Transcoder
-        from tubearchive.domain.models.video import VideoFile
-
         db_path = tmp_path / "test.db"
 
         video_file = VideoFile(
@@ -198,6 +270,8 @@ class TestSilenceRemoval:
         with Transcoder(db_path=db_path, temp_dir=tmp_path) as transcoder:
             result_path, _, silence_segments = transcoder.transcode_video(
                 video_file,
+                target_width=320,
+                target_height=180,
                 trim_silence=True,
                 silence_threshold="-30dB",
                 silence_min_duration=1.0,
@@ -210,25 +284,14 @@ class TestSilenceRemoval:
             # 출력 영상이 생성되었는지 확인
             assert result_path.exists()
 
-            # 출력 영상의 길이 확인
-            original_duration = get_video_duration(sample_video_with_silence)
-            trimmed_duration = get_video_duration(result_path)
-
-            # silenceremove 필터의 동작 특성상 완벽하게 제거되지 않을 수 있고,
-            # 트랜스코딩 과정에서 프레임 정렬 등으로 약간의 길이 변화가 있을 수 있음
-            # 따라서 길이가 크게 증가하지 않았는지만 확인 (1% 이내 허용)
-            assert trimmed_duration <= original_duration * 1.01, (
-                f"트랜스코딩 후 길이 예상보다 많이 증가: "
-                f"{original_duration:.2f}s → {trimmed_duration:.2f}s"
-            )
+            timing = transcoder.executor.probe_clip_timing(result_path)
+            assert timing.video_frames == 180
+            assert timing.audio_end == pytest.approx(timing.video_end, abs=0.035)
 
     def test_trim_silence_with_custom_threshold(
         self, sample_video_with_silence: Path, tmp_path: Path
     ) -> None:
         """커스텀 threshold 설정 확인."""
-        from tubearchive.domain.media.transcoder import Transcoder
-        from tubearchive.domain.models.video import VideoFile
-
         db_path = tmp_path / "test.db"
 
         video_file = VideoFile(
@@ -241,6 +304,8 @@ class TestSilenceRemoval:
         with Transcoder(db_path=db_path, temp_dir=tmp_path) as transcoder:
             result_path, _, _ = transcoder.transcode_video(
                 video_file,
+                target_width=320,
+                target_height=180,
                 trim_silence=True,
                 silence_threshold="-40dB",  # 더 민감하게
                 silence_min_duration=0.5,  # 더 짧은 무음도 감지
