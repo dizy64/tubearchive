@@ -423,6 +423,47 @@ def test_drift_aligns_both_pulses_with_manual_offset(
 class TestExternalAudio:
     """외부 오디오 replace/mix 파이프라인 E2E 테스트."""
 
+    @pytest.mark.parametrize(("source", "parallel"), [("file", 1), ("directory", 2), ("long", 2)])
+    def test_external_audio_preserves_template_sounds(
+        self,
+        e2e_video_dir: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        source: str,
+        parallel: int,
+    ) -> None:
+        """최종 영상에서 본편만 외부 녹음으로 교체되고 양쪽 템플릿의 원음은 남는다."""
+
+        def clip(name: str, frequency: int) -> Path:
+            audio = create_external_wav(e2e_video_dir / f"{name}.wav", frequency=frequency)
+            return create_video_from_audio_segment(
+                e2e_video_dir / f"{name}.mp4",
+                audio,
+                source_start=0.0,
+                duration=1.0,
+                creation_time_utc=datetime(2026, 1, 1),
+            )
+
+        recording = create_external_wav(e2e_output_dir / "recorder.wav", frequency=880)
+        args = make_pipeline_args(
+            [clip("body", 660)],
+            e2e_output_dir / "output.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            template_intro=clip("intro", 440),
+            template_outro=clip("outro", 550),
+            external_audio_path=None if source == "directory" else recording,
+            external_audio_dir=e2e_output_dir if source == "directory" else None,
+            external_audio_scope="long" if source == "long" else "single",
+            parallel=parallel,
+        )
+
+        output = run_pipeline(args)
+
+        frequencies = [measure_audio(output, start=i + 0.35, duration=0.3)[0] for i in range(3)]
+        assert frequencies == pytest.approx([440, 880, 550], abs=5)
+
     def test_external_audio_replace_pipeline(
         self,
         e2e_video_dir: Path,
