@@ -1171,7 +1171,7 @@ tubearchive --auto-portrait --portrait-background black ~/Videos/
 
 설정 파일의 `[general]`에 `auto_portrait = true`와 `portrait_background = "black"`을 저장할 수 있습니다. 한 번만 가로 출력으로 바꾸려면 `--no-auto-portrait`를 사용하세요. 배경은 `blur`(기본), `black`, `white` 중에서 고릅니다.
 
-**업데이트 시 참고 사항** — iPhone 등에서 가로로 저장하고 표시 행렬로 90도 회전한 세로 영상도 이제 세로로 인식합니다. 이전에 가로로 인식해 검정 여백을 붙였던 영상은 기본 설정에서 블러 배경으로 바뀝니다. 검정 여백을 유지하려면 `--portrait-background black`을 사용하세요. 방향 판정이나 전경 크기가 달라진 클립은 작업을 재개할 때 다시 변환합니다.
+회전 정보가 있는 영상은 회전 후 화면 비율로 세로 여부를 판단합니다. 방향 판정이나 전경 크기가 달라진 클립은 작업을 재개할 때 다시 변환합니다.
 
 기본 블러 필터의 구성은 다음과 같습니다.
 
