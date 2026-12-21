@@ -104,6 +104,8 @@ def build_validated_args(
         no_resume=state.no_resume,
         keep_temp=state.keep_temp,
         dry_run=state.dry_run,
+        auto_portrait=state.auto_portrait,
+        portrait_background=state.portrait_background,
         # Audio
         normalize_audio=state.normalize_audio,
         normalize_audio_requested=state.normalize_audio and not get_default_normalize_audio(),
