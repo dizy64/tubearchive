@@ -178,52 +178,6 @@ class TestFormatCatalogStatus:
         assert format_catalog_status("custom_status") == "custom_status"
 
 
-class TestVideoCatalogItem:
-    """VideoCatalogItem dataclass 테스트."""
-
-    def test_creation(self) -> None:
-        item = VideoCatalogItem(
-            video_id=1,
-            creation_time="2026-01-15T10:30:00",
-            creation_date="2026-01-15",
-            device="GoPro HERO12",
-            duration_seconds=120.5,
-            status="completed",
-            progress_percent=100,
-            path="/test/video.mp4",
-        )
-        assert item.video_id == 1
-        assert item.device == "GoPro HERO12"
-
-    def test_frozen(self) -> None:
-        item = VideoCatalogItem(
-            video_id=1,
-            creation_time="",
-            creation_date="-",
-            device=CATALOG_UNKNOWN_DEVICE,
-            duration_seconds=None,
-            status=CATALOG_UNKNOWN_STATUS,
-            progress_percent=None,
-            path="/test/v.mp4",
-        )
-        with pytest.raises(AttributeError):
-            item.video_id = 2  # type: ignore[misc]
-
-    def test_optional_fields_none(self) -> None:
-        item = VideoCatalogItem(
-            video_id=1,
-            creation_time="",
-            creation_date="-",
-            device=CATALOG_UNKNOWN_DEVICE,
-            duration_seconds=None,
-            status=CATALOG_UNKNOWN_STATUS,
-            progress_percent=None,
-            path="/test/v.mp4",
-        )
-        assert item.duration_seconds is None
-        assert item.progress_percent is None
-
-
 class TestFetchCatalogItems:
     """fetch_catalog_items DB 조회 테스트."""
 

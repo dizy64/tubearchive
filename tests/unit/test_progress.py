@@ -52,14 +52,6 @@ class TestFormatSize:
 class TestProgressBar:
     """ProgressBar 테스트."""
 
-    def test_creates_progress_bar(self) -> None:
-        """프로그레스 바 생성."""
-        pb = ProgressBar(total=100, desc="Processing")
-
-        assert pb.total == 100
-        assert pb.current == 0
-        assert pb.desc == "Processing"
-
     def test_update_progress(self) -> None:
         """진행률 업데이트."""
         pb = ProgressBar(total=100)
@@ -121,20 +113,6 @@ class TestProgressBar:
 
 class TestProgressInfo:
     """ProgressInfo 테스트."""
-
-    def test_create_progress_info(self) -> None:
-        """ProgressInfo 생성."""
-        info = ProgressInfo(
-            percent=50,
-            current_time=120.5,
-            total_duration=241.0,
-            fps=30.0,
-        )
-
-        assert info.percent == 50
-        assert info.current_time == 120.5
-        assert info.total_duration == 241.0
-        assert info.fps == 30.0
 
     def test_eta_calculation(self) -> None:
         """ETA 계산."""

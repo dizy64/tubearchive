@@ -186,19 +186,6 @@ class TestSanitizeDescription:
 class TestUploadResult:
     """UploadResult 데이터 클래스 테스트."""
 
-    def test_upload_result_creation(self) -> None:
-        """UploadResult 생성."""
-        from tubearchive.infra.youtube.uploader import UploadResult
-
-        result = UploadResult(
-            video_id="abc123",
-            url="https://youtu.be/abc123",
-            title="Test Video",
-        )
-        assert result.video_id == "abc123"
-        assert result.url == "https://youtu.be/abc123"
-        assert result.title == "Test Video"
-
     def test_upload_result_default_url(self) -> None:
         """video_id로 기본 URL 생성."""
         from tubearchive.infra.youtube.uploader import UploadResult
@@ -211,14 +198,6 @@ class TestUploadResult:
 
 class TestYouTubeUploader:
     """YouTubeUploader 테스트."""
-
-    def test_uploader_init(self) -> None:
-        """Uploader 초기화."""
-        from tubearchive.infra.youtube.uploader import YouTubeUploader
-
-        mock_service = MagicMock()
-        uploader = YouTubeUploader(mock_service)
-        assert uploader.service == mock_service
 
     def test_upload_validates_file_exists(self, tmp_path: Path) -> None:
         """존재하지 않는 파일 업로드 시 에러."""

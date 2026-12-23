@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tubearchive.infra.ffmpeg import audio_validation as meter
+from tubearchive.infra.ffmpeg.master_process import media_timeout
 
 SUMMARY = b"""[ebur128@metrics @ 0x1234] Summary:
 
@@ -308,11 +309,15 @@ def test_metrics_model_guarantees_finite_values(field, value):
         meter.DecodedAudioMetrics(**values)
 
 
-def test_eight_hour_metadata_uses_constant_python_memory(monkeypatch):
+def test_measurement_deadline_is_capped_at_one_day():
+    assert media_timeout(Fraction(28800)) == 86400
+
+
+def test_long_metadata_uses_constant_python_memory(monkeypatch):
+    # 한 시간 분량이면 프레임마다 값 하나(약 32바이트)만 쌓아도 1MB를 넘어 상한에 걸린다.
     def streaming_stub(command, *, timeout, stdout_consumer, stderr_consumer):
-        assert timeout == 86400
         stderr_consumer(SUMMARY)
-        for frame in range(288002):
+        for frame in range(36002):
             stdout_consumer(metadata(frame=frame))
             stderr_consumer(completion(frame=frame))
         return ""
@@ -320,7 +325,7 @@ def test_eight_hour_metadata_uses_constant_python_memory(monkeypatch):
     monkeypatch.setattr(meter, "run_command", streaming_stub)
     tracemalloc.start()
     try:
-        result = meter.measure_decoded_audio(Path("8h.mp4"), duration=Fraction(28800))
+        result = meter.measure_decoded_audio(Path("1h.mp4"), duration=Fraction(3600))
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

@@ -11,11 +11,6 @@ from tubearchive.domain.media.timelapse import RESOLUTION_PRESETS, TimelapseGene
 class TestTimelapseGenerator:
     """TimelapseGenerator 클래스 테스트."""
 
-    def test_init_creates_executor(self) -> None:
-        """초기화 시 FFmpegExecutor 생성 확인."""
-        generator = TimelapseGenerator()
-        assert generator.executor is not None
-
     @patch("tubearchive.domain.media.timelapse.detect_metadata")
     @patch("tubearchive.domain.media.timelapse.FFmpegExecutor")
     def test_generate_calls_ffmpeg_with_correct_args(

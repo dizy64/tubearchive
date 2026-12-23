@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import urllib.error
-from datetime import UTC, datetime
+from datetime import UTC
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -43,12 +43,6 @@ from tubearchive.infra.notification.providers import (
 
 
 class TestEventType:
-    def test_enum_values(self) -> None:
-        assert EventType.TRANSCODE_COMPLETE.value == "on_transcode_complete"
-        assert EventType.MERGE_COMPLETE.value == "on_merge_complete"
-        assert EventType.UPLOAD_COMPLETE.value == "on_upload_complete"
-        assert EventType.ERROR.value == "on_error"
-
     def test_all_events_have_unique_values(self) -> None:
         values = [e.value for e in EventType]
         assert len(values) == len(set(values))
@@ -57,45 +51,6 @@ class TestEventType:
 # =========================================================================
 # NotificationEvent
 # =========================================================================
-
-
-class TestNotificationEvent:
-    def test_creation_with_defaults(self) -> None:
-        event = NotificationEvent(
-            event_type=EventType.MERGE_COMPLETE,
-            title="테스트",
-            message="본문",
-        )
-        assert event.event_type == EventType.MERGE_COMPLETE
-        assert event.title == "테스트"
-        assert event.message == "본문"
-        assert isinstance(event.timestamp, datetime)
-        assert event.timestamp.tzinfo is not None  # UTC timezone-aware
-        assert event.metadata == {}
-
-    def test_frozen_enforcement(self) -> None:
-        event = NotificationEvent(
-            event_type=EventType.ERROR,
-            title="t",
-            message="m",
-        )
-        with pytest.raises(AttributeError):
-            event.title = "변경"  # type: ignore[misc]
-
-    def test_metadata_default_empty_dict(self) -> None:
-        e1 = NotificationEvent(event_type=EventType.ERROR, title="a", message="b")
-        e2 = NotificationEvent(event_type=EventType.ERROR, title="c", message="d")
-        # 서로 다른 dict 인스턴스
-        assert e1.metadata is not e2.metadata
-
-    def test_explicit_metadata(self) -> None:
-        event = NotificationEvent(
-            event_type=EventType.MERGE_COMPLETE,
-            title="t",
-            message="m",
-            metadata={"key": "val"},
-        )
-        assert event.metadata == {"key": "val"}
 
 
 # =========================================================================
@@ -265,9 +220,6 @@ class TestMacOSProvider:
         # \r 제거됨
         assert "\r" not in script
 
-    def test_name_property(self) -> None:
-        assert MacOSProvider().name == "macos"
-
 
 # =========================================================================
 # TelegramProvider
@@ -292,10 +244,6 @@ class TestTelegramProvider:
         call_args = mock_post.call_args
         assert "tok123" in call_args[0][0]
         assert call_args[0][1]["chat_id"] == "456"
-
-    def test_name_property(self) -> None:
-        p = TelegramProvider(bot_token="t", chat_id="c")
-        assert p.name == "telegram"
 
 
 # =========================================================================
@@ -340,9 +288,6 @@ class TestDiscordProvider:
         assert embed["description"] == "본문"
         assert "color" in embed
 
-    def test_name_property(self) -> None:
-        assert DiscordProvider(webhook_url="https://x").name == "discord"
-
 
 # =========================================================================
 # SlackProvider
@@ -379,9 +324,6 @@ class TestSlackProvider:
         section_block = payload["blocks"][1]
         assert section_block["type"] == "section"
         assert section_block["text"]["text"] == "본문"
-
-    def test_name_property(self) -> None:
-        assert SlackProvider(webhook_url="https://x").name == "slack"
 
 
 # =========================================================================

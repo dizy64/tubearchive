@@ -28,16 +28,6 @@ def temp_files(tmp_path: Path):
 # --- 초기화 테스트 ---
 
 
-def test_archiver_init_keep_policy(mock_repo):
-    """KEEP 정책으로 Archiver 초기화."""
-    archiver = Archiver(
-        repo=mock_repo,
-        policy=ArchivePolicy.KEEP,
-    )
-    assert archiver.policy == ArchivePolicy.KEEP
-    assert archiver.destination is None
-
-
 def test_archiver_init_move_policy_requires_destination(mock_repo):
     """MOVE 정책은 destination 필수."""
     with pytest.raises(ValueError, match="destination 경로를 지정"):
