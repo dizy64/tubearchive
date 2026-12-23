@@ -453,6 +453,19 @@ class TestNotifier:
         # 예외 없이 완료
         notifier.notify(event)
 
+    def test_provider_exception_does_not_block_other_providers(self) -> None:
+        """한 Provider가 예외를 던져도 파이프라인으로 전파하지 않고 나머지에 전달한다."""
+        notifier = Notifier(_make_config(macos=MacOSNotifyConfig(enabled=True)))
+        broken = MagicMock(send=MagicMock(side_effect=RuntimeError("Provider 에러")))
+        healthy = MagicMock()
+        notifier._providers = [broken, healthy]
+        event = merge_complete_event(output_path="/tmp/out.mp4", file_count=1)
+
+        notifier.notify(event)
+
+        broken.send.assert_called_once_with(event)
+        healthy.send.assert_called_once_with(event)
+
     @patch("tubearchive.infra.notification.providers.subprocess.run")
     def test_test_notification(self, mock_run: MagicMock) -> None:
         mock_run.return_value = MagicMock(returncode=0, stderr="")

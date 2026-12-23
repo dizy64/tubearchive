@@ -96,8 +96,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
 
+      # libx265도 CPU를 여러 개 쓴다. 워커가 더 많으면 4K 인코딩끼리 CPU를 다퉈 테스트 타임아웃에 걸린다.
       - name: Run E2E tests (shard)
-        run: uv run pytest tests/e2e/ -v --tb=short -m "e2e_${{ matrix.shard }}"
+        run: uv run pytest tests/e2e/ -v --tb=short -n 2 --dist worksteal -m "e2e_${{ matrix.shard }}"
 
   e2e-macos-smoke:
     name: E2E macOS Smoke (best effort)

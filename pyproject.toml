@@ -80,8 +80,8 @@ python_functions = ["test_*"]
 # 병렬 실행은 pytest -n auto로 켠다. 로컬에서는 8개를 넘으면 앱을 띄우는 TUI 테스트끼리 CPU를 다퉈 오히려 느려진다.
 addopts = "--maxprocesses=8"
 markers = [
-    "e2e_shard1: Core pipeline E2E tests",
-    "e2e_shard2: Audio/effects E2E tests",
-    "e2e_shard3: Post-processing E2E tests",
+    "e2e_shard1: Core pipeline and resume E2E tests",
+    "e2e_shard2: Audio and duplicate-scan E2E tests",
+    "e2e_shard3: Post-processing, BGM, upload, project, and hook E2E tests",
     "production_encoder: E2E tests that keep the shipped libx265 preset",
 ]

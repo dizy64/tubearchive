@@ -7,19 +7,17 @@
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from tubearchive.app.cli.main import run_pipeline
 from tubearchive.domain.media.timelapse import TimelapseGenerator
 
 from .conftest import (
+    FAST_CLI,
     create_test_video,
     get_audio_stream_count,
     get_video_duration,
-    make_pipeline_args,
     probe_video,
 )
 
@@ -34,62 +32,36 @@ class TestTimelapse:
 
     def test_timelapse_basic(
         self,
-        e2e_video_dir: Path,
+        pipeline_output: Path,
         e2e_output_dir: Path,
-        e2e_db: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """10초 영상 → 파이프라인 → 10x 타임랩스 → 약 1초 출력."""
-        create_test_video(e2e_video_dir / "clip.mov", duration=10.0)
-
-        output_file = e2e_output_dir / "merged.mp4"
-        args = make_pipeline_args(
-            [e2e_video_dir],
-            output_file,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-        )
-        merged = run_pipeline(args)
-
+        """파이프라인 결과(9초) → 9x 타임랩스 → 약 1초 출력."""
         timelapse_out = e2e_output_dir / "timelapse.mp4"
         generator = TimelapseGenerator()
         generator.generate(
-            input_path=merged,
+            input_path=pipeline_output,
             output_path=timelapse_out,
-            speed=10,
+            speed=9,
             keep_audio=False,
         )
 
         assert timelapse_out.exists()
         duration = get_video_duration(timelapse_out)
-        # 10초 / 10배속 ≈ 1초 (±0.5초 허용)
+        # 9초 / 9배속 ≈ 1초 (±0.5초 허용)
         assert abs(duration - 1.0) < 0.5
 
     def test_timelapse_with_audio(
         self,
-        e2e_video_dir: Path,
+        pipeline_output: Path,
         e2e_output_dir: Path,
-        e2e_db: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """6초 영상 → 파이프라인 → 2x 타임랩스(오디오 유지) → 오디오 스트림 존재."""
-        create_test_video(e2e_video_dir / "clip.mov", duration=6.0, audio=True)
-
-        output_file = e2e_output_dir / "merged.mp4"
-        args = make_pipeline_args(
-            [e2e_video_dir],
-            output_file,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-        )
-        merged = run_pipeline(args)
-
+        """파이프라인 결과(9초) → 3x 타임랩스(오디오 유지) → 오디오 스트림 존재."""
         timelapse_out = e2e_output_dir / "timelapse_audio.mp4"
         generator = TimelapseGenerator()
         generator.generate(
-            input_path=merged,
+            input_path=pipeline_output,
             output_path=timelapse_out,
-            speed=2,
+            speed=3,
             keep_audio=True,
         )
 
@@ -97,37 +69,19 @@ class TestTimelapse:
         assert get_audio_stream_count(timelapse_out) >= 1
 
         duration = get_video_duration(timelapse_out)
-        # 6s / 2x ≈ 3s (±0.5s tolerance)
+        # 9s / 3x ≈ 3s (±0.5s tolerance)
         assert abs(duration - 3.0) < 0.5
 
     def test_timelapse_resolution(
         self,
-        e2e_video_dir: Path,
+        pipeline_output: Path,
         e2e_output_dir: Path,
-        e2e_db: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """5초 영상 → 파이프라인 → 5x 타임랩스(720p) → 1280x720 출력."""
-        create_test_video(
-            e2e_video_dir / "clip.mov",
-            duration=5.0,
-            width=1920,
-            height=1080,
-        )
-
-        output_file = e2e_output_dir / "merged.mp4"
-        args = make_pipeline_args(
-            [e2e_video_dir],
-            output_file,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-        )
-        merged = run_pipeline(args)
-
+        """파이프라인 결과 → 5x 타임랩스(720p) → 1280x720 출력."""
         timelapse_out = e2e_output_dir / "timelapse_720p.mp4"
         generator = TimelapseGenerator()
         generator.generate(
-            input_path=merged,
+            input_path=pipeline_output,
             output_path=timelapse_out,
             speed=5,
             resolution="720p",
@@ -156,9 +110,7 @@ def test_cli_presets_control_rendered_timelapse(
     env.update(HOME=str(tmp_path), TUBEARCHIVE_DB_PATH=str(e2e_db))
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "tubearchive",
+            *FAST_CLI,
             "--config",
             str(settings),
             "--preset",

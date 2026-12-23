@@ -5,12 +5,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from .conftest import create_test_video, get_video_duration
+from .conftest import FAST_CLI, create_test_video, get_video_duration
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
@@ -56,9 +57,9 @@ def test_cli_skips_tagged_copy_but_keeps_other_audio(
     env = {key: value for key, value in os.environ.items() if not key.startswith("TUBEARCHIVE_")}
     env.update(HOME=str(tmp_path), TUBEARCHIVE_DB_PATH=str(db))
 
-    def invoke(*args: str) -> str:
+    def invoke(*args: str, cli: Sequence[str] = FAST_CLI) -> str:
         result = subprocess.run(
-            [sys.executable, "-m", "tubearchive", *args, "--sort", "name", str(e2e_video_dir)],
+            [*cli, *args, "--sort", "name", str(e2e_video_dir)],
             env=env,
             capture_output=True,
             text=True,
@@ -67,7 +68,7 @@ def test_cli_skips_tagged_copy_but_keeps_other_audio(
         assert result.returncode == 0, result.stderr[-1000:]
         return result.stdout
 
-    report = invoke("--check-duplicates")
+    report = invoke("--check-duplicates", cli=[sys.executable, "-m", "tubearchive"])
     assert "100.0% · 중복 ·" in report and "b.mp4" in report
     assert "자동 제외 안 함" in report and "c.mp4" in report
     assert not db.exists()
