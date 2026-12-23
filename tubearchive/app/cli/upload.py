@@ -55,7 +55,7 @@ def format_youtube_title(title: str) -> str:
     return title
 
 
-def upload_to_youtube(
+def upload_to_youtube(  # noqa: C901
     file_path: Path,
     title: str | None = None,
     description: str = "",
@@ -614,7 +614,7 @@ def _get_or_create_project_playlist(
         return None
 
 
-def _upload_after_pipeline(
+def _upload_after_pipeline(  # noqa: C901
     output_path: Path,
     args: argparse.Namespace | ValidatedArgs,
     notifier: Notifier | None = None,

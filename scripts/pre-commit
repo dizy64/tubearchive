@@ -5,10 +5,8 @@ export HOOK_NAME="pre-commit"
 source "${SCRIPT_DIR}/hook-helpers.sh"
 
 # Pre-commit 훅:
-# 1) 변경된 Python 파일 lint/포맷 검사
-# 2) mypy 타입 검사
-# 3) 단위 테스트 (E2E는 GitHub PR 파이프라인에서만 수행)
-# 4) 보안 감사 (uv.lock 또는 pyproject.toml 변경 시)
+# 1) scripts/check.sh: ruff, 포맷, mypy, 단위 테스트 (E2E는 GitHub PR 파이프라인에서만 수행)
+# 2) 보안 감사 (uv.lock 또는 pyproject.toml 변경 시)
 #
 # 설치: bash scripts/install-hooks.sh
 
@@ -16,47 +14,23 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# 커밋 스테이징 영역 기준으로 검사 대상 Python 파일 추출
-staged_files=()
-while IFS= read -r file; do
-    staged_files+=("${file}")
-done < <(
-    git diff --cached --name-only --diff-filter=ACMR \
-        | grep -E '\.py$' || true
-)
-
-if [ "${#staged_files[@]}" -eq 0 ]; then
-    info "스테이징된 Python 파일이 없어 기본 경로를 검사합니다."
-    staged_files=(tubearchive/ tests/)
+# 설치된 훅은 모든 worktree에서 본 체크아웃의 이 파일을 실행한다. check.sh가 없는 이전 브랜치는 자기 훅으로 검사한다.
+if [ ! -f scripts/check.sh ]; then
+    exec bash scripts/pre-commit
 fi
 
-# 1. ruff lint
-info "ruff check 실행 중..."
-if ! uv run ruff check "${staged_files[@]}"; then
-    fail "ruff check 실패. 위반 사항을 수정한 후 다시 커밋하세요."
+staged_files="$(git diff --cached --no-renames --name-only)"
+
+# CI의 Detect Changes와 같은 기준이다.
+if [ -n "$staged_files" ] && ! grep -qvE '^(docs/|assets/|[^/]+\.md$)' <<<"$staged_files"; then
+    git diff --cached --check || fail "공백 오류를 수정한 후 다시 커밋하세요."
+    info "문서와 이미지만 바뀌어 코드 검사를 생략합니다."
+    exit 0
 fi
 
-# 2. ruff format (검사 모드)
-info "ruff format 검사 중..."
-if ! uv run ruff format --check "${staged_files[@]}"; then
-    fail "ruff format 미적용 파일이 있습니다. uv run ruff format 실행 후 다시 커밋하세요."
-fi
+bash scripts/check.sh || fail "실패한 검사를 수정한 후 다시 커밋하세요."
 
-# 3. mypy (strict 타입 검사)
-info "mypy 실행 중..."
-if ! uv run mypy tubearchive/; then
-    fail "mypy 실패. 타입 오류를 수정한 후 다시 커밋하세요."
-fi
-
-# 4. pytest unit
-info "pytest unit 실행 중..."
-if ! uv run pytest tests/unit/ -q; then
-    fail "단위 테스트 실패. 테스트를 수정한 후 다시 커밋하세요."
-fi
-
-# 5. pip-audit (uv.lock 또는 pyproject.toml 변경 시)
-dep_files_changed=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^(uv\.lock|pyproject\.toml)$' || true)
-if [ -n "$dep_files_changed" ]; then
+if grep -qE '^(uv\.lock|pyproject\.toml)$' <<<"$staged_files"; then
     info "의존성 파일 변경 감지 — pip-audit 보안 감사 실행 중..."
     if ! uv run pip-audit; then
         fail "pip-audit 보안 취약점이 발견됐습니다. uv lock --upgrade-package <패키지명> 후 다시 커밋하세요."

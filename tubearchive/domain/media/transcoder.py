@@ -351,7 +351,7 @@ class Transcoder:
 
     # ---------- 공개 API ----------
 
-    def transcode_video(
+    def transcode_video(  # noqa: C901
         self,
         video_file: VideoFile,
         target_width: int = 3840,

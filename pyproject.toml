@@ -29,11 +29,11 @@ dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=4.1.0",
+    "pytest-xdist>=3.9.0",
     "mypy>=1.8.0",
     "ruff>=0.1.0",
     "pip>=26.1.2",
     "pip-audit>=2.7.0",
-    "radon>=6.0.0",
     "textual-dev>=1.0.0",
 ]
 
@@ -42,12 +42,16 @@ line-length = 100
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "SIM", "PTH", "RUF"]
+select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "C90", "SIM", "PTH", "RUF"]
 ignore = [
     "S603",  # subprocess 호출은 FFmpeg CLI 도구의 핵심 기능
     "S607",  # ffmpeg/ffprobe는 PATH에서 실행하는 것이 표준
     "S608",  # SQL은 파라미터 바인딩(?) 사용, placeholder 생성만 동적
 ]
+
+[tool.ruff.lint.mccabe]
+# 이 값을 넘던 기존 함수에만 noqa를 두었다. 새 함수에는 noqa를 추가하지 않고 나눈다.
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S108", "S110"]  # assert, fixture token/secret, /tmp 경로, try-except-pass
@@ -73,7 +77,8 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v --cov=tubearchive --cov-report=term-missing"
+# 병렬 실행은 pytest -n auto로 켠다. 로컬에서는 8개를 넘으면 앱을 띄우는 TUI 테스트끼리 CPU를 다퉈 오히려 느려진다.
+addopts = "--maxprocesses=8"
 markers = [
     "e2e_shard1: Core pipeline E2E tests",
     "e2e_shard2: Audio/effects E2E tests",

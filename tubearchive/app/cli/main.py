@@ -335,7 +335,7 @@ def _open_dashboard(parser: argparse.ArgumentParser, path: str | None, config: A
     launch_tui(initial_path=path, config=config)
 
 
-def main() -> None:
+def main() -> None:  # noqa: C901
     """CLI 진입점.
 
     인자를 파싱하고 설정 파일을 로드한 뒤, 요청된 서브커맨드를

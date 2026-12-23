@@ -60,7 +60,7 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Run unit tests
-        run: uv run pytest tests/unit/ -v --tb=short
+        run: uv run pytest tests/unit/ -q --tb=short -n auto
 
   e2e-test:
     name: E2E Tests (Linux Container, ${{ matrix.shard }})
@@ -231,27 +231,3 @@ jobs:
 
       - name: Run pip-audit
         run: uv run pip-audit
-
-  code-quality:
-    name: Code Quality
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "latest"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-
-      - name: Check cyclomatic complexity
-        run: uv run radon cc tubearchive/ -a -nc
-
-      - name: Check maintainability index
-        run: uv run radon mi tubearchive/ -s

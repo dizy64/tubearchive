@@ -142,7 +142,7 @@ def _run_watch_pipeline(
         )
 
 
-def _run_watch_mode(
+def _run_watch_mode(  # noqa: C901
     parsed_args: argparse.Namespace,
     validated_args: ValidatedArgs,
     *,
