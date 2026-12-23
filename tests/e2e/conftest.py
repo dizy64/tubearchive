@@ -5,6 +5,7 @@
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 
 from tubearchive.app.cli.main import ValidatedArgs
 from tubearchive.infra.db.schema import init_database
+from tubearchive.infra.ffmpeg.profiles import CODEC_PROFILES
 
 # ---------- 영상/오디오 생성 헬퍼 ----------
 
@@ -358,6 +360,21 @@ def has_vidstab_filter() -> bool:
 
 
 # ---------- Fixtures ----------
+
+
+@pytest.fixture(autouse=True)
+def fast_hevc_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """VideoToolbox가 없는 CI에서 libx265의 압축 효율 탐색만 줄인다.
+
+    코덱·비트레이트·픽셀 포맷·색 태그와 폴백 순서는 배포 프로파일을 그대로 쓴다.
+    배포 preset 자체는 ``production_encoder`` 마커가 붙은 테스트에서 검증한다.
+    """
+    if request.node.get_closest_marker("production_encoder"):
+        return
+    *preferred, software = CODEC_PROFILES["hevc"]
+    # FFmpeg는 같은 옵션이 반복되면 마지막 값을 쓴다.
+    fast = replace(software, extra_args=(*software.extra_args, "-preset", "ultrafast"))
+    monkeypatch.setitem(CODEC_PROFILES, "hevc", (*preferred, fast))
 
 
 @pytest.fixture
