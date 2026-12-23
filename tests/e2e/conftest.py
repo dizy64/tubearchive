@@ -367,7 +367,8 @@ def fast_hevc_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     """VideoToolbox가 없는 CI에서 libx265의 압축 효율 탐색만 줄인다.
 
     코덱·비트레이트·픽셀 포맷·색 태그와 폴백 순서는 배포 프로파일을 그대로 쓴다.
-    배포 preset 자체는 ``production_encoder`` 마커가 붙은 테스트에서 검증한다.
+    배포 preset은 ``production_encoder`` 마커가 붙은 테스트와, 이 패치가 닿지 않는
+    ``python -m tubearchive`` 하위 프로세스 테스트에서 검증한다.
     """
     if request.node.get_closest_marker("production_encoder"):
         return
