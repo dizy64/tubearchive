@@ -135,7 +135,7 @@ jobs:
             - DB 접근은 Repository와 `database_session()`으로만 하고 상태 변경은 트랜잭션으로 처리합니다. CLI에서 raw SQL을 실행하면 계약 위반입니다.
             - CLI와 TUI는 같은 검증·옵션 변환 경로를 사용하고 `domain/`·`infra/`·`app/`의 책임 경계를 지킵니다. `print()` 대신 logger, 하드코딩 경로 대신 Path와 설정, strict mypy에 맞는 타입 힌트를 사용합니다.
             - 성능: 스킵할 수 있는 클립의 불필요한 재인코딩, 같은 파일에 대한 ffprobe·분석 반복, 영상·오디오 전체의 메모리 적재, 반복문 안의 DB 조회를 확인합니다.
-            - 개별 작업 PR은 `release/next`를 대상으로 하며 프로젝트 버전을 유지합니다. `release/next`에서 `main`으로 보내는 릴리스 PR에서만 `pyproject.toml`, `tubearchive/__init__.py`, `uv.lock`의 TubeArchive 버전이 한 번에 함께 올랐는지, `docs/releases/vX.Y.Z.md`가 실제 변경과 업데이트 주의 사항을 담았는지 확인합니다. 의존성 버전 변경은 프로젝트 버전 변경과 구분합니다.
+            - 기능이 바뀌는 개별 작업 PR은 `release/next`를 대상으로 하며 프로젝트 버전을 유지합니다. 문서, 테스트, CI, 개발 환경처럼 기능이 바뀌지 않는 PR은 버전을 올리지 않고 `main`을 대상으로 해도 됩니다. `main` 대상 PR에 버전 변경 없이 제품 동작이나 배포 의존성의 변경이 섞였다면 지적합니다. 기능 변경을 담아 `release/next`에서 `main`으로 보내는 릴리스 PR에서만 `pyproject.toml`, `tubearchive/__init__.py`, `uv.lock`의 TubeArchive 버전이 한 번에 함께 올랐는지, `docs/releases/vX.Y.Z.md`가 실제 변경과 업데이트 주의 사항을 담았는지 확인합니다. 의존성 버전 변경은 프로젝트 버전 변경과 구분합니다.
             - 코드 없이 해결: 기존 설정 파일 항목·CLI 옵션, ffmpeg 필터, 이미 있는 `infra/` 어댑터로 해결할 수 있는 동작을 새로 구현하지 않았는지 확인합니다.
             - 보안: YouTube OAuth 자격 증명과 알림 webhook URL이 로그·DB·예외 메시지·리포트에 남지 않는지, LUT 경로와 파일명이 `lut3d` 같은 ffmpeg 필터 문자열에 이스케이프 없이 들어가지 않는지 확인합니다.
 

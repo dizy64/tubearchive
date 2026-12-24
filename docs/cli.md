@@ -1126,7 +1126,7 @@ uv run ruff format tubearchive/ tests/
 
 ### 버전/빌드
 
-개별 작업은 버전을 유지하고 `release/next`에 모읍니다. 릴리스 담당자는 GitHub의 **Actions → Release → Run workflow**에서 실행 브랜치로 `main`을 선택합니다. 작업을 모두 합친 뒤 한 번만 버전을 올립니다.
+기능이 바뀌지 않는 문서, 테스트, CI, 개발 환경 변경은 버전을 올리지 않고 `main`에 바로 반영합니다. 기능 변경은 버전을 유지한 채 `release/next`에 모읍니다. 릴리스 담당자는 GitHub의 **Actions → Release → Run workflow**에서 실행 브랜치로 `main`을 선택합니다. 작업을 모두 합친 뒤 한 번만 버전을 올립니다.
 
 | 순서 | 실행 | 결과 |
 |---|---|---|
