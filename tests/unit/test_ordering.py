@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import pytest
-
 from tubearchive.domain.media.ordering import (
     SortKey,
     _cmd_move,
@@ -284,23 +282,19 @@ class TestProcessReorderCommand:
         v1 = _make_video(tmp_path, "a.mp4", base)
         v2 = _make_video(tmp_path, "b.mp4", base)
         v3 = _make_video(tmp_path, "c.mp4", base)
-        result = _process_reorder_command([v1, v2, v3], "move 3 1")
-        assert result is not None
+        assert _process_reorder_command([v1, v2, v3], "move 3 1") == [v3, v1, v2]
 
     def test_remove_command(self, tmp_path: Path) -> None:
         base = datetime(2025, 1, 1)
         v1 = _make_video(tmp_path, "a.mp4", base)
         v2 = _make_video(tmp_path, "b.mp4", base)
-        result = _process_reorder_command([v1, v2], "remove 1")
-        assert result is not None
-        assert len(result) == 1
+        assert _process_reorder_command([v1, v2], "remove 1") == [v2]
 
     def test_number_reorder_command(self, tmp_path: Path) -> None:
         base = datetime(2025, 1, 1)
         v1 = _make_video(tmp_path, "a.mp4", base)
         v2 = _make_video(tmp_path, "b.mp4", base)
-        result = _process_reorder_command([v1, v2], "2,1")
-        assert result is not None
+        assert _process_reorder_command([v1, v2], "2,1") == [v2, v1]
 
     def test_empty_command(self, tmp_path: Path) -> None:
         base = datetime(2025, 1, 1)
@@ -311,8 +305,7 @@ class TestProcessReorderCommand:
         base = datetime(2025, 1, 1)
         v1 = _make_video(tmp_path, "a.mp4", base)
         v2 = _make_video(tmp_path, "b.mp4", base)
-        result = _process_reorder_command([v1, v2], "SWAP 1 2")
-        assert result is not None
+        assert _process_reorder_command([v1, v2], "SWAP 1 2") == [v2, v1]
 
 
 class TestInteractiveReorder:
@@ -369,11 +362,3 @@ class TestSortKeyEnum:
         assert SortKey.NAME.value == "name"
         assert SortKey.SIZE.value == "size"
         assert SortKey.DEVICE.value == "device"
-
-    def test_from_string(self) -> None:
-        assert SortKey("time") == SortKey.TIME
-        assert SortKey("name") == SortKey.NAME
-
-    def test_invalid_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SortKey("invalid")

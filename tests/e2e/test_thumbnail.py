@@ -11,13 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tubearchive.app.cli.main import run_pipeline
 from tubearchive.infra.ffmpeg.thumbnail import extract_thumbnails, prepare_thumbnail_for_youtube
-
-from .conftest import (
-    create_test_video,
-    make_pipeline_args,
-)
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
@@ -30,25 +24,13 @@ class TestThumbnail:
 
     def test_thumbnail_default(
         self,
-        e2e_video_dir: Path,
+        pipeline_output: Path,
         e2e_output_dir: Path,
-        e2e_db: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """10초 영상 → 파이프라인 → 기본 썸네일(10%, 33%, 50%) → 3개 JPEG."""
-        create_test_video(e2e_video_dir / "clip.mov", duration=10.0)
-
-        output_file = e2e_output_dir / "merged.mp4"
-        args = make_pipeline_args(
-            [e2e_video_dir],
-            output_file,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-        )
-        merged = run_pipeline(args)
-
+        """파이프라인 결과 → 기본 썸네일(10%, 33%, 50%) → 3개 JPEG."""
         thumbnails = extract_thumbnails(
-            video_path=merged,
+            video_path=pipeline_output,
+            output_dir=e2e_output_dir,
             timestamps=None,
         )
 
@@ -60,25 +42,13 @@ class TestThumbnail:
 
     def test_thumbnail_custom_timestamp(
         self,
-        e2e_video_dir: Path,
+        pipeline_output: Path,
         e2e_output_dir: Path,
-        e2e_db: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """10초 영상 → 파이프라인 → 커스텀 시점(2.0초) 썸네일 → 1개 JPEG."""
-        create_test_video(e2e_video_dir / "clip.mov", duration=10.0)
-
-        output_file = e2e_output_dir / "merged.mp4"
-        args = make_pipeline_args(
-            [e2e_video_dir],
-            output_file,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-        )
-        merged = run_pipeline(args)
-
+        """파이프라인 결과 → 커스텀 시점(2.0초) 썸네일 → 1개 JPEG."""
         thumbnails = extract_thumbnails(
-            video_path=merged,
+            video_path=pipeline_output,
+            output_dir=e2e_output_dir,
             timestamps=[2.0],
         )
 

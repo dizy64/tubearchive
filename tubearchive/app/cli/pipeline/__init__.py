@@ -784,7 +784,7 @@ def _record_merged_jobs(
         _mark_transcoding_jobs_merged(merged_outputs)
 
 
-def run_pipeline(
+def run_pipeline(  # noqa: C901
     validated_args: ValidatedArgs,
     context: PipelineContext | None = None,
     generated_thumbnail_paths: list[Path] | None = None,

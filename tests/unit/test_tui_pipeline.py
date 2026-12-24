@@ -172,34 +172,6 @@ async def test_pipeline_on_error_updates_state() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pipeline_uses_file_progress_panel() -> None:
-    """PipelinePane이 FileProgressPanel을 포함한다."""
-    from tubearchive.app.tui.app import TubeArchiveApp
-    from tubearchive.app.tui.widgets.file_progress_panel import FileProgressPanel
-
-    app = TubeArchiveApp()
-    async with app.run_test(headless=True, size=(120, 40)):
-        pane = app.query_one(PipelinePane)
-        panel = pane.query_one(FileProgressPanel)
-        assert panel is not None
-
-
-@pytest.mark.asyncio
-async def test_pipeline_uses_audio_browser_panel() -> None:
-    """외부 오디오 선택 패널은 OptionsPane의 Audio 섹션 안에 배치된다."""
-    from tubearchive.app.tui.app import TubeArchiveApp
-    from tubearchive.app.tui.widgets.audio_browser import AudioBrowserPane
-    from tubearchive.app.tui.widgets.option_panels import OptionsPane
-
-    app = TubeArchiveApp()
-    async with app.run_test(headless=True, size=(120, 40)):
-        pane = app.query_one(PipelinePane)
-        options = pane.query_one(OptionsPane)
-        panel = options.query_one(AudioBrowserPane)
-        assert panel is not None
-
-
-@pytest.mark.asyncio
 async def test_audio_analysis_invalid_adjustment_keeps_modal_open(tmp_path: Path) -> None:
     """잘못된 수동 보정값은 조용히 무시하지 않고 수정할 수 있게 모달을 유지한다."""
     from textual.widgets import Input

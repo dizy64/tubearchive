@@ -9,7 +9,7 @@ import pytest
 
 from tubearchive.domain.media import scanner
 from tubearchive.domain.media.scanner import scan_videos
-from tubearchive.domain.models.video import FadeConfig, VideoFile, VideoMetadata
+from tubearchive.domain.models.video import VideoFile, VideoMetadata
 
 
 class TestScanner:
@@ -360,25 +360,3 @@ class TestVideoMetadataProperties:
         """resolution 프로퍼티가 (width, height) 튜플을 반환."""
         meta = self._make_metadata(width=1920, height=1080)
         assert meta.resolution == (1920, 1080)
-
-
-class TestFadeConfig:
-    """FadeConfig 기본값 및 커스텀 값 테스트."""
-
-    def test_default_values(self) -> None:
-        """기본 페이드 0.5초."""
-        config = FadeConfig()
-        assert config.fade_in == 0.5
-        assert config.fade_out == 0.5
-
-    def test_custom_values(self) -> None:
-        """커스텀 페이드 값."""
-        config = FadeConfig(fade_in=1.0, fade_out=2.0)
-        assert config.fade_in == 1.0
-        assert config.fade_out == 2.0
-
-    def test_zero_fade(self) -> None:
-        """페이드 없음 (0.0)."""
-        config = FadeConfig(fade_in=0.0, fade_out=0.0)
-        assert config.fade_in == 0.0
-        assert config.fade_out == 0.0

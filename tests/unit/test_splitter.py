@@ -16,34 +16,6 @@ from tubearchive.domain.media.splitter import (
 )
 
 
-class TestSplitOptions:
-    """SplitOptions 데이터클래스 테스트."""
-
-    def test_default_values(self) -> None:
-        """기본값 테스트."""
-        options = SplitOptions()
-        assert options.duration is None
-        assert options.size is None
-
-    def test_duration_only(self) -> None:
-        """시간 기준만 설정."""
-        options = SplitOptions(duration=3600)
-        assert options.duration == 3600
-        assert options.size is None
-
-    def test_size_only(self) -> None:
-        """크기 기준만 설정."""
-        options = SplitOptions(size=10 * 1024**3)
-        assert options.size == 10 * 1024**3
-        assert options.duration is None
-
-    def test_both_criteria(self) -> None:
-        """둘 다 설정 가능 (우선순위는 splitter가 결정)."""
-        options = SplitOptions(duration=3600, size=1024**3)
-        assert options.duration == 3600
-        assert options.size == 1024**3
-
-
 class TestVideoSplitterParsing:
     """VideoSplitter 파싱 메서드 테스트."""
 

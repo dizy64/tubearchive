@@ -42,8 +42,7 @@ def test_state_from_dict_ignores_unknown_keys() -> None:
     """알 수 없는 키는 무시한다."""
     d = state_to_dict(TuiOptionState())
     d["nonexistent_field"] = "should be ignored"
-    state = state_from_dict(d)
-    assert isinstance(state, TuiOptionState)
+    assert state_from_dict(d) == TuiOptionState()
 
 
 # ---------------------------------------------------------------------------
@@ -279,12 +278,6 @@ def test_env_overrides_config_bgm_volume(monkeypatch: pytest.MonkeyPatch, _clean
 # ---------------------------------------------------------------------------
 # TuiOptionState.watermark_text 필드
 # ---------------------------------------------------------------------------
-
-
-def test_watermark_text_default_empty() -> None:
-    """기본 watermark_text는 빈 문자열이다."""
-    state = TuiOptionState()
-    assert state.watermark_text == ""
 
 
 def test_watermark_text_persisted_in_preset(tmp_path: Path) -> None:

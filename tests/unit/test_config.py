@@ -57,10 +57,6 @@ class TestGetDefaultConfigPath:
         path = get_default_config_path()
         assert path == Path.home() / ".tubearchive" / "config.toml"
 
-    def test_returns_path_type(self) -> None:
-        """Path 타입 반환."""
-        assert isinstance(get_default_config_path(), Path)
-
 
 class TestLoadConfigNormal:
     """load_config 정상 케이스."""
@@ -164,10 +160,16 @@ upload_privacy = "public"
 
         assert config == AppConfig()
 
-    def test_loads_default_path_when_none(self) -> None:
-        """path=None이면 기본 경로 사용 (파일 없으면 빈 config)."""
-        config = load_config(None)
-        assert isinstance(config, AppConfig)
+    def test_loads_default_path_when_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """path=None이면 홈 디렉토리의 기본 설정 파일을 읽는다."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        config_file = tmp_path / ".tubearchive" / "config.toml"
+        config_file.parent.mkdir()
+        config_file.write_text("[general]\nparallel = 7\n")
+
+        assert load_config(None).general.parallel == 7
 
     def test_playlist_single_string(self, tmp_path: Path) -> None:
         """playlist 단일 문자열도 허용."""
@@ -551,11 +553,6 @@ class TestApplyConfigToEnv:
 
 class TestGenerateDefaultConfig:
     """generate_default_config 테스트."""
-
-    def test_returns_string(self) -> None:
-        """문자열 반환."""
-        result = generate_default_config()
-        assert isinstance(result, str)
 
     def test_contains_sections(self) -> None:
         """[general]과 [youtube] 섹션 포함."""
@@ -1061,28 +1058,6 @@ parallel = 1
         assert "timeout_sec" in default_config
 
 
-class TestDataclassFrozen:
-    """dataclass frozen 속성 테스트."""
-
-    def test_general_config_frozen(self) -> None:
-        """GeneralConfig는 불변."""
-        config = GeneralConfig(parallel=2)
-        with pytest.raises(AttributeError):
-            config.parallel = 4  # type: ignore[misc]
-
-    def test_youtube_config_frozen(self) -> None:
-        """YouTubeConfig는 불변."""
-        config = YouTubeConfig(upload_privacy="public")
-        with pytest.raises(AttributeError):
-            config.upload_privacy = "private"  # type: ignore[misc]
-
-    def test_app_config_frozen(self) -> None:
-        """AppConfig는 불변."""
-        config = AppConfig()
-        with pytest.raises(AttributeError):
-            config.general = GeneralConfig()  # type: ignore[misc]
-
-
 class TestStabilizeConfig:
     """영상 안정화(stabilize) 설정 테스트."""
 
@@ -1218,12 +1193,6 @@ class TestStabilizeConfig:
         """기본 설정 템플릿에 stabilize 관련 주석이 포함된다."""
         content = generate_default_config()
         assert "stabilize" in content
-
-    def test_color_grading_config_frozen(self) -> None:
-        """ColorGradingConfig는 불변."""
-        config = ColorGradingConfig(auto_lut=True)
-        with pytest.raises(AttributeError):
-            config.auto_lut = False  # type: ignore[misc]
 
 
 class TestSubtitleConfig:

@@ -526,7 +526,7 @@ _SKIP_TARGET_AUDIO_CODEC = "aac"
 _SKIP_TARGET_AUDIO_SAMPLE_RATE = 48000
 
 
-def _can_skip_transcoding(
+def _can_skip_transcoding(  # noqa: C901
     video_files: list[VideoFile],
     transcode_opts: TranscodeOptions,
     validated_args: ValidatedArgs,

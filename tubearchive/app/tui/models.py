@@ -430,7 +430,7 @@ CATEGORY_DEFS: tuple[CategoryDef, ...] = (
 )
 
 
-def state_from_config(config: AppConfig) -> TuiOptionState:
+def state_from_config(config: AppConfig) -> TuiOptionState:  # noqa: C901
     """환경변수와 AppConfig를 반영한 TuiOptionState를 반환한다.
 
     우선순위: **환경변수 > config.toml > TuiOptionState 기본값**

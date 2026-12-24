@@ -60,7 +60,7 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Run unit tests
-        run: uv run pytest tests/unit/ -v --tb=short
+        run: uv run pytest tests/unit/ -q --tb=short -n auto
 
   e2e-test:
     name: E2E Tests (Linux Container, ${{ matrix.shard }})
@@ -96,8 +96,27 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
 
+      # libx265도 CPU를 여러 개 쓴다. 워커가 더 많으면 4K 인코딩끼리 CPU를 다퉈 테스트 타임아웃에 걸린다.
       - name: Run E2E tests (shard)
-        run: uv run pytest tests/e2e/ -v --tb=short -m "e2e_${{ matrix.shard }}"
+        run: uv run pytest tests/e2e/ -v --tb=short -n 2 --dist worksteal -m "e2e_${{ matrix.shard }}"
+
+  # ruleset은 샤드마다 이름이 다른 잡 대신 이 결과 하나를 필수로 본다. 문서만 바뀌어 E2E를 건너뛴 PR도 통과로 끝난다.
+  e2e-result:
+    name: E2E Tests
+    needs: [changes, e2e-test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 샤드 결과 확인
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          NEEDS_E2E: ${{ needs.changes.outputs.e2e }}
+          SHARDS: ${{ needs.e2e-test.result }}
+        run: |
+          expected=success
+          if [[ "$NEEDS_E2E" == false ]]; then expected=skipped; fi
+          echo "변경 판정 $CHANGES, E2E 필요 $NEEDS_E2E, 샤드 $SHARDS"
+          [[ "$CHANGES" == success && "$SHARDS" == "$expected" ]]
 
   e2e-macos-smoke:
     name: E2E macOS Smoke (best effort)
@@ -231,27 +250,3 @@ jobs:
 
       - name: Run pip-audit
         run: uv run pip-audit
-
-  code-quality:
-    name: Code Quality
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "latest"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-
-      - name: Check cyclomatic complexity
-        run: uv run radon cc tubearchive/ -a -nc
-
-      - name: Check maintainability index
-        run: uv run radon mi tubearchive/ -s

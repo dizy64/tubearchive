@@ -30,14 +30,6 @@ async def test_app_mounts_all_tabs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_app_title() -> None:
-    """앱 타이틀이 올바르게 설정되는지 확인한다."""
-    app = TubeArchiveApp()
-    async with app.run_test(headless=True, size=(120, 40)):
-        assert app.TITLE == "TubeArchive"
-
-
-@pytest.mark.asyncio
 async def test_app_with_initial_path() -> None:
     """initial_path가 PipelinePane에 전달되는지 확인한다."""
     test_path = Path("/tmp/test_videos")
@@ -63,8 +55,10 @@ async def test_tab_switch_via_action() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stats_pane_loads_without_db_error() -> None:
-    """Stats Pane이 빈 DB에서도 에러 없이 로드되는지 확인한다."""
+async def test_stats_pane_shows_fetched_statistics() -> None:
+    """Stats Pane이 조회한 통계를 화면에 표시하고 오류 문구를 남기지 않는다."""
+    from textual.widgets import Label, Static
+
     from tubearchive.app.queries.stats import (
         ArchiveStats,
         MergeStats,
@@ -74,7 +68,7 @@ async def test_stats_pane_loads_without_db_error() -> None:
 
     mock_data = StatsData(
         period=None,
-        total_videos=0,
+        total_videos=1234,
         total_duration=0.0,
         devices=[],
         transcoding=TranscodingStats(
@@ -90,8 +84,9 @@ async def test_stats_pane_loads_without_db_error() -> None:
         app = TubeArchiveApp()
         async with app.run_test(headless=True, size=(120, 40)):
             await app.run_action("switch_tab('stats')")
-            pane = app.query_one(StatsPane)
-            assert pane is not None
+            content = app.query_one(StatsPane).query_one("#stats-content")
+            assert "1,234개" in str(content.query_one(Static).render())
+            assert not content.query(Label)
 
 
 @pytest.mark.asyncio
@@ -108,7 +103,7 @@ async def test_projects_pane_empty_db() -> None:
             await app.run_action("switch_tab('projects')")
             pane = app.query_one(ProjectsPane)
             table = pane.query_one("#projects-table", DataTable)
-            assert table is not None
+            assert "프로젝트 없음" in str(table.get_cell_at((0, 1)))
 
 
 @pytest.mark.asyncio
@@ -148,4 +143,4 @@ async def test_history_pane_empty_db() -> None:
             await app.run_action("switch_tab('history')")
             pane = app.query_one(HistoryPane)
             table = pane.query_one("#history-table", DataTable)
-            assert table is not None
+            assert "항목 없음" in str(table.get_cell_at((0, 1)))

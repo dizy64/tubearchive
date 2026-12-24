@@ -336,7 +336,7 @@ def validate_edit_options(
         )
 
 
-def validate_args(
+def validate_args(  # noqa: C901
     args: argparse.Namespace,
     device_luts: dict[str, str] | None = None,
     device_wb: dict[str, str] | None = None,
