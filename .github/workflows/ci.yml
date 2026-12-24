@@ -5,8 +5,42 @@ on:
     branches: [main]
   pull_request: {}
 
+# 같은 PR에 새 커밋이 올라오면 이전 실행을 취소한다. main은 릴리스 게시가 커밋별 CI 성공을 확인하므로 취소하지 않는다.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: 문서와 이미지만 바뀌었는지 확인
+        id: filter
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # PR의 병합 커밋은 첫 번째 부모가 대상 브랜치다.
+          base=HEAD^1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git fetch --depth=1 origin "$BEFORE"
+            base="$BEFORE"
+          fi
+          # 코드가 문서로 이름만 바뀐 경우도 놓치지 않도록 삭제와 추가로 나눠 본다.
+          changed=$(git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD)
+          echo "$changed"
+          e2e=true
+          if [[ -n "$changed" ]] && ! grep -qvE '^(docs/|assets/|[^/]+\.md$)' <<< "$changed"; then
+            e2e=false
+          fi
+          echo "e2e=$e2e" | tee -a "$GITHUB_OUTPUT"
+
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-latest
@@ -14,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -30,7 +64,8 @@ jobs:
 
   e2e-test:
     name: E2E Tests (Linux Container, ${{ matrix.shard }})
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -46,11 +81,11 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y ffmpeg
+          apt-get install -y --no-install-recommends ffmpeg ca-certificates
           ffmpeg -hide_banner -filters | grep -E "vidstabdetect|vidstabtransform"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -66,45 +101,51 @@ jobs:
 
   e2e-macos-smoke:
     name: E2E macOS Smoke (best effort)
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ffmpeg (best effort)
-        run: |
-          brew tap homebrew-ffmpeg/ffmpeg || true
-          brew install homebrew-ffmpeg/ffmpeg/ffmpeg --with-libvidstab || brew install ffmpeg || true
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        # 매달 새로 받아 Homebrew의 FFmpeg 갱신을 따라간다.
+        run: echo "prefix=ffmpeg-full-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
 
-      - name: Check vidstab availability
-        id: vidstab-check
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-macos-ffmpeg.sh') }}
+
+      - name: Install ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: scripts/bundle-macos-ffmpeg.sh ~/ffmpeg-bundle
+
+      - name: Check ffmpeg
         run: |
-          if ffmpeg -hide_banner -filters | grep -q "vidstabdetect"; then
-            echo "has_vidstab=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_vidstab=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::vidstab filter is unavailable on macOS runner; skipping stabilize smoke test."
-          fi
+          echo "$HOME/ffmpeg-bundle" >> "$GITHUB_PATH"
+          ~/ffmpeg-bundle/ffprobe -version
+          for filter in vidstabdetect vidstabtransform; do
+            ~/ffmpeg-bundle/ffmpeg -hide_banner -filters | grep -w "$filter"
+          done
 
       - name: Install uv
-        if: steps.vidstab-check.outputs.has_vidstab == 'true'
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
 
       - name: Set up Python
-        if: steps.vidstab-check.outputs.has_vidstab == 'true'
         run: uv python install 3.14
 
       - name: Install dependencies
-        if: steps.vidstab-check.outputs.has_vidstab == 'true'
         run: uv sync --all-extras --dev
 
       - name: Run macOS stabilize smoke
-        if: steps.vidstab-check.outputs.has_vidstab == 'true'
         run: uv run pytest tests/e2e/test_stabilize.py::TestStabilization::test_stabilize_pipeline -v --tb=short
 
   ruff-lint:
@@ -114,7 +155,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -135,7 +176,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -156,7 +197,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -177,7 +218,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -198,7 +239,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true

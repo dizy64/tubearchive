@@ -36,7 +36,7 @@ uv run mypy tubearchive/
 uv run pytest tests/unit/ -q
 ```
 
-의존성이 바뀌면 `uv run pip-audit`를 실행한다. 실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 검증한다. 기존 `scripts/pre-commit`은 Ruff·mypy·단위 테스트와 의존성 변경 시 보안 감사를 수행한다. `scripts/pre-push`가 설치된 경우 단위 테스트도 실행한다. 설치 스크립트는 기존 훅 경로를 변경하므로 현재 설정을 먼저 확인한다.
+의존성이 바뀌면 `uv run pip-audit`를 실행한다. 실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 검증한다. 루트 Markdown, `docs/`, `assets/`만 바뀌면 E2E를 건너뛴다. 같은 프로세스에서 실행하는 E2E는 libx265 폴백을 `ultrafast`로 바꾸므로, 배포 preset을 확인해야 하는 테스트에는 `production_encoder` 마커를 붙인다. CLI를 하위 프로세스로 실행하는 E2E는 배포 preset을 그대로 쓴다. 기존 `scripts/pre-commit`은 Ruff·mypy·단위 테스트와 의존성 변경 시 보안 감사를 수행한다. `scripts/pre-push`가 설치된 경우 단위 테스트도 실행한다. 설치 스크립트는 기존 훅 경로를 변경하므로 현재 설정을 먼저 확인한다.
 
 ### 문서 관리
 

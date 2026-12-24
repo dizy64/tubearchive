@@ -100,6 +100,7 @@ class TestVideoGeneration:
 class TestTranscodePipeline:
     """트랜스코딩 파이프라인 E2E 테스트."""
 
+    @pytest.mark.production_encoder
     def test_single_video_transcode_and_merge(
         self,
         single_landscape_video: Path,
