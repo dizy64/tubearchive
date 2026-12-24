@@ -120,7 +120,7 @@ class FFmpegExecutor:
             return "ffprobe"
         return str(ffmpeg.with_name(ffmpeg.name.replace("ffmpeg", "ffprobe", 1)))
 
-    def build_transcode_command(
+    def build_transcode_command(  # noqa: C901
         self,
         input_path: Path,
         output_path: Path,

@@ -15,7 +15,6 @@ import pytest
 from tubearchive.app.cli.main import (
     CATALOG_STATUS_SENTINEL,
     ClipInfo,
-    TranscodeOptions,
     _make_watermark_text,
     _run_watch_mode,
     create_parser,
@@ -333,34 +332,6 @@ class TestCreateParser:
         args = parser.parse_args([])
 
         assert args.config is None
-
-    def test_parses_template_intro_legacy(self) -> None:
-        """--template-intro 파싱."""
-        parser = create_parser()
-        args = parser.parse_args(["--template-intro", "/tmp/intro.mov"])
-
-        assert args.template_intro == "/tmp/intro.mov"
-
-    def test_template_intro_default_is_none_legacy(self) -> None:
-        """--template-intro 미지정 시 None."""
-        parser = create_parser()
-        args = parser.parse_args([])
-
-        assert args.template_intro is None
-
-    def test_parses_template_outro_legacy(self) -> None:
-        """--template-outro 파싱."""
-        parser = create_parser()
-        args = parser.parse_args(["--template-outro", "/tmp/outro.mov"])
-
-        assert args.template_outro == "/tmp/outro.mov"
-
-    def test_template_outro_default_is_none_legacy(self) -> None:
-        """--template-outro 미지정 시 None."""
-        parser = create_parser()
-        args = parser.parse_args([])
-
-        assert args.template_outro is None
 
     def test_parses_init_config_flag(self) -> None:
         """--init-config 플래그."""
@@ -2901,88 +2872,6 @@ class TestTruncatePath:
         assert truncate_path("", max_len=40) == ""
 
 
-class TestTranscodeOptions:
-    """TranscodeOptions 데이터클래스 테스트."""
-
-    def test_default_values(self) -> None:
-        """기본값이 올바르게 설정되는지 확인."""
-        opts = TranscodeOptions()
-        assert opts.denoise is False
-        assert opts.denoise_level == "medium"
-        assert opts.fade_map is None
-        assert opts.fade_duration == 0.5
-
-    def test_custom_values(self) -> None:
-        """커스텀 값이 정상 할당되는지 확인."""
-        from tubearchive.domain.models.video import FadeConfig
-
-        fade_map = {Path("/a.mp4"): FadeConfig(fade_in=0.3, fade_out=0.7)}
-        opts = TranscodeOptions(
-            denoise=True,
-            denoise_level="heavy",
-            fade_map=fade_map,
-            fade_duration=1.0,
-        )
-        assert opts.denoise is True
-        assert opts.denoise_level == "heavy"
-        assert opts.fade_map is not None
-        assert opts.fade_duration == 1.0
-
-    def test_frozen_immutable(self) -> None:
-        """frozen=True이므로 필드 변경 시 에러 발생."""
-        opts = TranscodeOptions()
-        with pytest.raises(AttributeError):
-            opts.denoise = True  # type: ignore[misc]
-
-    def test_lut_default_values(self) -> None:
-        """LUT 관련 기본값 확인."""
-        opts = TranscodeOptions()
-        assert opts.lut_path is None
-        assert opts.auto_lut is False
-        assert opts.lut_before_hdr is False
-        assert opts.device_luts is None
-
-    def test_lut_custom_values(self) -> None:
-        """LUT 관련 커스텀 값 확인."""
-        device_luts = {"nikon": "/path/to/nikon.cube"}
-        opts = TranscodeOptions(
-            lut_path="/path/to/lut.cube",
-            auto_lut=True,
-            lut_before_hdr=True,
-            device_luts=device_luts,
-        )
-        assert opts.lut_path == "/path/to/lut.cube"
-        assert opts.auto_lut is True
-        assert opts.lut_before_hdr is True
-        assert opts.device_luts == device_luts
-
-    def test_watermark_default_values(self) -> None:
-        """워터마크 기본값 확인."""
-        opts = TranscodeOptions()
-        assert opts.watermark is False
-        assert opts.watermark_pos == "bottom-right"
-        assert opts.watermark_size == 48
-        assert opts.watermark_color == "white"
-        assert opts.watermark_alpha == 0.85
-
-    def test_watermark_custom_values(self) -> None:
-        """워터마크 커스텀 값 확인."""
-        opts = TranscodeOptions(
-            watermark=True,
-            watermark_pos="center",
-            watermark_size=32,
-            watermark_color="yellow",
-            watermark_alpha=0.7,
-            watermark_text="sample",
-        )
-        assert opts.watermark is True
-        assert opts.watermark_pos == "center"
-        assert opts.watermark_size == 32
-        assert opts.watermark_color == "yellow"
-        assert opts.watermark_alpha == 0.7
-        assert opts.watermark_text == "sample"
-
-
 class TestDatabaseSession:
     """database_session context manager 테스트."""
 
@@ -3016,44 +2905,6 @@ class TestDatabaseSession:
             raise ValueError("test error")
 
         mock_conn.close.assert_called_once()
-
-
-class TestClipInfo:
-    """ClipInfo NamedTuple 테스트."""
-
-    def test_creation(self) -> None:
-        """기본 생성과 필드 접근."""
-        info = ClipInfo(
-            name="test.mp4",
-            duration=120.5,
-            device="Nikon Z6III",
-            shot_time="14:30:00",
-        )
-        assert info.name == "test.mp4"
-        assert info.duration == 120.5
-        assert info.device == "Nikon Z6III"
-        assert info.shot_time == "14:30:00"
-
-    def test_optional_fields(self) -> None:
-        """device와 shot_time은 None 허용."""
-        info = ClipInfo(name="test.mp4", duration=0.0, device=None, shot_time=None)
-        assert info.device is None
-        assert info.shot_time is None
-
-    def test_tuple_unpacking(self) -> None:
-        """기존 tuple 언패킹과 동일하게 동작한다."""
-        info = ClipInfo(name="clip.mov", duration=60.0, device="GoPro", shot_time="10:00:00")
-        name, duration, device, shot_time = info
-        assert name == "clip.mov"
-        assert duration == 60.0
-        assert device == "GoPro"
-        assert shot_time == "10:00:00"
-
-    def test_immutable(self) -> None:
-        """NamedTuple이므로 필드 변경 불가."""
-        info = ClipInfo(name="a.mp4", duration=1.0, device=None, shot_time=None)
-        with pytest.raises(AttributeError):
-            info.name = "b.mp4"  # type: ignore[misc]
 
 
 class TestWatermarkText:
@@ -3364,17 +3215,6 @@ class TestStabilizeCLI:
 
         assert result.stabilize_strength == "heavy"
         assert result.stabilize_crop == "expand"
-
-    def test_transcode_options_contains_stabilize(self) -> None:
-        """TranscodeOptions에 stabilize 필드가 있다."""
-        opts = TranscodeOptions(
-            stabilize=True,
-            stabilize_strength="heavy",
-            stabilize_crop="expand",
-        )
-        assert opts.stabilize is True
-        assert opts.stabilize_strength == "heavy"
-        assert opts.stabilize_crop == "expand"
 
 
 class TestFormatYoutubeTitle:

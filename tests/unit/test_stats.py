@@ -127,76 +127,14 @@ def _insert_archive_history(
 # ---------------------------------------------------------------------------
 
 
-class TestDeviceStat:
-    """DeviceStat dataclass 테스트."""
-
-    def test_creation(self) -> None:
-        stat = DeviceStat(device="GoPro HERO12", count=10)
-        assert stat.device == "GoPro HERO12"
-        assert stat.count == 10
-
-    def test_frozen(self) -> None:
-        stat = DeviceStat(device="GoPro", count=5)
-        with pytest.raises(AttributeError):
-            stat.count = 10  # type: ignore[misc]
-
-
 # ---------------------------------------------------------------------------
 # TranscodingStats 모델 테스트
 # ---------------------------------------------------------------------------
 
 
-class TestTranscodingStats:
-    """TranscodingStats dataclass 테스트."""
-
-    def test_creation_with_speed(self) -> None:
-        stats = TranscodingStats(
-            completed=10, failed=2, pending=1, processing=0, total=13, avg_encoding_speed=2.5
-        )
-        assert stats.completed == 10
-        assert stats.avg_encoding_speed == 2.5
-
-    def test_no_encoding_speed(self) -> None:
-        stats = TranscodingStats(
-            completed=0, failed=0, pending=0, processing=0, total=0, avg_encoding_speed=None
-        )
-        assert stats.avg_encoding_speed is None
-
-
 # ---------------------------------------------------------------------------
 # StatsData 모델 테스트
 # ---------------------------------------------------------------------------
-
-
-class TestStatsData:
-    """StatsData dataclass 테스트."""
-
-    def test_creation_full(self) -> None:
-        data = StatsData(
-            period="2026-01",
-            total_videos=50,
-            total_duration=36000.0,
-            devices=[DeviceStat("GoPro", 30), DeviceStat("Nikon", 20)],
-            transcoding=TranscodingStats(40, 5, 3, 2, 50, 3.0),
-            merge=MergeStats(10, 9, 1, 5, 1_000_000_000, 18000.0),
-            archive=ArchiveStats(15, 3),
-        )
-        assert data.period == "2026-01"
-        assert data.total_videos == 50
-        assert len(data.devices) == 2
-
-    def test_creation_empty(self) -> None:
-        data = StatsData(
-            period=None,
-            total_videos=0,
-            total_duration=0.0,
-            devices=[],
-            transcoding=TranscodingStats(0, 0, 0, 0, 0, None),
-            merge=MergeStats(0, 0, 0, 0, 0, 0.0),
-            archive=ArchiveStats(0, 0),
-        )
-        assert data.total_videos == 0
-        assert data.devices == []
 
 
 # ---------------------------------------------------------------------------

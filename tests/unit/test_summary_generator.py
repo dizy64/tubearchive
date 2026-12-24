@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from tubearchive.app.cli.main import ClipInfo
 from tubearchive.domain.media.grouper import FileSequenceGroup
 from tubearchive.domain.models.video import VideoFile
@@ -76,11 +78,14 @@ class TestExtractTopicFromPath:
         assert date is None
         assert topic == "clips"
 
-    def test_handles_root_path(self) -> None:
-        """현재 디렉토리 처리."""
-        path = Path("video.mp4")
-        _date, topic = extract_topic_from_path(path)
-        assert topic is not None  # Should return something
+    def test_bare_filename_uses_current_directory_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """경로에 디렉토리가 없으면 현재 디렉토리명에서 날짜와 주제를 읽는다."""
+        current = tmp_path / "2024-01-15 도쿄 여행"
+        current.mkdir()
+        monkeypatch.chdir(current)
+        assert extract_topic_from_path(Path("video.mp4")) == ("2024-01-15", "도쿄 여행")
 
 
 class TestGenerateChapters:

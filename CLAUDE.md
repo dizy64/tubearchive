@@ -30,13 +30,15 @@
 관련 단위 테스트에서 실패 조건부터 확인한다. 새 기능의 실제 FFmpeg 경계는 임시 DB와 합성 입력으로 검증한다. 커밋 훅은 설치 상태에 따라 실행되므로 아래 명령과 실제 결과를 기준으로 판단한다.
 
 ```sh
-uv run ruff check tubearchive/ tests/
-uv run ruff format --check tubearchive/ tests/
-uv run mypy tubearchive/
-uv run pytest tests/unit/ -q
+uv run pytest tests/unit/test_scanner.py -q   # 수정 중인 파일만
+bash scripts/check.sh                         # 커밋 전 전체 검사
 ```
 
-의존성이 바뀌면 `uv run pip-audit`를 실행한다. 실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 검증한다. 기존 `scripts/pre-commit`은 Ruff·mypy·단위 테스트와 의존성 변경 시 보안 감사를 수행한다. `scripts/pre-push`가 설치된 경우 단위 테스트도 실행한다. 설치 스크립트는 기존 훅 경로를 변경하므로 현재 설정을 먼저 확인한다.
+`scripts/check.sh`는 Ruff(복잡도 포함)·포맷·mypy·단위 테스트를 동시에 실행한다. 통과한 검사는 한 줄, 실패한 검사는 전체 출력을 표시한다. 단위 테스트만 병렬로 돌릴 때는 `uv run pytest tests/unit/ -q -n auto`를 쓴다. 커버리지는 필요할 때 `--cov`로 확인한다. 의존성이 바뀌면 `uv run pip-audit`도 실행한다.
+
+실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 샤드 셋으로 나눠 검증한다. 새 E2E 파일에는 `e2e_shard1`–`e2e_shard3` 중 하나를 붙인다. 로컬에서는 `uv run pytest tests/e2e/ -q -n 2 --dist worksteal`로 실행한다. 루트 Markdown, `docs/`, `assets/`만 바뀌면 E2E를 건너뛴다. VideoToolbox가 없는 CI에서 E2E는 libx265 폴백을 `ultrafast`로 바꿔 실행한다. 배포 preset을 확인해야 하는 테스트에는 `production_encoder` 마커를 붙인다. 이 패치는 하위 프로세스에 닿지 않으므로 인코딩하는 CLI 테스트는 `conftest.py`의 `FAST_CLI`로 실행한다. 파이프라인 결과물만 읽는 후처리 테스트는 `pipeline_output`을 함께 쓴다.
+
+`scripts/pre-commit`은 `scripts/check.sh`를 실행하고, 의존성이 바뀌면 보안 감사를 더한다. 문서와 이미지만 스테이징하면 공백 오류만 확인한다. `scripts/pre-push`가 설치된 경우 단위 테스트를 다시 실행한다. 설치 스크립트는 기존 훅 경로를 변경하므로 현재 설정을 먼저 확인한다.
 
 ### 문서 관리
 

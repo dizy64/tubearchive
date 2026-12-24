@@ -6,7 +6,6 @@ from unittest.mock import patch
 import pytest
 
 from tubearchive.shared.validators import (
-    VIDEO_EXTENSIONS,
     ValidationError,
     check_disk_space,
     validate_ffmpeg_available,
@@ -55,14 +54,13 @@ class TestValidateVideoFile:
         with pytest.raises(ValidationError, match="empty"):
             validate_video_file(video)
 
-    def test_accepted_extensions(self) -> None:
-        """지원되는 확장자 목록."""
-        assert ".mp4" in VIDEO_EXTENSIONS
-        assert ".mov" in VIDEO_EXTENSIONS
-        assert ".mts" in VIDEO_EXTENSIONS
-        assert ".m4v" in VIDEO_EXTENSIONS
-        assert ".mkv" in VIDEO_EXTENSIONS
-        assert ".avi" in VIDEO_EXTENSIONS
+    @pytest.mark.parametrize("suffix", [".MOV", ".mts", ".m4v", ".mkv", ".avi"])
+    def test_accepts_supported_extension(self, tmp_path: Path, suffix: str) -> None:
+        """지원 확장자는 대소문자와 무관하게 통과한다."""
+        video = tmp_path / f"clip{suffix}"
+        video.write_bytes(b"fake video content")
+
+        assert validate_video_file(video) == video
 
 
 class TestValidateOutputPath:

@@ -1095,7 +1095,7 @@ tubearchive/
 
 ### 테스트 실행
 
-PCM master 파이프라인의 FFmpeg/ffprobe 자동 검증은 mock/stub 단위 테스트만 사용합니다. 실제 CLI 상호운용 검증은 pytest 밖에서 합성 임시 미디어로 수행하고, 명령·측정값·입력 SHA-256 및 임시 파일/프로세스 정리 증거를 남깁니다. 아래 전체 테스트 명령은 기존 E2E도 포함하므로 단위 테스트만 실행하려면 `uv run pytest tests/unit/ -q`를 사용하세요.
+PCM master 파이프라인의 FFmpeg/ffprobe 자동 검증은 mock/stub 단위 테스트만 사용합니다. 실제 CLI 상호운용 검증은 pytest 밖에서 합성 임시 미디어로 수행하고, 명령·측정값·입력 SHA-256 및 임시 파일/프로세스 정리 증거를 남깁니다. 아래 전체 테스트 명령은 기존 E2E도 포함하므로 단위 테스트만 실행하려면 `uv run pytest tests/unit/ -q -n auto`를 사용하세요.
 
 ```bash
 # 전체 테스트
@@ -1111,10 +1111,13 @@ uv run pytest tests/ --cov=tubearchive --cov-report=term-missing
 ### 품질 검사
 
 ```bash
+# 아래 검사와 단위 테스트를 동시에 실행
+bash scripts/check.sh
+
 # 타입 체크 (mypy strict mode)
 uv run mypy tubearchive/
 
-# 린트 (ruff)
+# 린트와 복잡도 (ruff)
 uv run ruff check tubearchive/ tests/
 
 # 포맷팅

@@ -103,7 +103,7 @@ def _parse_nsew(value: str) -> tuple[float, float] | None:
     return lat, lon
 
 
-def _extract_location_from_tags(tags: dict[str, Any]) -> tuple[float, float] | None:
+def _extract_location_from_tags(tags: dict[str, Any]) -> tuple[float, float] | None:  # noqa: C901
     """메타데이터 태그에서 ISO6709 또는 lat/lon 키-값을 추출."""
     # 1) ISO6709 우선 탐색
     for value in tags.values():

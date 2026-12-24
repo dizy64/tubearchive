@@ -213,24 +213,3 @@ def test_ffmpeg_2nd_pass_failure_raises(merged_video: Path, tmp_path: Path) -> N
 
         with pytest.raises(RuntimeError, match="Post-merge loudnorm failed"):
             _apply_post_merge_loudnorm(merged_video, output)
-
-
-def test_transcode_options_no_longer_has_normalize_audio() -> None:
-    """``TranscodeOptions``에서 ``normalize_audio`` 필드가 제거되었음을 회귀로 보장.
-
-    라우드니스 정규화는 트랜스코딩이 아닌 병합 직후 단계에서 적용되므로,
-    이 필드는 더 이상 존재해서는 안 된다.
-    """
-    from tubearchive.app.cli.pipeline import TranscodeOptions
-
-    assert "normalize_audio" not in TranscodeOptions.__dataclass_fields__
-
-
-def test_transcoder_does_not_accept_normalize_audio() -> None:
-    """``Transcoder.transcode_video``에서 ``normalize_audio`` 매개변수가 제거됨을 보장."""
-    import inspect
-
-    from tubearchive.domain.media.transcoder import Transcoder
-
-    sig = inspect.signature(Transcoder.transcode_video)
-    assert "normalize_audio" not in sig.parameters

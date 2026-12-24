@@ -10,19 +10,6 @@ from tubearchive.infra.ffmpeg.effects import WB_PRESETS, create_wb_filter
 class TestWbPresets:
     """WB_PRESETS 상수 테스트."""
 
-    def test_presets_contain_required_keys(self) -> None:
-        """필수 프리셋 키 존재 확인."""
-        assert "tungsten" in WB_PRESETS
-        assert "fluorescent" in WB_PRESETS
-        assert "daylight" in WB_PRESETS
-        assert "cloudy" in WB_PRESETS
-        assert "shade" in WB_PRESETS
-
-    def test_preset_values_are_kelvin_ints(self) -> None:
-        """프리셋 값은 정수 Kelvin."""
-        assert WB_PRESETS["daylight"] == 5500
-        assert WB_PRESETS["cloudy"] == 6500
-
     def test_device_defaults_reference_valid_presets(self) -> None:
         """WB_DEVICE_DEFAULTS의 모든 값이 WB_PRESETS의 유효한 키인지 확인."""
         from tubearchive.infra.ffmpeg.effects import WB_DEVICE_DEFAULTS

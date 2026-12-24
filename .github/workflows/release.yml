@@ -80,13 +80,16 @@ jobs:
     needs: preview
     if: inputs.operation == 'prepare'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    # release/next ruleset은 필수 검사가 없는 push를 막고 배포 키만 예외로 둔다. GITHUB_TOKEN은 예외로 등록할 수 없다.
+    # 이 환경은 main에서 실행한 워크플로에만 키를 내주므로 다른 브랜치의 워크플로는 키를 읽을 수 없다.
+    environment:
+      name: release
+      deployment: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: release/next
-          persist-credentials: false
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - name: 릴리스 브랜치에 버전만 한 번 반영
         env:
           CANDIDATE: ${{ needs.preview.outputs.candidate }}
@@ -112,11 +115,8 @@ jobs:
           git add pyproject.toml tubearchive/__init__.py uv.lock
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "chore(release): v$VERSION"
       - name: 릴리스 PR 준비
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh auth setup-git
           git push origin HEAD:refs/heads/release/next
           echo "release/next → main PR을 열어 CI와 리뷰를 확인하세요." >> "$GITHUB_STEP_SUMMARY"
 

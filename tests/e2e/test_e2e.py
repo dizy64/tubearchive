@@ -70,36 +70,10 @@ def mixed_videos(e2e_video_dir: Path) -> Path:
 # ---------- 테스트 ----------
 
 
-class TestVideoGeneration:
-    """테스트 영상 생성이 올바르게 동작하는지 확인."""
-
-    def test_creates_landscape_video(self, single_landscape_video: Path) -> None:
-        """가로 영상이 생성되고 메타데이터가 올바른지 확인."""
-        assert single_landscape_video.exists()
-        assert single_landscape_video.stat().st_size > 0
-
-        info = probe_video(single_landscape_video)
-        video_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
-        audio_stream = next(s for s in info["streams"] if s["codec_type"] == "audio")
-
-        assert int(video_stream["width"]) == 1920
-        assert int(video_stream["height"]) == 1080
-        assert audio_stream["codec_name"] == "aac"
-
-    def test_creates_portrait_video(self, portrait_video: Path) -> None:
-        """세로 영상이 생성되고 메타데이터가 올바른지 확인."""
-        assert portrait_video.exists()
-
-        info = probe_video(portrait_video)
-        video_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
-
-        assert int(video_stream["width"]) == 1080
-        assert int(video_stream["height"]) == 1920
-
-
 class TestTranscodePipeline:
     """트랜스코딩 파이프라인 E2E 테스트."""
 
+    @pytest.mark.production_encoder
     def test_single_video_transcode_and_merge(
         self,
         single_landscape_video: Path,

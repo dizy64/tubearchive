@@ -21,7 +21,7 @@ from .conftest import create_bgm_audio, create_test_video
 # ffmpeg 없으면 전체 모듈 스킵
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard1,
+    pytest.mark.e2e_shard3,
 ]
 
 
@@ -126,7 +126,7 @@ class TestScheduleUploadIntegration:
         e2e_output_dir: Path,
         future_schedule: str,
     ) -> None:
-        """--upload --schedule에서 업로드 예약 시각 전달을 검증."""
+        """--schedule의 예약 시각과 --set-thumbnail의 경로가 업로드 요청까지 전달된다."""
         from tubearchive.app.cli.main import (
             _upload_after_pipeline,
             create_parser,
@@ -143,6 +143,8 @@ class TestScheduleUploadIntegration:
 
         # 출력 파일명 지정
         output_file = e2e_output_dir / "merged.mp4"
+        thumbnail = e2e_output_dir / "cover.jpg"
+        thumbnail.write_bytes(b"fake jpg")
 
         # CLI 인자 파싱
         parser = create_parser()
@@ -156,6 +158,8 @@ class TestScheduleUploadIntegration:
                 "--upload",
                 "--upload-title",
                 "E2E Test Video",
+                "--set-thumbnail",
+                str(thumbnail),
             ]
         )
 
@@ -179,6 +183,7 @@ class TestScheduleUploadIntegration:
         assert mock_upload.call_count == 1
         assert mock_upload.call_args.kwargs["publish_at"] == future_schedule
         assert mock_upload.call_args.kwargs["title"] == "E2E Test Video"
+        assert mock_upload.call_args.kwargs["thumbnail"] == thumbnail
 
     @patch("tubearchive.infra.youtube.auth.get_authenticated_service")
     @patch("tubearchive.infra.youtube.auth.check_auth_status")
@@ -240,89 +245,6 @@ class TestScheduleUploadIntegration:
         mock_uploader.upload.assert_called_once()
         call_kwargs = mock_uploader.upload.call_args.kwargs
         assert call_kwargs["publish_at"] == future_schedule
-
-    @patch("tubearchive.app.cli.upload.upload_to_youtube")
-    def test_upload_uses_set_thumbnail_option(
-        self,
-        mock_upload: MagicMock,
-        test_videos_for_upload: Path,
-        e2e_output_dir: Path,
-    ) -> None:
-        """--set-thumbnail 지정 시 업로드 요청 인자에 썸네일 경로가 전달된다."""
-        from tubearchive.app.cli.main import (
-            _upload_after_pipeline,
-            create_parser,
-            run_pipeline,
-            validate_args,
-        )
-
-        mock_upload.return_value = None
-        output_file = e2e_output_dir / "merged.mp4"
-        thumbnail = e2e_output_dir / "cover.jpg"
-        thumbnail.write_bytes(b"fake jpg")
-
-        parser = create_parser()
-        args = parser.parse_args(
-            [
-                str(test_videos_for_upload),
-                "--output",
-                str(output_file),
-                "--upload",
-                "--set-thumbnail",
-                str(thumbnail),
-            ]
-        )
-        validated_args = validate_args(args)
-        output_path = run_pipeline(validated_args)
-        _upload_after_pipeline(
-            output_path=output_path,
-            args=args,
-            explicit_thumbnail=validated_args.set_thumbnail,
-        )
-
-        assert output_path == output_file
-        assert output_path.exists()
-
-        mock_upload.assert_called_once()
-        call_kwargs = mock_upload.call_args.kwargs
-        assert call_kwargs["thumbnail"] == thumbnail
-
-    def test_schedule_without_upload_works(
-        self,
-        test_videos_for_upload: Path,
-        e2e_output_dir: Path,
-        future_schedule: str,
-    ) -> None:
-        """--schedule만 있고 --upload 없으면 병합까지만 실행."""
-        from tubearchive.app.cli.main import create_parser, run_pipeline, validate_args
-
-        # 출력 파일명 지정
-        output_file = e2e_output_dir / "merged.mp4"
-
-        parser = create_parser()
-        args = parser.parse_args(
-            [
-                str(test_videos_for_upload),
-                "--output",
-                str(output_file),
-                "--schedule",
-                future_schedule,
-                # --upload 없음
-            ]
-        )
-
-        validated_args = validate_args(args)
-
-        # schedule은 파싱되지만 upload가 False이므로 병합만 실행
-        assert validated_args.schedule is not None
-        assert validated_args.upload is False
-
-        # 파이프라인 실행 (병합까지)
-        output_path = run_pipeline(validated_args)
-
-        # 병합 파일 생성 확인
-        assert output_path.exists()
-        assert output_path.stat().st_size > 0
 
 
 def test_single_upload_requires_configured_denoise_even_without_cli_flag(

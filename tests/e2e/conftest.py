@@ -5,13 +5,38 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tubearchive.app.cli.main import ValidatedArgs
+from tubearchive.app.cli.main import ValidatedArgs, run_pipeline
 from tubearchive.infra.db.schema import init_database
+from tubearchive.infra.ffmpeg.profiles import CODEC_PROFILES
+
+from .fast_cli import fast_hevc_profiles
+
+FAST_CLI = [sys.executable, str(Path(__file__).with_name("fast_cli.py"))]
+
+E2E_SHARDS = {"e2e_shard1", "e2e_shard2", "e2e_shard3"}
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """CI는 샤드 마커로만 E2E를 고르므로, 마커가 없어 어디서도 실행되지 않는 테스트를 막는다."""
+    e2e_dir = Path(__file__).parent
+    unassigned = [
+        item.nodeid
+        for item in items
+        if item.path.is_relative_to(e2e_dir)
+        and len(E2E_SHARDS & {marker.name for marker in item.iter_markers()}) != 1
+    ]
+    if unassigned:
+        raise pytest.UsageError(
+            "E2E 테스트에는 e2e_shard1, 2, 3 중 하나만 붙여야 합니다:\n" + "\n".join(unassigned)
+        )
+
 
 # ---------- 영상/오디오 생성 헬퍼 ----------
 
@@ -358,6 +383,37 @@ def has_vidstab_filter() -> bool:
 
 
 # ---------- Fixtures ----------
+
+
+@pytest.fixture(autouse=True)
+def fast_hevc_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """VideoToolbox가 없는 CI에서 libx265의 압축 효율 탐색만 줄인다.
+
+    배포 preset은 ``production_encoder`` 마커가 붙은 테스트에서 검증한다. 하위 프로세스에는
+    이 패치가 닿지 않으므로 인코딩하는 CLI 테스트는 ``FAST_CLI``로 실행한다.
+    """
+    if request.node.get_closest_marker("production_encoder"):
+        return
+    monkeypatch.setitem(CODEC_PROFILES, "hevc", fast_hevc_profiles())
+
+
+@pytest.fixture(scope="session")
+def pipeline_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """후처리 테스트가 함께 읽는 9초짜리 실제 파이프라인 결과.
+
+    4K 인코딩을 테스트마다 반복하지 않도록 한 번만 만든다. 읽기 전용으로 쓰고,
+    결과물은 ``output_dir``나 별도 경로에 둔다. 무손실 분할은 키프레임에서만 나뉘므로
+    libx265 기본 키프레임 간격(250프레임)보다 길게 만든다.
+    """
+    root = tmp_path_factory.mktemp("pipeline-output")
+    source = create_test_video(root / "clip.mov", duration=9.0)
+    database = root / "pipeline.db"
+    init_database(database).close()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(CODEC_PROFILES, "hevc", fast_hevc_profiles())
+        return run_pipeline(
+            make_pipeline_args([source], root / "merged.mp4", db_path=database, monkeypatch=patch)
+        )
 
 
 @pytest.fixture

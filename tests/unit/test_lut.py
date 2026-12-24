@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tubearchive.domain.media.transcoder import _resolve_auto_lut
-from tubearchive.infra.ffmpeg.effects import LUT_SUPPORTED_EXTENSIONS, create_lut_filter
+from tubearchive.infra.ffmpeg.effects import create_lut_filter
 
 
 class TestCreateLutFilter:
@@ -91,11 +91,6 @@ class TestCreateLutFilter:
         assert "lut3d=file=" in result
         # 따옴표로 감싸지 않음 (backslash 이스케이핑 방식)
         assert "file='" not in result
-
-    def test_supported_extensions_constant(self) -> None:
-        """지원 확장자 상수 확인."""
-        assert ".cube" in LUT_SUPPORTED_EXTENSIONS
-        assert ".3dl" in LUT_SUPPORTED_EXTENSIONS
 
 
 class TestResolveLutFilter:

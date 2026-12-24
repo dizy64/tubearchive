@@ -65,15 +65,6 @@ def test_scientific_notation_is_not_truncated_to_mantissa():
     ) == [effects.SilenceSegment(0.0001, 1.0001, 1.0)]
 
 
-def test_effects_reexports_same_parsers_and_result_types():
-    from tubearchive.infra.ffmpeg import parsers
-
-    assert effects.LoudnormAnalysis is parsers.LoudnormAnalysis
-    assert effects.SilenceSegment is parsers.SilenceSegment
-    assert effects.parse_loudnorm_stats is parsers.parse_loudnorm_stats
-    assert effects.parse_silence_segments is parsers.parse_silence_segments
-
-
 @pytest.mark.parametrize(
     "prefix",
     ["", "[silencedetect @ 0x0] ", "\x1b[1;32m[Parsed_silencedetect_0 @ 0x01] \x1b[0m"],
