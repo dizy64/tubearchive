@@ -25,21 +25,7 @@ jobs:
         id: filter
         env:
           BEFORE: ${{ github.event.before }}
-        run: |
-          # PR의 병합 커밋은 첫 번째 부모가 대상 브랜치다.
-          base=HEAD^1
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            git fetch --depth=1 origin "$BEFORE"
-            base="$BEFORE"
-          fi
-          # 코드가 문서로 이름만 바뀐 경우도 놓치지 않도록 삭제와 추가로 나눠 본다.
-          changed=$(git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD)
-          echo "$changed"
-          e2e=true
-          if [[ -n "$changed" ]] && ! grep -qvE '^(docs/|assets/|[^/]+\.md$)' <<< "$changed"; then
-            e2e=false
-          fi
-          echo "e2e=$e2e" | tee -a "$GITHUB_OUTPUT"
+        run: scripts/ci-needs-e2e.sh
 
   unit-test:
     name: Unit Tests
@@ -62,10 +48,9 @@ jobs:
       - name: Run unit tests
         run: uv run pytest tests/unit/ -q --tb=short -n auto
 
+  # 가장 오래 걸리는 잡이라 changes를 기다리지 않는다. 필요 없는 변경이면 체크아웃 직후 스스로 끝낸다.
   e2e-test:
     name: E2E Tests (Linux, ${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.e2e == 'true'
     # ubuntu-latest가 다음 버전으로 옮겨가면 FFmpeg 버전도 함께 바뀌므로 고정한다.
     runs-on: ubuntu-24.04
     strategy:
@@ -74,13 +59,23 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: 문서와 이미지만 바뀌었는지 확인
+        id: filter
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci-needs-e2e.sh
 
       - name: FFmpeg 캐시 키 준비
+        if: steps.filter.outputs.e2e == 'true'
         id: ffmpeg-key
         # 매달 새로 받아 Ubuntu의 FFmpeg 보안 갱신을 따라간다.
         run: echo "prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
 
       - name: FFmpeg 캐시 복원
+        if: steps.filter.outputs.e2e == 'true'
         id: ffmpeg-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -88,10 +83,11 @@ jobs:
           key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-linux-ffmpeg.sh') }}
 
       - name: Install ffmpeg
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        if: steps.filter.outputs.e2e == 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: scripts/bundle-linux-ffmpeg.sh ~/ffmpeg-bundle
 
       - name: Check ffmpeg
+        if: steps.filter.outputs.e2e == 'true'
         run: |
           echo "$HOME/ffmpeg-bundle" >> "$GITHUB_PATH"
           ~/ffmpeg-bundle/ffprobe -version
@@ -100,38 +96,38 @@ jobs:
           done
 
       - name: Install uv
+        if: steps.filter.outputs.e2e == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
 
       - name: Set up Python
+        if: steps.filter.outputs.e2e == 'true'
         run: uv python install 3.14
 
       - name: Install dependencies
+        if: steps.filter.outputs.e2e == 'true'
         run: uv sync --all-extras --dev
 
       # libx265도 CPU를 여러 개 쓴다. 워커가 더 많으면 4K 인코딩끼리 CPU를 다퉈 테스트 타임아웃에 걸린다.
       - name: Run E2E tests (shard)
+        if: steps.filter.outputs.e2e == 'true'
         run: uv run pytest tests/e2e/ -v --tb=short -n 2 --dist worksteal --e2e-shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
-  # ruleset은 샤드마다 이름이 다른 잡 대신 이 결과 하나를 필수로 본다. 문서만 바뀌어 E2E를 건너뛴 PR도 통과로 끝난다.
+  # ruleset은 샤드마다 이름이 다른 잡 대신 이 결과 하나를 필수로 본다. 샤드 수를 바꿔도 ruleset은 그대로 둔다.
   e2e-result:
     name: E2E Tests
-    needs: [changes, e2e-test]
+    needs: e2e-test
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: 샤드 결과 확인
         env:
-          CHANGES: ${{ needs.changes.result }}
-          NEEDS_E2E: ${{ needs.changes.outputs.e2e }}
           SHARDS: ${{ needs.e2e-test.result }}
         run: |
-          expected=success
-          if [[ "$NEEDS_E2E" == false ]]; then expected=skipped; fi
-          echo "변경 판정 $CHANGES, E2E 필요 $NEEDS_E2E, 샤드 $SHARDS"
-          [[ "$CHANGES" == success && "$SHARDS" == "$expected" ]]
+          echo "샤드 $SHARDS"
+          [[ "$SHARDS" == success ]]
 
   e2e-macos-smoke:
     name: E2E macOS Smoke (best effort)
