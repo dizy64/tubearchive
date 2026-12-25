@@ -58,6 +58,7 @@ def test_interrupted_clip_rebuilds_entire_output(tmp_path: Path, percent: int) -
     assert source.read_bytes() == original
 
 
+@pytest.mark.full_resolution
 def test_resize_after_interrupted_merge(tmp_path: Path) -> None:
     """병합 전 중단 후 출력 해상도를 바꾸면 새 설정으로 변환한다."""
     source = create_test_video(tmp_path / "clip.mp4", width=320, height=180, duration=0.5)
