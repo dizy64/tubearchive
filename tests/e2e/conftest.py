@@ -390,8 +390,8 @@ def fast_hevc_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     """VideoToolbox가 없는 CI에서 libx265 인코딩 비용만 줄인다.
 
     배포 preset은 ``production_encoder``, 출력 크기는 ``full_resolution`` 마커가 붙은 테스트에서
-    검증한다. 하위 프로세스에는 이 패치가 닿지 않으므로 인코딩하는 CLI 테스트는
-    ``FAST_CLI``로 실행한다.
+    검증한다. 하위 프로세스에는 이 패치와 마커가 닿지 않으므로 인코딩하는 CLI 테스트는
+    ``FAST_CLI``로 실행하고, 본편 출력 크기를 확인할 때만 ``python -m tubearchive``로 실행한다.
     """
     if request.node.get_closest_marker("production_encoder"):
         return
