@@ -19,7 +19,6 @@ from .conftest import create_test_video, make_pipeline_args
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard3,
 ]
 
 

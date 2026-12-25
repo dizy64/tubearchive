@@ -25,7 +25,6 @@ from .conftest import (
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
     pytest.mark.skipif(not has_vidstab_filter(), reason="vidstab filter not available in ffmpeg"),
-    pytest.mark.e2e_shard3,
 ]
 
 

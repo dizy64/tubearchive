@@ -15,7 +15,6 @@ from .conftest import FAST_CLI, create_test_video, get_video_duration
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard2,
 ]
 
 

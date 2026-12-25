@@ -15,7 +15,6 @@ from tubearchive.infra.ffmpeg.thumbnail import extract_thumbnails, prepare_thumb
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard3,
 ]
 
 

@@ -31,7 +31,6 @@ pytestmark = [
         shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
         reason="ffmpeg/ffprobe not installed",
     ),
-    pytest.mark.e2e_shard2,
 ]
 
 
