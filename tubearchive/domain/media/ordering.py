@@ -88,7 +88,8 @@ def sort_videos(
         sort_key: 정렬 기준 (time/name/size/device)
         reverse: 역순 정렬 여부
         device_detector: device 정렬 시 기기명 추출 함수
-            ``(Path) -> str | None``. 미지정 시 ``detect_metadata`` 사용.
+            ``(Path) -> str | None``. 여러 스레드에서 호출된다.
+            미지정 시 ``detect_metadata`` 사용.
 
     Returns:
         정렬된 영상 파일 리스트 (새 리스트)
@@ -212,8 +213,9 @@ def _sort_by_device(
     detector: Callable[[Path], str | None] | None = None,
 ) -> list[VideoFile]:
     """기기명으로 정렬 (ffprobe 메타데이터 사용)."""
+    from tubearchive.domain.media.detector import detect_metadata, probe_concurrently
+
     if detector is None:
-        from tubearchive.domain.media.detector import detect_metadata
 
         def _default_detector(path: Path) -> str | None:
             try:
@@ -224,10 +226,9 @@ def _sort_by_device(
 
         detector = _default_detector
 
-    device_cache: dict[Path, str] = {}
-    for v in videos:
-        device = detector(v.path)
-        device_cache[v.path] = device or ""
+    paths = [v.path for v in videos]
+    devices = probe_concurrently(detector, paths)
+    device_cache = {path: device or "" for path, device in zip(paths, devices, strict=True)}
 
     return sorted(
         videos,
