@@ -19,9 +19,15 @@ logger = logging.getLogger(__name__)
 
 
 def _mark_transcoding_jobs_merged(
-    results: list[tuple[int, Path]], *, fingerprints: dict[int, str] | None = None
+    results: list[tuple[int, Path]],
+    *,
+    fingerprints: dict[int, str] | None = None,
+    kept: bool = False,
 ) -> None:
-    """임시 파일 정리 전에 이번 병합에 사용한 작업만 merged로 갱신한다."""
+    """임시 파일 정리 전에 이번 병합에 사용한 작업만 merged로 갱신한다.
+
+    ``kept``는 임시 파일을 남겨 다음 실행에서 다시 쓸 수 있을 때만 지정한다.
+    """
     if not results:
         return
     try:
@@ -30,10 +36,12 @@ def _mark_transcoding_jobs_merged(
         with database_session() as conn:
             job_repo = TranscodingJobRepository(conn)
             if fingerprints is None:
-                count = job_repo.mark_merged_results(results)
+                count = job_repo.mark_merged_results(results, kept=kept)
             else:
                 with job_repo.transaction():
-                    count = job_repo.mark_merged_results(results, fingerprints=fingerprints)
+                    count = job_repo.mark_merged_results(
+                        results, fingerprints=fingerprints, kept=kept
+                    )
                     if count != len(results):
                         raise ValueError("중복 확인에 필요한 병합 작업 이력이 불일치합니다.")
         logger.debug(f"Marked {count} transcoding jobs as merged")

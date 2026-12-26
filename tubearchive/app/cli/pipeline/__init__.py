@@ -72,7 +72,7 @@ from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import PresetError, ValidatedArgs, direct_upload_if_single
 from tubearchive.config import HooksConfig
 from tubearchive.domain.media.audio_sync import ExternalAudioSegment
-from tubearchive.domain.media.detector import detect_metadata
+from tubearchive.domain.media.detector import detect_metadata, probe_video_encoder
 from tubearchive.domain.media.grouper import (
     FileSequenceGroup,
     compute_fade_map,
@@ -650,24 +650,52 @@ def _run_transcoding(
         else:
             transcode_opts = replace(transcode_opts, vertical_output=True)
             logger.info("모든 입력이 세로 영상이므로 2160x3840으로 출력합니다.")
-    if parallel > 1:
-        logger.info(f"Starting parallel transcoding (workers: {parallel})...")
-        return _transcode_parallel(
-            assembly.video_files,
+
+    def transcode(videos: list[VideoFile], opts: TranscodeOptions) -> list[TranscodeResult]:
+        if parallel > 1:
+            logger.info(f"Starting parallel transcoding (workers: {parallel})...")
+            return _transcode_parallel(
+                videos,
+                assembly.temp_dir,
+                parallel,
+                opts,
+                context=context,
+                metadata_cache=metadata_cache,
+            )
+        logger.info("Starting transcoding...")
+        return _transcode_sequential(
+            videos,
             assembly.temp_dir,
-            parallel,
-            transcode_opts,
+            opts,
             context=context,
             metadata_cache=metadata_cache,
         )
-    logger.info("Starting transcoding...")
-    return _transcode_sequential(
-        assembly.video_files,
-        assembly.temp_dir,
-        transcode_opts,
-        context=context,
-        metadata_cache=metadata_cache,
-    )
+
+    results = transcode(assembly.video_files, transcode_opts)
+    if incompatible := _find_incompatible_reuse(results, assembly.temp_dir):
+        logger.warning(
+            "인코더가 달라 그대로 합칠 수 없으므로 이전 변환본 %d개를 다시 변환합니다.",
+            len(incompatible),
+        )
+        videos = [assembly.video_files[i] for i in incompatible]
+        encoded = transcode(videos, replace(transcode_opts, no_resume=True))
+        for i, result in zip(incompatible, encoded, strict=True):
+            results[i] = result
+    return results
+
+
+def _find_incompatible_reuse(results: list[TranscodeResult], temp_dir: Path) -> list[int]:
+    """클립마다 인코더가 다르면 이전 실행에서 가져온 변환본의 순번을 모두 반환한다.
+
+    HEVC를 복사 병합하면 첫 클립의 디코딩 설정(SPS·PPS)만 남는다. 하드웨어 인코더를 쓸 수
+    없어 소프트웨어로 전환한 클립이 섞이면 이 설정이 맞지 않아 뒤쪽 클립의 화면이 깨진다.
+    설정값은 세로 클립의 화소 비율만 달라도 바뀌므로 인코더 이름과 버전을 비교한다.
+    """
+    reused = [i for i, result in enumerate(results) if temp_dir not in result.output_path.parents]
+    if len(results) < 2 or not reused:
+        return []
+    encoders = {probe_video_encoder(result.output_path) for result in results}
+    return reused if len(encoders) > 1 or None in encoders else []
 
 
 def _merge_videos(
@@ -757,8 +785,13 @@ def _record_merged_jobs(
     results: list[TranscodeResult],
     main_clips: list[tuple[TranscodeResult, VideoFile]],
     scan: DuplicateScan | None,
+    *,
+    kept: bool = False,
 ) -> None:
-    """전체 작업을 병합 처리하고 본편 원본에만 검증한 지문을 기록한다."""
+    """전체 작업을 병합 처리하고 본편 원본에만 검증한 지문을 기록한다.
+
+    임시 파일을 남기는 실행(``kept``)만 변환본을 다음 실행에서 다시 쓸 수 있게 한다.
+    """
     merged_outputs = []
     for result in results:
         if result.job_id is None:
@@ -772,16 +805,16 @@ def _record_merged_jobs(
             scan.check_sources()
         except OSError, ValueError:
             # 원본이 바뀌었거나 확인할 수 없으면 지문 없이 병합만 기록해 변환본 재사용을 막는다.
-            _mark_transcoding_jobs_merged(merged_outputs, fingerprints={})
+            _mark_transcoding_jobs_merged(merged_outputs, fingerprints={}, kept=False)
             raise
         fingerprints = {
             r.job_id: scan.fingerprints[vf.path]
             for r, vf in main_clips
             if r.job_id is not None and vf.path in scan.fingerprints
         }
-        _mark_transcoding_jobs_merged(merged_outputs, fingerprints=fingerprints)
+        _mark_transcoding_jobs_merged(merged_outputs, fingerprints=fingerprints, kept=kept)
     else:
-        _mark_transcoding_jobs_merged(merged_outputs)
+        _mark_transcoding_jobs_merged(merged_outputs, kept=kept)
 
 
 def run_pipeline(  # noqa: C901
@@ -961,7 +994,7 @@ def run_pipeline(  # noqa: C901
                 context=context,
             )
 
-        _record_merged_jobs(results, main_clips, scan)
+        _record_merged_jobs(results, main_clips, scan, kept=validated_args.keep_temp)
         if not validated_args.keep_temp:
             _cleanup_temp(assembly.temp_dir, results, final_path)
         context.check_cancelled()

@@ -10,15 +10,20 @@ E2E 파이프라인 테스트.
 """
 
 import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from tubearchive.app.cli.main import ValidatedArgs, run_pipeline
 from tubearchive.domain.media.subtitle import SubtitleGenerationResult
+from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
+from tubearchive.infra.ffmpeg.profiles import CODEC_PROFILES
 
-from .conftest import create_test_video, probe_video
+from .conftest import create_test_video, make_pipeline_args, probe_video
 
 # ffmpeg 없으면 전체 모듈 스킵
 pytestmark = [
@@ -211,43 +216,112 @@ class TestTranscodePipeline:
 class TestResumeAndRerun:
     """Resume 및 재실행 시나리오 테스트."""
 
-    def test_rerun_skips_completed_videos(
+    @staticmethod
+    def _decoded(path: Path) -> list[str]:
+        """영상 프레임과 오디오 블록마다 시각과 내용 해시를 반환한다."""
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", path, "-f", "framemd5", "-"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        assert not decoded.stderr
+        return [line for line in decoded.stdout.splitlines() if not line.startswith("#")]
+
+    @pytest.fixture
+    def encoded(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """임시 파일을 테스트 폴더에 두고 변환한 순서대로 원본 이름을 모은다."""
+        monkeypatch.setattr(
+            "tubearchive.app.cli.pipeline.io_utils.TEMP_ROOT", tmp_path / "temp-root"
+        )
+        sources: list[str] = []
+        build = FFmpegExecutor.build_transcode_command
+
+        def record(self: FFmpegExecutor, *args: Any, **kwargs: Any) -> list[str]:
+            sources.append(kwargs["input_path"].name)
+            return build(self, *args, **kwargs)
+
+        monkeypatch.setattr(FFmpegExecutor, "build_transcode_command", record)
+        # VideoToolbox가 실패해 다시 시도한 횟수가 섞이지 않도록 소프트웨어 인코더만 쓴다.
+        monkeypatch.setitem(CODEC_PROFILES, "hevc", CODEC_PROFILES["hevc"][-1:])
+        return sources
+
+    def test_kept_transcodes_are_reused_after_success(
         self,
         two_landscape_videos: Path,
         e2e_output_dir: Path,
         e2e_db: Path,
         monkeypatch: pytest.MonkeyPatch,
+        encoded: list[str],
     ) -> None:
-        """같은 파이프라인을 두 번 실행하면 두 번째는 재트랜스코딩 없이 완료."""
-        monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
+        """--keep-temp로 남긴 변환본만 다시 쓰고 처음부터 변환한 것과 같은 결과를 만든다."""
 
-        # 1차 실행
-        output1 = e2e_output_dir / "run1.mp4"
-        args1 = ValidatedArgs(
-            targets=[two_landscape_videos],
-            output=output1,
-            output_dir=None,
-            no_resume=False,
-            keep_temp=True,  # 임시 파일 보존 (resume 테스트용)
-            dry_run=False,
-        )
-        run_pipeline(args1)
+        def run(name: str, *, keep_temp: bool = True, **options: Any) -> Path:
+            encoded.clear()
+            return run_pipeline(
+                make_pipeline_args(
+                    [two_landscape_videos],
+                    e2e_output_dir / name,
+                    db_path=e2e_db,
+                    monkeypatch=monkeypatch,
+                    keep_temp=keep_temp,
+                    **options,
+                )
+            )
 
-        # 2차 실행 (같은 소스, 다른 출력)
-        output2 = e2e_output_dir / "run2.mp4"
-        args2 = ValidatedArgs(
-            targets=[two_landscape_videos],
-            output=output2,
-            output_dir=None,
-            no_resume=False,
-            keep_temp=True,
-            dry_run=False,
-        )
-        run_pipeline(args2)
+        first = run("first.mp4")
+        clips = sorted(path.name for path in two_landscape_videos.iterdir())
+        assert sorted(encoded) == clips
+        again = run("again.mp4", keep_temp=False)
+        assert encoded == []
+        assert self._decoded(again) == self._decoded(first)
 
-        # 둘 다 존재해야 함
-        assert output1.exists()
-        assert output2.exists()
+        # 바꾼 클립만 변환하고 남은 변환본과 합친다.
+        create_test_video(two_landscape_videos / clips[-1], duration=2.0)
+        edited = run("edited.mp4")
+        assert encoded == clips[-1:]
+        fresh = run("fresh.mp4", no_resume=True)
+        assert sorted(encoded) == clips
+        # 다시 변환한 화소까지 같다고 보장할 수 없어 영상과 오디오의 시각만 비교한다.
+        timing = [[line.rsplit(",", 1)[0] for line in self._decoded(p)] for p in (edited, fresh)]
+        assert timing[0] == timing[1]
+
+    def test_kept_transcodes_are_not_mixed_with_another_encoder(
+        self,
+        two_landscape_videos: Path,
+        e2e_output_dir: Path,
+        e2e_db: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        encoded: list[str],
+    ) -> None:
+        """남은 변환본을 만든 인코더가 이번과 다르면 섞지 않고 다시 변환한다."""
+
+        def run(name: str) -> Path:
+            return run_pipeline(
+                make_pipeline_args(
+                    [two_landscape_videos],
+                    e2e_output_dir / name,
+                    db_path=e2e_db,
+                    monkeypatch=monkeypatch,
+                    keep_temp=True,
+                    codec="h264",
+                )
+            )
+
+        # 하드웨어 인코더가 없는 CI에서도 쓸 수 있는 같은 코덱의 인코더 두 개로 전환을 재현한다.
+        software = CODEC_PROFILES["h264"][-1]
+        small = replace(software, extra_args=(*software.extra_args, "-s", "640x360"))
+        monkeypatch.setitem(CODEC_PROFILES, "h264", (small,))
+        run("first.mp4")
+        other = replace(small, video_codec="libx264rgb", pixel_format="bgr24")
+        monkeypatch.setitem(CODEC_PROFILES, "h264", (other,))
+        clips = sorted(path.name for path in two_landscape_videos.iterdir())
+        create_test_video(two_landscape_videos / clips[-1], duration=2.0)
+        encoded.clear()
+        run("merged.mp4")
+        # 이번에 변환한 클립은 한 번만 변환한다.
+        assert sorted(encoded) == clips
 
     def test_rerun_retranscodes_after_cleanup(
         self,
