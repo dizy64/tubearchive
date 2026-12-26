@@ -8,7 +8,6 @@ import pytest
 from tubearchive.domain.media.merger import (
     Merger,
     create_concat_file,
-    probe_audio_sample_rate,
     probe_stream_durations,
 )
 
@@ -65,60 +64,6 @@ class TestCreateConcatFile:
         """빈 리스트는 에러."""
         with pytest.raises(ValueError, match="No video files"):
             create_concat_file([], tmp_path)
-
-
-class TestProbeAudioSampleRate:
-    """probe_audio_sample_rate 테스트."""
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_sample_rate_on_success(self, mock_run: MagicMock) -> None:
-        """정상 조회 시 샘플레이트 반환."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="48000\n")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result == 48000
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_96000_for_loudnorm_upsampled(self, mock_run: MagicMock) -> None:
-        """loudnorm 업샘플링된 파일의 96000 Hz 반환."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="96000\n")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result == 96000
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_none_on_nonzero_returncode(self, mock_run: MagicMock) -> None:
-        """ffprobe 실패 시 None 반환."""
-        mock_run.return_value = MagicMock(returncode=1, stdout="")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result is None
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_none_on_empty_stdout(self, mock_run: MagicMock) -> None:
-        """오디오 스트림 없어 빈 출력 시 None 반환."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result is None
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_none_on_whitespace_only_stdout(self, mock_run: MagicMock) -> None:
-        """공백만 있는 출력 시 None 반환."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="   \n")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result is None
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_returns_none_on_invalid_output(self, mock_run: MagicMock) -> None:
-        """파싱 불가 출력 시 None 반환."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="not_a_number\n")
-        result = probe_audio_sample_rate(Path("/fake/video.mp4"))
-        assert result is None
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_passes_custom_ffprobe_path(self, mock_run: MagicMock) -> None:
-        """커스텀 ffprobe 경로 사용."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="44100\n")
-        probe_audio_sample_rate(Path("/fake/video.mp4"), ffprobe_path="/usr/local/bin/ffprobe")
-        cmd = mock_run.call_args[0][0]
-        assert cmd[0] == "/usr/local/bin/ffprobe"
 
 
 class TestProbeStreamDurations:
@@ -180,90 +125,6 @@ class TestProbeStreamDurations:
         probe_stream_durations(Path("/fake/output.mp4"), ffprobe_path="/usr/local/bin/ffprobe")
         cmd = mock_run.call_args[0][0]
         assert cmd[0] == "/usr/local/bin/ffprobe"
-
-
-class TestMergerCheckSampleRates:
-    """Merger._check_sample_rates 테스트."""
-
-    @pytest.fixture
-    def merger(self, tmp_path: Path) -> Merger:
-        return Merger(temp_dir=tmp_path)
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_logs_warning_on_mismatch(
-        self,
-        mock_run: MagicMock,
-        merger: Merger,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """샘플레이트 불일치 시 경고 로그 출력."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="96000\n"),  # 첫 파일: 96kHz (loudnorm 업샘플)
-            MagicMock(returncode=0, stdout="48000\n"),  # 두 번째 파일: 48kHz
-        ]
-        paths = [tmp_path / "a.mp4", tmp_path / "b.mp4"]
-
-        import logging
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates(paths)
-
-        assert any("mismatch" in r.message.lower() for r in caplog.records)
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_no_warning_when_rates_consistent(
-        self,
-        mock_run: MagicMock,
-        merger: Merger,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """샘플레이트 일치 시 경고 없음."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=0, stdout="48000\n"),
-        ]
-        paths = [tmp_path / "a.mp4", tmp_path / "b.mp4"]
-
-        import logging
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates(paths)
-
-        assert not any(r.levelno >= logging.WARNING for r in caplog.records)
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_no_op_when_no_audio_streams(
-        self,
-        mock_run: MagicMock,
-        merger: Merger,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """오디오 스트림 없는 파일만 있으면 아무것도 하지 않음."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-        paths = [tmp_path / "a.mp4", tmp_path / "b.mp4"]
-
-        import logging
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates(paths)
-
-        assert not any(r.levelno >= logging.WARNING for r in caplog.records)
-
-    @patch("tubearchive.domain.media.merger.subprocess.run")
-    def test_uses_merger_ffprobe_path(
-        self,
-        mock_run: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """Merger의 ffprobe_path 설정이 probe 호출에 반영됨."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="48000\n")
-        merger = Merger(ffprobe_path="/custom/ffprobe", temp_dir=tmp_path)
-        merger._check_sample_rates([tmp_path / "a.mp4"])
-        cmd = mock_run.call_args[0][0]
-        assert cmd[0] == "/custom/ffprobe"
 
 
 class TestMergerCheckMergedDurations:
@@ -377,8 +238,6 @@ class TestMergerCheckMergedDurations:
 
 
 def _successful_merge(cmd: list[str], **kwargs: object) -> MagicMock:
-    if "stream=sample_rate" in cmd:
-        return MagicMock(returncode=0, stdout="48000\n")
     if "stream=codec_type,duration" in cmd:
         return MagicMock(returncode=0, stdout="video,60.0\naudio,60.0\n")
     assert "concat" in cmd
@@ -434,7 +293,7 @@ class TestMerger:
         merger: Merger,
         tmp_path: Path,
     ) -> None:
-        """영상 병합 실행: 샘플레이트 probe → 병합 → 길이 검증 순으로 subprocess 호출."""
+        """영상을 병합한 뒤 그 결과의 길이를 검증한다."""
         mock_run.side_effect = _successful_merge
 
         video_paths = [
@@ -449,10 +308,7 @@ class TestMerger:
 
         assert result == output_path
         assert output_path.read_bytes() == b"merged"
-        # 두 입력의 샘플레이트를 각각 읽고 병합한 파일의 길이를 확인한다.
-        first, second, merge, duration = [call.args[0] for call in mock_run.call_args_list]
-        assert "stream=sample_rate" in first and first[-1] == str(video_paths[0])
-        assert "stream=sample_rate" in second and second[-1] == str(video_paths[1])
+        merge, duration = [call.args[0] for call in mock_run.call_args_list]
         assert "ffmpeg" in merge[0] and "-f" in merge and "concat" in merge
         assert "stream=codec_type,duration" in duration and duration[-1] == merge[-1]
 
@@ -485,11 +341,7 @@ class TestMerger:
         tmp_path: Path,
     ) -> None:
         """병합 실패 시에도 concat 파일 정리."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=1, stderr="Error: invalid input", stdout=""),
-        ]
+        mock_run.return_value = MagicMock(returncode=1, stderr="Error: invalid input", stdout="")
 
         video_paths = [tmp_path / "video1.mp4", tmp_path / "video2.mp4"]
         for p in video_paths:
@@ -512,11 +364,9 @@ class TestMerger:
         tmp_path: Path,
     ) -> None:
         """병합 오류가 stderr에만 기록돼도 실패로 처리한다."""
-        mock_run.side_effect = [
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=0, stdout="48000\n"),
-            MagicMock(returncode=returncode, stderr="Error: invalid input", stdout=""),
-        ]
+        mock_run.return_value = MagicMock(
+            returncode=returncode, stderr="Error: invalid input", stdout=""
+        )
 
         video_paths = [tmp_path / "video1.mp4", tmp_path / "video2.mp4"]
         for p in video_paths:

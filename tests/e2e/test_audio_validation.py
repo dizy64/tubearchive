@@ -3,9 +3,8 @@
 
 2026-04-18 첫 합주 인시던트 재발 방지 검증:
   - loudnorm 96kHz 업샘플링 발생 시에도 출력 파일의 오디오 샘플레이트가 48000 Hz임을 보장
-  - 병합 전 파일 간 샘플레이트 불일치 감지 및 경고 로깅 확인
   - 병합 후 오디오/비디오 길이 차이 감지 및 경고 로깅 확인
-  - probe_audio_sample_rate / probe_stream_durations 실제 ffprobe 동작 확인
+  - probe_stream_durations 실제 ffprobe 동작 확인
 
 실행:
     uv run pytest tests/e2e/test_audio_validation.py -v
@@ -23,11 +22,7 @@ import pytest
 from tubearchive.app.cli.main import run_pipeline
 from tubearchive.app.cli.pipeline import _apply_post_merge_loudnorm
 from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
-from tubearchive.domain.media.merger import (
-    Merger,
-    probe_audio_sample_rate,
-    probe_stream_durations,
-)
+from tubearchive.domain.media.merger import Merger, probe_stream_durations
 from tubearchive.infra.ffmpeg.executor import FFmpegExecutor
 from tubearchive.infra.ffmpeg.parsers import AAC_END_TOLERANCE
 
@@ -35,7 +30,6 @@ from .conftest import (
     create_mismatched_av_video,
     create_no_audio_video,
     create_test_video,
-    create_test_video_with_sample_rate,
     make_pipeline_args,
     probe_video,
 )
@@ -45,43 +39,6 @@ pytestmark = [
 ]
 
 # ---------- probe 함수 직접 검증 ----------
-
-
-class TestProbeAudioSampleRate:
-    """probe_audio_sample_rate: 실제 ffprobe 사용 통합 테스트."""
-
-    def test_returns_48000_for_standard_audio(self, tmp_path: Path) -> None:
-        """48kHz로 생성된 파일에서 48000 반환."""
-        video = create_test_video_with_sample_rate(
-            tmp_path / "video_48k.mp4",
-            sample_rate=48000,
-        )
-        result = probe_audio_sample_rate(video)
-        assert result == 48000
-
-    def test_returns_96000_for_upsampled_audio(self, tmp_path: Path) -> None:
-        """loudnorm 업샘플링 재현: 96kHz 파일에서 96000 반환."""
-        video = create_test_video_with_sample_rate(
-            tmp_path / "video_96k.mp4",
-            sample_rate=96000,
-        )
-        result = probe_audio_sample_rate(video)
-        assert result == 96000
-
-    def test_returns_44100_for_44100hz_audio(self, tmp_path: Path) -> None:
-        """44100Hz 파일에서 44100 반환."""
-        video = create_test_video_with_sample_rate(
-            tmp_path / "video_44k.mp4",
-            sample_rate=44100,
-        )
-        result = probe_audio_sample_rate(video)
-        assert result == 44100
-
-    def test_returns_none_for_no_audio_video(self, tmp_path: Path) -> None:
-        """오디오 스트림 없는 영상에서 None 반환."""
-        video = create_no_audio_video(tmp_path / "no_audio.mp4", duration=2.0)
-        result = probe_audio_sample_rate(video)
-        assert result is None
 
 
 class TestProbeStreamDurations:
@@ -117,75 +74,6 @@ class TestProbeStreamDurations:
         diff = abs(result["video"] - result["audio"])
         # 7초 차이 (10 - 3) → 임계값(5초)보다 훨씬 큼
         assert diff > 5.0
-
-
-# ---------- Merger 샘플레이트 검증 ----------
-
-
-class TestMergerSampleRateWarning:
-    """Merger._check_sample_rates: 샘플레이트 불일치 시 경고 로깅."""
-
-    def test_warns_when_sample_rates_differ(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """인시던트 재현: 48kHz + 96kHz 혼재 시 logger.warning 출력."""
-        file_48k = create_test_video_with_sample_rate(
-            tmp_path / "file_48k.mp4",
-            sample_rate=48000,
-            duration=2.0,
-        )
-        file_96k = create_test_video_with_sample_rate(
-            tmp_path / "file_96k.mp4",
-            sample_rate=96000,
-            duration=2.0,
-        )
-        merger = Merger(temp_dir=tmp_path / "tmp")
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates([file_48k, file_96k])
-
-        assert any(
-            "mismatch" in r.message.lower() for r in caplog.records if r.levelno >= logging.WARNING
-        )
-
-    def test_no_warning_when_rates_consistent(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """같은 샘플레이트 파일들에서 경고 없음."""
-        files = [
-            create_test_video_with_sample_rate(
-                tmp_path / f"file_{i}.mp4",
-                sample_rate=48000,
-                duration=2.0,
-            )
-            for i in range(3)
-        ]
-        merger = Merger(temp_dir=tmp_path / "tmp")
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates(files)
-
-        assert not any(r.levelno >= logging.WARNING for r in caplog.records)
-
-    def test_no_warning_for_no_audio_files(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """오디오 스트림 없는 파일만 있으면 경고 없음."""
-        files = [
-            create_no_audio_video(tmp_path / f"no_audio_{i}.mp4", duration=2.0) for i in range(2)
-        ]
-        merger = Merger(temp_dir=tmp_path / "tmp")
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            merger._check_sample_rates(files)
-
-        assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
 
 # ---------- Merger 병합 후 길이 검증 ----------
@@ -233,20 +121,16 @@ class TestMergerDurationValidation:
 
 
 class TestMergerMergeWithValidation:
-    """Merger.merge()가 probe + 병합 + 검증을 올바른 순서로 수행하는지 확인."""
+    """Merger.merge()가 병합하고 결과 길이를 검증하는지 확인."""
 
     def test_merge_two_same_rate_videos_succeeds(
         self,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """동일 샘플레이트 2개 파일 병합: 성공 + 경고 없음."""
+        """형식이 같은 2개 파일 병합: 성공 + 경고 없음."""
         files = [
-            create_test_video_with_sample_rate(
-                tmp_path / f"clip_{i:03d}.mp4",
-                sample_rate=48000,
-                duration=2.0,
-            )
+            create_test_video(tmp_path / f"clip_{i:03d}.mp4", duration=2.0, width=320, height=240)
             for i in range(2)
         ]
         merger = Merger(temp_dir=tmp_path / "merge_tmp")
@@ -259,47 +143,13 @@ class TestMergerMergeWithValidation:
         assert result.stat().st_size > 0
         assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
-    def test_merge_rate_mismatch_warns_but_produces_output(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """샘플레이트 불일치 병합: 경고를 로깅하되 출력 파일은 생성됨."""
-        file_48k = create_test_video_with_sample_rate(
-            tmp_path / "clip_48k.mp4",
-            sample_rate=48000,
-            duration=2.0,
-        )
-        file_96k = create_test_video_with_sample_rate(
-            tmp_path / "clip_96k.mp4",
-            sample_rate=96000,
-            duration=2.0,
-        )
-        merger = Merger(temp_dir=tmp_path / "merge_tmp")
-        output = tmp_path / "merged_mismatch.mp4"
-
-        with caplog.at_level(logging.WARNING, logger="tubearchive.domain.media.merger"):
-            result = merger.merge([file_48k, file_96k], output)
-
-        # 출력 파일은 생성됨 (경고만, 오류 아님)
-        assert result.exists()
-        assert result.stat().st_size > 0
-        # 샘플레이트 불일치 경고가 발생해야 함
-        assert any(
-            "mismatch" in r.message.lower() for r in caplog.records if r.levelno >= logging.WARNING
-        )
-
     def test_merge_output_audio_stream_present(
         self,
         tmp_path: Path,
     ) -> None:
         """병합 결과 파일에 오디오 스트림이 존재함."""
         files = [
-            create_test_video_with_sample_rate(
-                tmp_path / f"clip_{i:03d}.mp4",
-                sample_rate=48000,
-                duration=2.0,
-            )
+            create_test_video(tmp_path / f"clip_{i:03d}.mp4", duration=2.0, width=320, height=240)
             for i in range(2)
         ]
         merger = Merger(temp_dir=tmp_path / "merge_tmp")
