@@ -11,8 +11,18 @@ set -euo pipefail
 
 out="${1:?출력 디렉터리를 지정하세요}"
 
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends ffmpeg
+# 러너의 apt는 미러가 응답하면 아무리 느려도 기다린다. 초당 50KB로 떨어져 20분 넘게 걸리지 않도록
+# 내려받기에만 시간을 제한하고, 넘기면 러너의 1순위 미러를 빼고 다음 미러에서 이어받는다.
+download() {
+    sudo timeout "$1" sh -c \
+        'apt-get update && apt-get install -y --no-install-recommends --download-only ffmpeg'
+}
+if ! download 60; then
+    echo "::warning::FFmpeg 패키지를 60초 안에 받지 못해 다음 미러로 바꿉니다."
+    sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
+    download 180
+fi
+sudo apt-get install -y --no-install-recommends --no-download ffmpeg
 
 mkdir -p "$out/bin" "$out/lib"
 # glibc는 커널·로더와 짝이 맞아야 하므로 러너의 것을 쓴다.
