@@ -37,7 +37,11 @@ from tubearchive.domain.media.audio_sync import (
 from tubearchive.domain.media.detector import detect_metadata, probe_video_codec
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 from tubearchive.infra.db.repository import VideoRepository
-from tubearchive.infra.db.resume import ResumeManager, completed_file_state
+from tubearchive.infra.db.resume import (
+    FINISHED_RESULT_MARK,
+    ResumeManager,
+    completed_file_state,
+)
 from tubearchive.infra.db.schema import init_database
 from tubearchive.infra.ffmpeg.effects import (
     StabilizeCrop,
@@ -198,6 +202,7 @@ class Transcoder:
         self.job_repo = self.resume_mgr.job_repo
         self.executor = FFmpegExecutor()
         self._completed_job_id: int | None = None
+        self._effect_skipped = False
         self.temp_dir = temp_dir
         self.temp_dir.mkdir(exist_ok=True)
 
@@ -232,11 +237,11 @@ class Transcoder:
         job_id = self.resume_mgr.prepare_transcode(video_id, output_path)
         try:
             yield job_id
+            state = completed_file_state(output_path)
+            if not self._effect_skipped:
+                state += FINISHED_RESULT_MARK
             self.job_repo.mark_completed(
-                job_id,
-                output_path,
-                require_current=True,
-                temp_file_state=completed_file_state(output_path),
+                job_id, output_path, require_current=True, temp_file_state=state
             )
         except Exception as exc:
             try:
@@ -456,6 +461,8 @@ class Transcoder:
             FFmpegError: 트랜스코딩 실패
         """
         self._completed_job_id = None
+        # 요청한 효과를 빼고 만든 결과는 효과를 적용할 수 있게 된 뒤에 다시 쓰면 안 된다.
+        self._effect_skipped = False
         # 1. 메타데이터 감지 및 DB 등록
         metadata = detect_metadata(video_file.path) if metadata is None else metadata
         logger.info(f"Detected: {metadata.device_model}, {metadata.width}x{metadata.height}")
@@ -660,6 +667,7 @@ class Transcoder:
                                 drift_result.external_end_time_seconds,
                             )
                         except AudioSyncError as drift_error:
+                            self._effect_skipped = True
                             logger.warning(
                                 "Drift correction failed, falling back to single clap sync: %s",
                                 drift_error,
@@ -755,6 +763,7 @@ class Transcoder:
                 except (FFmpegError, ValueError) as e:
                     if require_edits:
                         raise
+                    self._effect_skipped = True
                     logger.warning(f"Silence analysis failed, skipping trim: {e}")
 
             stabilization = (
@@ -773,6 +782,8 @@ class Transcoder:
                     raise ValueError("영상 안정화 분석에 실패했습니다.")
                 if transform:
                     logger.info("Vidstab: strength=%s, crop=%s", stabilize_strength, stabilize_crop)
+                elif stabilize:
+                    self._effect_skipped = True
                 watermark_enabled = bool(watermark_text)
                 filters = build_filters(stabilize_filter=transform)
                 # 워터마크 제거와 인코더 전환을 합쳐 최대 두 번 재시도한다.
@@ -812,6 +823,7 @@ class Transcoder:
                                     raise
                                 logger.warning("drawtext unavailable, retrying without watermark")
                                 watermark_enabled = False
+                                self._effect_skipped = True
                                 filters = build_filters(
                                     stabilize_filter=transform,
                                     watermark_text=None,
