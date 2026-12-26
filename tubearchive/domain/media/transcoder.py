@@ -589,11 +589,7 @@ class Transcoder:
         ):
             settings["drift_alignment"] = "after_atempo"
         # 파형 매칭은 첫 샘플 기준이다. 촬영 시각만 쓴 구간과 amix는 이미 영상 시간축을 따른다.
-        matched_samples = sync_audio_clap or external_audio_method in {
-            "envelope",
-            "transient",
-            "bext+correlation",
-        }
+        matched_samples = sync_audio_clap or external_audio_method == "bext+correlation"
         camera_start_offset = 0.0
         if resolved_external_audio_path is not None and matched_samples:
             if metadata.audio_stream_count > 1:

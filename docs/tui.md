@@ -105,6 +105,6 @@ Pipeline 탭의 외부 오디오 패널에서 오디오 파일이나 후보 폴�
 | 버튼 | 적용 옵션 | 용도 |
 |------|-----------|------|
 | 단일 파일 | `--external-audio ... --external-audio-scope single` | 영상 1개에 외부 오디오 파일 1개 적용 |
-| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 녹음에서 여러 클립의 구간 자동 매칭 |
+| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 녹음에서 촬영 시각으로 클립별 구간 선택 |
 | 후보 폴더 | `--external-audio-dir ...` | 폴더 안의 오디오 파일 중 길이/시각 기반 후보 자동 선택 |
 | 긴 녹음 폴더 | `--external-audio-dir ... --external-audio-scope long` | 여러 WAV에서 클립별 구간 매칭, **사전 분석** 사용 가능 |
