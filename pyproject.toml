@@ -68,6 +68,7 @@ warn_unused_configs = true
 module = [
     "googleapiclient.*",
     "google_auth_oauthlib.*",
+    "httplib2.*",
 ]
 ignore_missing_imports = true
 
