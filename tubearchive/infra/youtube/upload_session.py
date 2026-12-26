@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from time import time
@@ -171,13 +172,24 @@ def open_upload_session(file_path: Path, fd: int, account: str, settings: object
 
 
 def discard_upload_sessions(file_path: Path) -> None:
-    """사용자가 취소하거나 업로드 기록을 초기화한 파일의 기록을 모두 지운다."""
+    """사용자가 업로드 기록을 초기화한 파일의 기록을 모두 지운다."""
+    for session in _file_sessions(file_path):
+        session.clear()
+
+
+def cancel_upload_sessions(file_path: Path) -> None:
+    """사용자가 업로드를 취소한 파일의 세션 주소를 지운다. 이미 게시됐을 수 있다는 기록은 남긴다."""
+    for session in _file_sessions(file_path):
+        session.expire()
+
+
+def _file_sessions(file_path: Path) -> Iterator[UploadSession]:
     for path in _sessions_dir().glob(f"{_path_key(file_path)}-*.json"):
         try:
             session = UploadSession(path)
         except OSError:
             continue  # 다른 실행이 전송 중인 기록은 그 실행이 정리한다.
-        session.clear()
+        yield session
         session.close()
 
 

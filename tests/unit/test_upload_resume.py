@@ -514,11 +514,7 @@ def test_record_is_private_even_if_umask_is_open(
         os.umask(previous)
 
 
-@pytest.mark.parametrize("answer", ["n", KeyboardInterrupt()], ids=["no", "interrupt"])
-def test_declined_upload_removes_the_session(
-    tmp_path: Path, youtube: FakeYouTube, video: Path, answer: Any
-) -> None:
-    _stop(youtube, video)
+def _decline_warning(video: Path, answer: Any) -> None:
     with (
         patch(
             "tubearchive.infra.youtube.uploader.validate_upload",
@@ -527,20 +523,52 @@ def test_declined_upload_removes_the_session(
         patch("tubearchive.app.cli.main.safe_input", side_effect=[answer]),
     ):
         assert cli_upload.upload_to_youtube(video) is None
-    assert _records(tmp_path) == []
 
 
-def test_declined_pipeline_upload_removes_the_session(
-    tmp_path: Path, youtube: FakeYouTube, video: Path
-) -> None:
-    """TUI에서 원본 업로드를 거절해도 앞서 중단된 세션을 남기지 않는다."""
-    _stop(youtube, video)
+def _decline_pipeline(video: Path, answer: Any) -> None:
+    """TUI에서 원본 업로드를 거절한다."""
     args = create_parser().parse_args(["--upload", str(video)])
     with pytest.raises(PipelineCancelledError):
         cli_upload._upload_after_pipeline(
-            video, args, context=PipelineContext(prompt=lambda _: "n")
+            video, args, context=PipelineContext(prompt=lambda _: answer)
         )
+
+
+DECLINES = [
+    pytest.param(_decline_warning, "n", id="no"),
+    pytest.param(_decline_warning, KeyboardInterrupt(), id="interrupt"),
+    pytest.param(_decline_pipeline, "n", id="pipeline"),
+]
+
+
+@pytest.mark.parametrize(("decline", "answer"), DECLINES)
+def test_declined_upload_removes_the_session(
+    tmp_path: Path,
+    youtube: FakeYouTube,
+    video: Path,
+    decline: Callable[[Path, Any], None],
+    answer: Any,
+) -> None:
+    _stop(youtube, video)
+    decline(video, answer)
     assert _records(tmp_path) == []
+
+
+@pytest.mark.parametrize(("decline", "answer"), DECLINES)
+def test_declined_upload_still_prevents_a_duplicate(
+    tmp_path: Path,
+    youtube: FakeYouTube,
+    video: Path,
+    decline: Callable[[Path, Any], None],
+    answer: Any,
+) -> None:
+    """이미 게시됐을 수 있는 업로드는 취소해도 주소만 지우고, 다음 실행이 멈춰 알린다."""
+    _stop(youtube, video, SIZE)
+    decline(video, answer)
+    assert SECRET not in _records(tmp_path)[0].read_text()
+    with pytest.raises(YouTubeUploadError, match="YouTube Studio"):
+        cli_upload.upload_to_youtube(video)
+    assert list(youtube.videos) == ["video-0"]
 
 
 @pytest.mark.parametrize("uploaded", [True, False])
