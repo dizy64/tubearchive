@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import subprocess
-from collections.abc import Buffer, Callable
+from collections.abc import Buffer, Callable, Mapping
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
@@ -26,6 +26,7 @@ from httplib2 import ServerNotFoundError
 
 from tubearchive.config import MIN_CHUNK_MB, UploadChunk, get_default_upload_chunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
+from tubearchive.infra.youtube.upload_session import UploadSession, open_upload_session
 
 if TYPE_CHECKING:
     from googleapiclient._apis.youtube.v3 import YouTubeResource
@@ -254,8 +255,20 @@ def validate_upload(file_path: Path) -> UploadValidation:
 # 재시도 가능한 HTTP 상태 코드
 RETRIABLE_STATUS_CODES = [500, 502, 503, 504]
 
+# 세션이 만료됐다는 응답. 공식 문서에는 404만 있으나 410도 같은 뜻으로 다룬다.
+_EXPIRED_STATUS_CODES = frozenset({404, 410})
+
+# 세션이 아니라 인증이나 요청 빈도 문제이므로 다음 실행에서 이어 보낼 수 있는 응답
+_KEEP_SESSION_CODES = frozenset({401, 408, 429})
+
 # 최대 재시도 횟수
 MAX_RETRIES = 10
+
+# 새로 올리면 같은 영상이 두 번 게시될 수 있으므로, 자동으로 다시 올리지 않고 확인을 요청한다.
+_UNCONFIRMED_MESSAGE = (
+    "이전 업로드가 끝까지 전송됐지만 완료됐는지 확인할 수 없습니다. "
+    "YouTube Studio에서 영상이 올라갔는지 확인하고, 없으면 다시 실행해 처음부터 올리세요."
+)
 
 # 연결이 끊겼을 때 httplib2와 토큰 갱신이 올리는 예외
 _DISCONNECT_ERRORS = (
@@ -300,6 +313,14 @@ class YouTubeUploadError(Exception):
     pass
 
 
+class _SessionRejectedError(YouTubeUploadError):
+    """서버가 업로드 세션을 더 받아 주지 않을 때 발생하는 예외."""
+
+    def __init__(self, message: str, *, expired: bool) -> None:
+        super().__init__(message)
+        self.expired = expired
+
+
 @dataclass
 class UploadResult:
     """업로드 완료 결과 (YouTube 영상 ID, URL, 제목, 예약 공개 시간)."""
@@ -333,24 +354,49 @@ class UploadResult:
         )
 
 
-class _ProgressFile(io.FileIO):
-    """단일 PUT 도중 서버의 중간 응답이 없으므로 읽은 위치로 진행률을 추정한다."""
+class _UploadFile(io.FileIO):
+    """본문을 보내는 동안 읽은 위치를 알린다.
 
-    def __init__(self, path: Path, on_progress: Callable[[int], None]) -> None:
+    단일 PUT 도중에는 서버의 중간 응답이 없으므로 읽은 위치로 진행률을 추정한다.
+    """
+
+    def __init__(self, path: Path, on_progress: Callable[[int], None] | None) -> None:
         super().__init__(path, "rb")
         self._size = os.fstat(self.fileno()).st_size
         self._on_progress = on_progress
+        self.on_read: Callable[[int], None] | None = None
         self._last_percent = 0
 
     def readinto(self, buffer: Buffer, /) -> int | None:
         count = super().readinto(buffer)
         if count and self._size:
+            position = self.tell()
+            if self.on_read:
+                self.on_read(position)
             # 재개 시 이미 표시한 구간을 다시 읽을 수 있다. 완료는 영상 ID 확인 후 알린다.
-            percent = min(99, self.tell() * 100 // self._size)
-            if percent > self._last_percent:
+            percent = min(99, position * 100 // self._size)
+            if self._on_progress and percent > self._last_percent:
                 self._last_percent = percent
                 self._on_progress(percent)
         return count
+
+
+def _open_session(
+    file_path: Path, fd: int, request: Any, body: object, follow_up: Mapping[str, object]
+) -> UploadSession:
+    """앞선 실행이 같은 업로드를 남겼으면 그 기록을, 아니면 새 기록을 연다."""
+    credentials = getattr(request.http, "credentials", None)
+    account = getattr(credentials, "refresh_token", None)
+    if not isinstance(account, str) or not account:
+        # 계정을 구분하지 못하면 다른 채널의 업로드를 이어 보낼 수 있으므로 저장하지 않는다.
+        return UploadSession(None)
+    settings = [body, {name: value for name, value in follow_up.items() if value}]
+    try:
+        return open_upload_session(file_path, fd, account, settings)
+    except BlockingIOError:
+        raise YouTubeUploadError(
+            "같은 파일을 같은 설정으로 업로드하는 작업이 이미 실행 중입니다."
+        ) from None
 
 
 class YouTubeUploader:
@@ -369,6 +415,7 @@ class YouTubeUploader:
         """
         self.service = service
         self.chunk_size = get_chunk_size(chunk_mb)
+        self._session = UploadSession(None)
 
     def upload(
         self,
@@ -378,11 +425,14 @@ class YouTubeUploader:
         privacy: str = "unlisted",
         publish_at: str | None = None,
         on_progress: Callable[[int], None] | None = None,
+        follow_up: Mapping[str, object] | None = None,
     ) -> UploadResult:
         """
         영상 업로드.
 
         Resumable upload를 사용하여 대용량 파일도 안정적으로 업로드합니다.
+        ``follow_up``을 전달하면 프로그램이 끝나 중단된 업로드를 다음 실행에서 이어 보냅니다.
+        이때는 후처리까지 마친 뒤 ``finish()``를, 도중에 실패하면 ``close()``를 호출해야 합니다.
 
         Args:
             file_path: 업로드할 영상 파일 경로
@@ -391,6 +441,7 @@ class YouTubeUploader:
             privacy: 공개 설정 (public, unlisted, private)
             publish_at: 예약 공개 시간 (ISO 8601 형식, 설정 시 privacy는 private로 자동 변경)
             on_progress: 진행률 콜백 (0-100)
+            follow_up: 업로드 후에 적용할 설정(재생목록·썸네일·자막). 달라지면 새로 업로드
 
         Returns:
             업로드 결과
@@ -441,14 +492,11 @@ class YouTubeUploader:
         single = self.chunk_size == SINGLE_REQUEST
         mode = "단일 요청" if single else f"{self.chunk_size // (1024 * 1024)} MiB 청크"
         logger.info("YouTube 전송 방식: %s", mode)
-        # 소켓 쓰기마다 위치를 조회하지 않고 읽기 버퍼를 채울 때만 진행률을 계산한다.
-        stream = (
-            io.BufferedReader(_ProgressFile(file_path, on_progress), buffer_size=256 * 1024)
-            if single and on_progress
-            else file_path.open("rb")
-        )
-        with stream:
-            file_size = os.fstat(stream.fileno()).st_size
+        self.close()
+        # 소켓 쓰기마다 위치를 조회하지 않고 읽기 버퍼를 채울 때만 확인한다.
+        source = _UploadFile(file_path, on_progress if single else None)
+        with io.BufferedReader(source, buffer_size=256 * 1024) as stream:
+            file_size = first_byte = os.fstat(stream.fileno()).st_size
             # google-api-python-client 2.204.1의 chunksize=-1 경로는 재개 위치를
             # Content-Length에서 두 번 뺀다. 재개 테스트 통과 전에는 -1을 직접 넘기지 않는다.
             media = MediaIoBaseUpload(
@@ -457,30 +505,58 @@ class YouTubeUploader:
                 chunksize=max(1, file_size) if single else self.chunk_size,
                 resumable=True,
             )
-            request = self.service.videos().insert(
+            request: Any = self.service.videos().insert(
                 part="snippet,status",
                 body=body,
                 media_body=media,
             )
+            if follow_up is not None:
+                self._session = _open_session(file_path, stream.fileno(), request, body, follow_up)
+
+            def on_read(position: int) -> None:
+                # next_chunk()가 세션을 만들고 바로 본문을 보내므로 이때가 주소를 저장할 첫 기회다.
+                nonlocal first_byte
+                first_byte = min(first_byte, request.resumable_progress)
+                self._session.sending(request.resumable_uri, sent=position >= file_size)
+
+            source.on_read = on_read
+            continued = bool(self._session.uri or self._session.video_id)
             started = monotonic()
-            response = self._execute_upload(request, on_progress)
+            try:
+                video_id = self._session.video_id or self._transfer(request, on_progress)
+            except BaseException:
+                self.close()
+                raise
             elapsed = monotonic() - started
 
-        video_id = response.get("id")
-        if not isinstance(video_id, str) or not video_id.strip():
-            raise YouTubeUploadError("YouTube 응답에서 영상 ID를 확인할 수 없습니다.")
         if on_progress:
             on_progress(100)
         result = UploadResult.from_video_id(video_id, title, publish_at)
-        if elapsed > 0:
-            mbps = file_size * 8 / elapsed / 1_000_000
+        # 이어 보냈다면 이번 실행에서 보낸 만큼만 속도에 넣는다.
+        sent_bytes = file_size - first_byte if continued else file_size
+        if continued and not sent_bytes:
+            result.transfer_summary = "이전 실행에서 전송을 마친 영상입니다."
+        elif elapsed > 0:
+            mbps = sent_bytes * 8 / elapsed / 1_000_000
             result.transfer_summary = f"{mode} · {elapsed:.1f}초 · 평균 {mbps:.1f} Mbps"
+            if sent_bytes < file_size:
+                percent = first_byte * 100 // file_size
+                result.transfer_summary += f" · {percent}% 지점부터 이어 보냄"
             logger.info("%s", result.transfer_summary)
 
         logger.info(f"Upload complete: {result.url}")
         if publish_at:
             logger.info(f"Scheduled to publish at: {publish_at}")
         return result
+
+    def finish(self) -> None:
+        """후처리까지 끝난 업로드의 기록을 지운다."""
+        self._session.clear()
+        self.close()
+
+    def close(self) -> None:
+        """업로드 잠금을 푼다. 끝나지 않은 업로드의 기록은 다음 실행을 위해 남긴다."""
+        self._session.close()
 
     def set_thumbnail(self, video_id: str, thumbnail_path: Path) -> None:
         """영상 썸네일을 업로드한다.
@@ -572,6 +648,40 @@ class YouTubeUploader:
                 f"Failed to set captions for video {video_id}: {e.resp.status} {e.resp.reason}"
             ) from e
 
+    def _transfer(self, request: Any, on_progress: Callable[[int], None] | None) -> str:
+        """저장된 세션이 있으면 서버가 받은 위치부터, 없거나 만료됐으면 처음부터 보낸다."""
+        session = self._session
+        if session.sent and session.uri is None:
+            session.clear()
+            raise YouTubeUploadError(_UNCONFIRMED_MESSAGE)
+        resumed = session.uri is not None
+        if resumed:
+            logger.info("중단된 업로드를 이어 보냅니다.")
+            request.resumable_uri = session.uri
+            # 다음 next_chunk()가 본문을 보내기 전에 서버가 받은 위치를 묻게 한다.
+            request._in_error_state = True
+        while True:
+            try:
+                response = self._execute_upload(request, on_progress)
+            except _SessionRejectedError as exc:
+                unconfirmed = session.sent and (resumed or exc.expired)
+                session.clear()
+                if unconfirmed:
+                    raise YouTubeUploadError(f"{_UNCONFIRMED_MESSAGE} ({exc})") from exc
+                if not (resumed and exc.expired):
+                    raise
+                logger.info("중단된 업로드의 세션이 만료돼 처음부터 보냅니다.")
+                resumed = False
+                request.resumable_uri = None
+                request.resumable_progress = 0
+            else:
+                break
+        video_id = response.get("id")
+        if not isinstance(video_id, str) or not video_id.strip():
+            raise YouTubeUploadError("YouTube 응답에서 영상 ID를 확인할 수 없습니다.")
+        session.complete(video_id)
+        return video_id
+
     def _execute_upload(
         self,
         request: Any,
@@ -601,7 +711,11 @@ class YouTubeUploader:
             except HttpError as exc:
                 reason = f"{exc.resp.status} {exc.resp.reason}"
                 if exc.resp.status not in RETRIABLE_STATUS_CODES:
-                    raise YouTubeUploadError(f"Upload failed: {reason}") from exc
+                    message = f"Upload failed: {reason}"
+                    if request.resumable_uri and exc.resp.status not in _KEEP_SESSION_CODES:
+                        expired = exc.resp.status in _EXPIRED_STATUS_CODES
+                        raise _SessionRejectedError(message, expired=expired) from exc
+                    raise YouTubeUploadError(message) from exc
                 cause = exc
             except Exception as exc:
                 disconnected = _disconnect_reason(exc)

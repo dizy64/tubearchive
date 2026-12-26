@@ -458,6 +458,7 @@ class YouTubePane(Widget):
         playlist_ids = self._get_selected_playlists() or None
 
         self.app.call_from_thread(self._set_upload_btn, True)
+        uploader: YouTubeUploader | None = None
 
         try:
             append(f"[bold]파일:[/] {file_path.name}")
@@ -484,6 +485,7 @@ class YouTubePane(Widget):
                 title=file_path.stem,
                 privacy=privacy,
                 on_progress=on_progress,
+                follow_up={"playlists": playlist_ids},
             )
 
             append("[green bold]✅ 업로드 완료![/]")
@@ -496,6 +498,7 @@ class YouTubePane(Widget):
                     with contextlib.suppress(PlaylistError):
                         add_to_playlist(service, pl_id, result.video_id)
                 append(f"[green]📋 플레이리스트({len(playlist_ids)}개) 추가 완료[/]")
+            uploader.finish()
 
             self.app.call_from_thread(self.app.notify, f"업로드 완료: {result.url}", timeout=5)
 
@@ -508,6 +511,8 @@ class YouTubePane(Widget):
             append(f"[red bold]❌ 오류:[/] {exc}")
             self.app.call_from_thread(self.app.notify, f"오류: {exc}", severity="error", timeout=5)
         finally:
+            if uploader is not None:
+                uploader.close()
             self.app.call_from_thread(self._set_upload_btn, False)
 
     def _set_upload_btn(self, disabled: bool) -> None:
