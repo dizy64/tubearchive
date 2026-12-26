@@ -74,7 +74,7 @@ def create_test_video(
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}"]
         cmd += ["-c:a", "aac", "-b:a", "128k"]
 
-    cmd += ["-c:v", codec, "-pix_fmt", "yuv420p", str(path)]
+    cmd += ["-c:v", codec, "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)]
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
@@ -387,14 +387,17 @@ def has_vidstab_filter() -> bool:
 
 @pytest.fixture(autouse=True)
 def fast_hevc_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """VideoToolbox가 없는 CI에서 libx265의 압축 효율 탐색만 줄인다.
+    """VideoToolbox가 없는 CI에서 libx265 인코딩 비용만 줄인다.
 
-    배포 preset은 ``production_encoder`` 마커가 붙은 테스트에서 검증한다. 하위 프로세스에는
-    이 패치가 닿지 않으므로 인코딩하는 CLI 테스트는 ``FAST_CLI``로 실행한다.
+    배포 preset은 ``production_encoder``, 출력 크기는 ``full_resolution`` 마커가 붙은 테스트에서
+    검증한다. 하위 프로세스에는 이 패치와 마커가 닿지 않으므로 인코딩하는 CLI 테스트는
+    ``FAST_CLI``로 실행하고, 본편 출력 크기를 확인할 때만 ``python -m tubearchive``로 실행한다.
     """
     if request.node.get_closest_marker("production_encoder"):
         return
-    monkeypatch.setitem(CODEC_PROFILES, "hevc", fast_hevc_profiles())
+    full_resolution = request.node.get_closest_marker("full_resolution") is not None
+    profiles = fast_hevc_profiles(full_resolution=full_resolution)
+    monkeypatch.setitem(CODEC_PROFILES, "hevc", profiles)
 
 
 @pytest.fixture(scope="session")

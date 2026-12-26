@@ -76,7 +76,7 @@ class TestTranscodePipeline:
     @pytest.mark.production_encoder
     def test_single_video_transcode_and_merge(
         self,
-        single_landscape_video: Path,
+        e2e_video_dir: Path,
         e2e_output_dir: Path,
         e2e_db: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -84,9 +84,11 @@ class TestTranscodePipeline:
         """단일 영상: 스캔 → 트랜스코딩 → 출력 파일 생성."""
         monkeypatch.setenv("TUBEARCHIVE_DB_PATH", str(e2e_db))
 
+        # 배포 preset은 느리므로 코덱과 픽셀 포맷을 확인할 만큼만 짧게 만든다.
+        source = create_test_video(e2e_video_dir / "landscape.mov", duration=1.0)
         output_file = e2e_output_dir / "output.mp4"
         args = ValidatedArgs(
-            targets=[single_landscape_video],
+            targets=[source],
             output=output_file,
             output_dir=None,
             no_resume=False,
@@ -138,6 +140,7 @@ class TestTranscodePipeline:
         duration = float(info["format"]["duration"])
         assert duration >= 3.0  # 최소 3초 이상 (fade overlap 고려)
 
+    @pytest.mark.full_resolution
     def test_portrait_video_gets_letterboxed(
         self,
         portrait_video: Path,
@@ -287,6 +290,7 @@ class TestResumeAndRerun:
 class TestMixedInputs:
     """다양한 입력 조합 테스트."""
 
+    @pytest.mark.full_resolution
     @pytest.mark.parametrize("mixed", [False, True])
     def test_auto_portrait_merge(
         self,
@@ -319,6 +323,7 @@ class TestMixedInputs:
         stream = next(s for s in probe_video(result)["streams"] if s["codec_type"] == "video")
         assert (stream["width"], stream["height"]) == ((3840, 2160) if mixed else (2160, 3840))
 
+    @pytest.mark.full_resolution
     @pytest.mark.parametrize("template", ["intro", "outro"])
     def test_auto_portrait_with_landscape_template(
         self,
@@ -350,6 +355,7 @@ class TestMixedInputs:
         assert (stream["width"], stream["height"]) == (3840, 2160)
         assert float(stream["duration"]) >= 2.5
 
+    @pytest.mark.full_resolution
     def test_mixed_landscape_portrait_merge(
         self,
         mixed_videos: Path,

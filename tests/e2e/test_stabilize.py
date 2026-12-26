@@ -83,6 +83,7 @@ class TestStabilization:
         assert "Vidstab: strength=heavy, crop=crop" in caplog.text
         assert "Vidstab analysis failed, skipping stabilization" not in caplog.text
 
+    @pytest.mark.full_resolution
     def test_stabilize_crop_expand(
         self,
         e2e_video_dir: Path,
