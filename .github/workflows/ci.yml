@@ -53,6 +53,7 @@ jobs:
     name: E2E Tests (Linux, ${{ matrix.shard }})
     # ubuntu-latest가 다음 버전으로 옮겨가면 FFmpeg 버전도 함께 바뀌므로 고정한다.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
