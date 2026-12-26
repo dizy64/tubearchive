@@ -63,26 +63,41 @@ jobs:
         run: uv run pytest tests/unit/ -q --tb=short -n auto
 
   e2e-test:
-    name: E2E Tests (Linux Container, ${{ matrix.shard }})
+    name: E2E Tests (Linux, ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
-    runs-on: ubuntu-latest
+    # ubuntu-latest가 다음 버전으로 옮겨가면 FFmpeg 버전도 함께 바뀌므로 고정한다.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7]
-    container:
-      image: ubuntu:24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ffmpeg with vidstab
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        # 매달 새로 받아 Ubuntu의 FFmpeg 보안 갱신을 따라간다.
+        run: echo "prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-linux-ffmpeg.sh') }}
+
+      - name: Install ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: scripts/bundle-linux-ffmpeg.sh ~/ffmpeg-bundle
+
+      - name: Check ffmpeg
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ffmpeg ca-certificates
-          ffmpeg -hide_banner -filters | grep -E "vidstabdetect|vidstabtransform"
+          echo "$HOME/ffmpeg-bundle" >> "$GITHUB_PATH"
+          ~/ffmpeg-bundle/ffprobe -version
+          for filter in vidstabdetect vidstabtransform; do
+            ~/ffmpeg-bundle/ffmpeg -hide_banner -filters | grep -w "$filter"
+          done
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
