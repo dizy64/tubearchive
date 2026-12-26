@@ -17,10 +17,18 @@ download() {
     sudo timeout "$1" sh -c \
         'apt-get update && apt-get install -y --no-install-recommends --download-only ffmpeg'
 }
-if ! download 60; then
+status=0
+download 60 || status=$?
+if [[ $status == 124 ]]; then
+    if ! grep -q 'priority:1$' /etc/apt/apt-mirrors.txt; then
+        echo "::error::FFmpeg 패키지를 60초 안에 받지 못했고, apt-mirrors.txt에서 1순위 미러를 찾지 못했습니다."
+        exit 1
+    fi
     echo "::warning::FFmpeg 패키지를 60초 안에 받지 못해 다음 미러로 바꿉니다."
     sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
     download 180
+elif [[ $status != 0 ]]; then
+    exit "$status"
 fi
 sudo apt-get install -y --no-install-recommends --no-download ffmpeg
 
