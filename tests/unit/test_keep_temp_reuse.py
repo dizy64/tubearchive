@@ -326,8 +326,15 @@ def test_reuse_clears_the_fingerprint_like_a_new_encode(shoot: Shoot) -> None:
         assert VideoRepository(conn).processed_fingerprints() == []
 
 
-def test_results_of_different_encoders_are_not_mixed(shoot: Shoot) -> None:
+def test_results_of_different_encoders_are_not_mixed(
+    shoot: Shoot, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """복사 병합은 첫 클립의 디코딩 설정만 남기므로 섞이면 뒤쪽 화면이 깨진다."""
+    # 생성 시각이 없는 환경에서는 고친 클립이 맨 뒤로 가므로 촬영 순서를 이름순으로 고정한다.
+    monkeypatch.setattr(
+        "tubearchive.domain.media.scanner._get_creation_time",
+        lambda path: datetime(2026, 1, 1 + "abc".index(path.stem)),
+    )
     second = shoot.clip.with_name("b.mp4")
     second.write_bytes(b"second")
     shoot.clip.with_name("c.mp4").write_bytes(b"third")
