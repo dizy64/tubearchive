@@ -15,13 +15,10 @@ from tubearchive.domain.media.audio_sync import (
     WavInfo,
     _score_external_audio_candidate,
     calculate_clap_sync_drift,
-    calculate_external_audio_segments,
     calculate_external_audio_segments_from_timestamps,
     calculate_external_audio_segments_from_wav_dir,
     estimate_clap_sync_offset,
     estimate_clap_sync_with_drift,
-    estimate_external_audio_segment,
-    estimate_segment_by_transient,
     extract_mono_pcm_samples,
     find_transient_candidates,
     fine_tune_bext_offset_by_correlation,
@@ -215,172 +212,6 @@ def test_probe_media_duration_passes_timeout_to_subprocess() -> None:
     assert mock_run.call_args.kwargs["timeout"] == 30.0
 
 
-def test_estimate_external_audio_segment_finds_matching_region() -> None:
-    """긴 외부 녹음에서 클립 오디오와 같은 envelope 구간의 시작점을 찾는다."""
-    reference = _multi_pulse_samples(length=2000, pulse_indexes=(300, 1200))
-    external = [0.01] * 6000
-    external[2300] = 1.0
-    external[2301] = 0.7
-    external[3200] = 1.0
-    external[3201] = 0.7
-
-    segment = estimate_external_audio_segment(
-        reference,
-        external,
-        sample_rate=1000,
-        external_path=Path("recorder.wav"),
-        reference_duration_seconds=2.0,
-    )
-
-    assert segment.path == Path("recorder.wav")
-    assert segment.start_seconds == pytest.approx(2.0, abs=0.15)
-    assert segment.duration_seconds == pytest.approx(2.0)
-    assert segment.confidence > 0.7
-
-
-def test_estimate_external_audio_segment_respects_search_start() -> None:
-    """다음 클립 매칭은 이전 클립 이후부터 검색할 수 있다."""
-    reference = _multi_pulse_samples(length=2000, pulse_indexes=(300, 1200))
-    external = [0.01] * 7000
-    for base in (1000, 4000):
-        external[base + 300] = 1.0
-        external[base + 301] = 0.7
-        external[base + 1200] = 1.0
-        external[base + 1201] = 0.7
-
-    segment = estimate_external_audio_segment(
-        reference,
-        external,
-        sample_rate=1000,
-        external_path=Path("recorder.wav"),
-        reference_duration_seconds=2.0,
-        search_start_seconds=3.0,
-    )
-
-    assert segment.start_seconds == pytest.approx(4.0, abs=0.15)
-
-
-def test_estimate_segment_by_transient_finds_start_from_peak() -> None:
-    """외부 오디오 검색창 내에서 가장 강한 transient로 시작점을 계산한다."""
-    # reference: 1초 지점에 강한 피크
-    reference = [0.01] * 2000
-    reference[1000] = 5.0
-    reference[1001] = 3.5
-
-    # external: 3초 지점에 같은 강도 피크 (reference 피크가 1초에 있으므로 segment_start = 2.0s)
-    external = [0.01] * 8000
-    external[3000] = 5.0
-    external[3001] = 3.5
-
-    segment = estimate_segment_by_transient(
-        reference,
-        external,
-        sample_rate=1000,
-        external_path=Path("recorder.wav"),
-        reference_duration_seconds=2.0,
-    )
-
-    assert segment.path == Path("recorder.wav")
-    assert segment.start_seconds == pytest.approx(2.0, abs=0.1)
-    assert segment.duration_seconds == pytest.approx(2.0)
-    assert segment.confidence > 0.35
-
-
-def test_estimate_segment_by_transient_respects_search_start() -> None:
-    """search_start_seconds 이후 slack 창에서만 transient를 찾는다."""
-    reference = [0.01] * 1000
-    reference[100] = 6.0
-
-    # 1초에도 피크, 5초에도 피크 — search_start=3s, slack=4s → 5초 피크가 창 내 있음
-    external = [0.01] * 10000
-    external[1000] = 6.0  # 창 밖 (search_start=3s 이전)
-    external[5000] = 6.0  # 창 내 (3~7s)
-
-    segment = estimate_segment_by_transient(
-        reference,
-        external,
-        sample_rate=1000,
-        external_path=Path("recorder.wav"),
-        reference_duration_seconds=1.0,
-        search_start_seconds=3.0,
-        search_slack_seconds=4.0,
-    )
-
-    # external 피크 = 5초, reference 피크 = 0.1초 → segment_start ≈ 4.9s
-    assert segment.start_seconds == pytest.approx(4.9, abs=0.15)
-
-
-def test_estimate_segment_by_transient_raises_when_no_transient_in_reference() -> None:
-    """reference에 transient가 없으면 AudioSyncError가 발생한다."""
-    reference = [0.01] * 1000  # 모두 균일한 노이즈, 피크 없음
-    external = [0.01] * 3000
-    external[1500] = 5.0
-
-    with pytest.raises(AudioSyncError, match="transients"):
-        estimate_segment_by_transient(
-            reference,
-            external,
-            sample_rate=1000,
-            external_path=Path("recorder.wav"),
-            reference_duration_seconds=1.0,
-        )
-
-
-def test_calculate_external_audio_segments_uses_clap_fallback_on_low_confidence() -> None:
-    """envelope 신뢰도가 낮을 때 clap_sync_fallback=True이면 transient 매칭으로 재시도한다."""
-    # envelope 분석은 항상 실패, transient 매칭은 성공 시나리오
-    fake_segment = ExternalAudioSegment(
-        path=Path("ext.wav"),
-        start_seconds=5.0,
-        duration_seconds=2.0,
-        confidence=0.7,
-    )
-    with (
-        patch(
-            "tubearchive.domain.media.audio_sync.extract_mono_pcm_samples",
-            return_value=[0.0] * 400,
-        ),
-        patch(
-            "tubearchive.domain.media.audio_sync.estimate_external_audio_segment",
-            side_effect=AudioSyncError("low confidence"),
-        ),
-        patch(
-            "tubearchive.domain.media.audio_sync.estimate_segment_by_transient",
-            return_value=fake_segment,
-        ) as mock_transient,
-    ):
-        result = calculate_external_audio_segments(
-            [Path("clip.mp4")],
-            Path("ext.wav"),
-            reference_durations={Path("clip.mp4"): 2.0},
-            clap_sync_fallback=True,
-        )
-
-    mock_transient.assert_called_once()
-    assert result[Path("clip.mp4")] == fake_segment
-
-
-def test_calculate_external_audio_segments_raises_without_clap_fallback() -> None:
-    """clap_sync_fallback=False이면 envelope 실패 시 예외가 전파된다."""
-    with (
-        patch(
-            "tubearchive.domain.media.audio_sync.extract_mono_pcm_samples",
-            return_value=[0.0] * 400,
-        ),
-        patch(
-            "tubearchive.domain.media.audio_sync.estimate_external_audio_segment",
-            side_effect=AudioSyncError("low confidence"),
-        ),
-        pytest.raises(AudioSyncError),
-    ):
-        calculate_external_audio_segments(
-            [Path("clip.mp4")],
-            Path("ext.wav"),
-            reference_durations={Path("clip.mp4"): 2.0},
-            clap_sync_fallback=False,
-        )
-
-
 def test_calculate_external_audio_segments_from_timestamps_basic() -> None:
     """타임스탬프 기반으로 WAV 위치가 클립 간 시각 차이로 계산된다."""
     base = datetime(2026, 6, 5, 10, 8, 10)
@@ -498,19 +329,14 @@ def test_long_external_audio_sorts_unsorted_video_inputs_by_timestamp() -> None:
             "tubearchive.domain.services.external_audio.calculate_external_audio_segments_from_timestamps",
             return_value=segments,
         ) as timestamp_mapper,
-        patch(
-            "tubearchive.domain.services.external_audio.calculate_external_audio_segments"
-        ) as envelope_mapper,
     ):
         result = analyze_long_external_audio(
             video_files,
             Path("rec.wav"),
-            min_confidence=0.35,
         )
 
     assert result == segments
     timestamp_mapper.assert_called_once()
-    envelope_mapper.assert_not_called()
 
 
 def test_timestamp_long_external_audio_allows_video_without_camera_audio() -> None:
@@ -535,20 +361,56 @@ def test_timestamp_long_external_audio_allows_video_without_camera_audio() -> No
             "tubearchive.domain.services.external_audio.calculate_external_audio_segments_from_timestamps",
             return_value={video_path: segment},
         ) as timestamp_mapper,
-        patch(
-            "tubearchive.domain.services.external_audio.calculate_external_audio_segments"
-        ) as envelope_mapper,
     ):
         result = analyze_long_external_audio(
             [video_file],
             Path("rec.wav"),
-            min_confidence=0.35,
             metadata_cache={video_path: metadata},
         )
 
     assert result == {video_path: segment}
     timestamp_mapper.assert_called_once()
-    envelope_mapper.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("timestamps", "reported"),
+    [
+        ({"a.mp4": datetime(2026, 1, 1), "b.mp4": None}, ["b.mp4"]),
+        (
+            {
+                "a.mp4": datetime(2026, 1, 1),
+                "b.mp4": datetime(2026, 1, 1, 0, 1),
+                "c.mp4": datetime(2026, 1, 1),
+            },
+            ["a.mp4", "c.mp4"],
+        ),
+    ],
+    ids=["missing", "duplicate"],
+)
+def test_long_external_audio_rejects_unusable_timestamps(
+    timestamps: dict[str, datetime | None], reported: list[str]
+) -> None:
+    """촬영 시각으로 위치를 정할 수 없으면 해당 클립과 RecorderSync를 안내하고 멈춘다."""
+    from tubearchive.domain.services.external_audio import analyze_long_external_audio
+
+    with (
+        patch(
+            "tubearchive.domain.services.external_audio.get_video_creation_time",
+            side_effect=lambda path: timestamps[path.name],
+        ),
+        patch("tubearchive.domain.media.audio_sync.subprocess.run") as run,
+        pytest.raises(AudioSyncError, match="RecorderSync") as error,
+    ):
+        analyze_long_external_audio(
+            [MagicMock(path=Path(name)) for name in timestamps],
+            Path("rec.wav"),
+            metadata_cache={
+                Path(name): MagicMock(duration_seconds=10.0, has_audio=True) for name in timestamps
+            },
+        )
+
+    assert [name for name in timestamps if name in str(error.value)] == reported
+    run.assert_not_called()
 
 
 def test_external_audio_dir_service_forwards_wav_offset() -> None:

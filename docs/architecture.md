@@ -14,7 +14,7 @@
   - `domain/media/`: 스캔/정렬/트랜스코딩/병합/분할/아카이브/감지/백업/훅/품질/자막
   - `domain/models/`: `VideoFile`, `VideoMetadata`, Job 모델
   - `domain/services/`: 도메인 서비스 계층 (여러 media 모듈을 조합하는 오케스트레이션)
-    - `external_audio.py`: 긴 외부 녹음 ↔ 클립 매핑 서비스. 전략 선택(타임스탬프 → envelope → transient)을 소유. `analyze_long_external_audio()`, `analyze_long_external_audio_from_dir()`, `apply_clip_adjustments()`, `analyze_long_audio_segments()`(TUI 사전 분석 진입점). app/cli·infra 비의존
+    - `external_audio.py`: 긴 외부 녹음 ↔ 클립 매핑 서비스. 단일 파일은 촬영 시각, WAV 폴더는 BEXT 시각으로 위치를 정한다. `analyze_long_external_audio()`, `analyze_long_external_audio_from_dir()`, `apply_clip_adjustments()`, `analyze_long_audio_segments()`(TUI 사전 분석 진입점). app/cli·infra 비의존
 - `tubearchive/infra/`: 외부 시스템 연동
   - `infra/ffmpeg/`: 필터/실행기/프로파일/썸네일
   - `infra/db/`: schema/repository/resume
@@ -112,14 +112,14 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 - External Audio: `--external-audio` 또는 `--external-audio-dir` 지정 시 영상 내장 오디오 대신 외부 오디오 입력을 사용
   - `--external-audio-dir`: 디렉토리의 지원 오디오 파일 중 영상 길이/파일 시각 기반 최고 점수 후보 선택
   - `--external-audio-scope=single`: 외부 오디오 파일 1개를 영상 1개에 적용
-  - `--external-audio-scope=long`: 긴 외부 녹음 1개를 여러 영상 클립에 클립별 구간 매칭
+  - `--external-audio-scope=long`: 긴 외부 녹음 1개에서 클립별 구간을 촬영 시각으로 선택
   - `--external-audio-dir` + `scope=long`: WAV 디렉토리의 BEXT `time_reference`(녹음 시작 UTC)와 클립 creation_time을 비교해 클립별 WAV+오프셋 자동 매핑 (`scan_wav_dir_bext`/`calculate_external_audio_segments_from_wav_dir`). 경계 걸침 시 임시 concat WAV 생성
   - `--external-audio-wav-offset`: BEXT/타임스탬프 기반 매핑에서 WAV 시작 보정(초, 양수=WAV가 클립보다 먼저 시작). 미지정 시 BEXT로 자동 감지
   - `--external-audio-clip-adjust "패턴:초,..."`: 클립별 수동 오프셋 보정 (파일명 부분 매칭)
-  - `--external-audio-min-confidence` / `--external-audio-match-window`: 후보/구간 매칭 신뢰도 하한과 파일 시각 매칭 시간창(초)
+  - `--external-audio-min-confidence` / `--external-audio-match-window`: clap sync 신뢰도 하한과 후보 파일 시각 매칭 시간창(초)
   - `external_audio_mode=replace`: 외부 오디오를 `1:a:0`으로 매핑하여 내장 오디오 교체
   - `external_audio_mode=mix`: 외부 오디오와 `volume={camera_audio_volume}` 처리한 카메라 오디오를 `amix`로 합성
-  - `--sync-audio-clap`은 첫 오디오 트랙의 샘플에서 기준음을 찾는다. 긴 녹음도 envelope, transient 또는 BEXT 상관 보정으로 구간을 찾으면 같은 샘플 기준을 쓴다. 촬영 시각이나 BEXT 시각만으로 정한 구간은 시작 지연을 따로 더하지 않는다. 샘플 기준인 경우 `replace`는 카메라 오디오 시작 시각에서 파일 시작 시각(`format.start_time`)을 뺀 값을 더한다. `mix`는 `amix`가 카메라 트랙의 시작 시각을 따르므로 샘플 기준을 유지한다. 두 모드 모두 드리프트 보정 여부와 관계없이 수동 `--external-audio-offset`을 한 번만 더한다.
+  - `--sync-audio-clap`은 첫 오디오 트랙의 샘플에서 기준음을 찾는다. 긴 녹음도 BEXT 상관 보정으로 구간을 찾으면 같은 샘플 기준을 쓴다. 촬영 시각이나 BEXT 시각만으로 정한 구간은 시작 지연을 따로 더하지 않는다. 샘플 기준인 경우 `replace`는 카메라 오디오 시작 시각에서 파일 시작 시각(`format.start_time`)을 뺀 값을 더한다. `mix`는 `amix`가 카메라 트랙의 시작 시각을 따르므로 샘플 기준을 유지한다. 두 모드 모두 드리프트 보정 여부와 관계없이 수동 `--external-audio-offset`을 한 번만 더한다.
   - `--external-audio-drift-correction`: 두 기준음의 간격으로 속도를 정하고, 첫 외부 기준음의 시각을 속도 비율로 나눈 뒤 카메라 시각과 비교한다. 속도가 달라지면 첫 기준음 직후까지 같은 `atempo`를 적용해 실제 피크를 확인한다. 예상 위치에서 50ms 이내이고 원본과 같거나 높은 신뢰도일 때만 실측값으로 보정한다. 그 외에는 경고를 남기고 계산값을 쓴다.
   - `scope=long`: pipeline 사전 분석에서 `ExternalAudioSegment` 맵을 만들고, `Transcoder`에는 클립별 구간의 시작 시각, 길이, 매칭 방식을 전달
 - 손떨림 보정을 켜면 `VidstabAnalyzer`가 만든 변환 필터를 사용한다. 분석이 실패하면 보정을 생략한다.
@@ -133,14 +133,13 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 - `calculate_clap_sync_offset()`: 실제 미디어 파일 2개에서 샘플 추출 후 offset/confidence 반환
 - `estimate_clap_sync_with_drift()` / `calculate_clap_sync_drift()`: 시작/끝 기준음 등 2개 이상 transient로 offset과 `atempo` 비율 산출
 - `select_external_audio_candidate()`: 지원 오디오 확장자를 스캔하고 영상 길이/파일 시각 점수로 최적 후보 선택
-- `estimate_external_audio_segment()` / `calculate_external_audio_segments()`: 카메라 내장 오디오 energy envelope와 긴 외부 녹음의 envelope 상관관계로 클립별 시작 구간 산출
 - `calculate_external_audio_segments_from_timestamps()`: 클립 촬영 시각(creation_time) 차이로 WAV 위치를 계산(오디오 분석 없이). `wav_start_offset_seconds`로 WAV가 먼저/늦게 시작한 경우 보정(`--external-audio-wav-offset`)
 - BEXT 타임스탬프 WAV 디렉토리 매핑 (`--external-audio-dir` + `--external-audio-scope long`):
   - `scan_wav_dir_bext()`: WAV 디렉토리에서 BEXT `time_reference`(녹음 시작 UTC)가 있는 파일만 추출해 시작 시각 순 정렬 (ffmpeg concat 결과물 등 BEXT 없는 파일 제외)
   - `calculate_external_audio_segments_from_wav_dir()`: 각 WAV의 BEXT 시작 UTC와 DJI 클립 creation_time(UTC)을 비교해 클립별 WAV+오프셋 결정. 클립이 두 WAV 경계에 걸치면 임시 concat WAV 생성. 카메라/레코더 시계 오차 `_CLOCK_TOLERANCE_SECONDS`(15초) 허용
   - `fine_tune_bext_offset_by_correlation()`: DJI creation_time이 초 단위라 실제 시작과 수 초 오차가 있을 수 있어, raw PCM cross-correlation으로 BEXT 오프셋을 ±range 내에서 정밀화 (confidence 낮으면 원래 오프셋 유지)
 - `ExternalAudioSegment`: 긴 외부 녹음 파일 경로, 시작 시점, 클립 길이, confidence, tempo_ratio를 담는 클립별 매칭 결과
-- 주의: 음역대/스펙트럼 유사도는 후보 매칭 보조 지표이고, 싱크 확정은 transient 또는 envelope cross-correlation 같은 시간축 검증이 필요
+- 주의: 음역대/스펙트럼 유사도는 후보 매칭 보조 지표이고, 싱크 확정은 transient 또는 파형 상관 같은 시간축 검증이 필요
 
 **infra/ffmpeg/executor.py**: FFmpeg 명령 실행 및 진행률 추적
 - `FFmpegExecutor`: 명령 빌드(`build_*`) 및 실행(`run`, `run_analysis`) 오케스트레이터
@@ -163,19 +162,18 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
 
 #### Scope 선택
 - `single`: 영상 1개 ↔ 외부 오디오 1개. 기존 `--external-audio-dir` 후보 선택도 최종적으로 단일 외부 파일을 선택해 이 경로를 사용한다.
-- `long`: 긴 외부 오디오 1개 ↔ 영상 여러 개. pipeline에서 트랜스코딩 전에 모든 메인 영상 클립을 분석하고, 클립별 `ExternalAudioSegment`를 만들어 순차/병렬 트랜스코딩 공통 옵션에 넣는다.
+- `long`: 긴 외부 오디오 1개 ↔ 영상 여러 개. pipeline에서 트랜스코딩 전에 모든 메인 영상 클립의 촬영 시각을 읽고, 클립별 `ExternalAudioSegment`를 만들어 순차/병렬 트랜스코딩 공통 옵션에 넣는다.
 - TUI의 `AudioBrowserPane`은 `single`/`long`/`dir` 선택을 `OptionsPane` 필드로만 반영한다. 실제 검증과 `ValidatedArgs` 변환은 CLI validator/bridge 경로를 재사용해 CLI와 TUI 동작 차이를 만들지 않는다.
 
 #### long 모드 사전 분석 규칙
 - `main_video_files` 기준으로 분석한다. 인트로/아웃트로 템플릿은 외부 녹음 구간 매칭 대상이 아니다.
-- 각 클립은 카메라 내장 오디오가 있어야 한다. `metadata.has_audio=False`인 클립은 envelope 매칭 기준이 없으므로 실패시킨다.
-- 긴 외부 녹음 검색은 이전 클립의 매칭 종료 시점 이후부터 진행한다. 이렇게 해야 같은 패턴이 앞쪽에서 반복될 때 이전 구간을 다시 선택하지 않는다.
-- confidence가 낮으면 실패시키고 사용자에게 기준음 추가 또는 입력 순서/파일 확인을 유도한다.
+- 단일 녹음 파일은 `creation_time` 차이로만 위치를 정하므로 카메라 내장 오디오가 없어도 된다. `creation_time`이 없거나 겹치는 클립이 있으면 해당 파일명과 함께 실패시킨다.
+- 카메라 소리로 구간을 찾는 일은 다중 대역 비교와 2위 후보 차이로 모호한 결과를 거부하는 RecorderSync에 맡긴다. 여기서 소리 매칭으로 대신하지 않는다.
 - `scope=long`에서 `--sync-audio-clap`은 클립별 segment가 이미 산출되므로 각 클립 트랜스코딩 단계에서는 다시 단일 clap offset을 적용하지 않는다.
 
 #### 테스트 기준
-- 단위 테스트: `estimate_external_audio_segment()`의 시작점 탐색, `search_start_seconds` 준수, `FFmpegExecutor`의 `-ss/-t` 입력 인자, CLI/TUI 옵션 전달을 검증한다.
-- E2E 테스트: pulse 오디오가 포함된 여러 영상 클립과 긴 외부 WAV를 생성해 `--external-audio-scope long`이 최종 병합 영상까지 성공하는지 검증한다.
+- 단위 테스트: 촬영 시각이 없거나 겹칠 때의 실패 안내, 촬영 시각별 위치 계산, `FFmpegExecutor`의 `-ss/-t` 입력 인자, CLI/TUI 옵션 전달을 검증한다.
+- E2E 테스트: 촬영 시각이 다른 여러 영상 클립과 긴 외부 WAV를 생성해 최종 병합 영상에서 기준음의 위치를 검증한다.
 - 새 보정 알고리즘을 추가할 때는 무음/반복 패턴/짧은 클립/오디오 없는 클립을 최소 단위 테스트로 먼저 고정한다.
 
 **domain/media/analyzers/**

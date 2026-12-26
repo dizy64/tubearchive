@@ -84,8 +84,8 @@ E2E의 libx265 폴백은 4K 필터를 모두 실행한 뒤 640x360으로 줄여 
 - FFmpeg 분석 출력(`loudnorm`, `silencedetect` 등)은 `float()` 변환 후 **유한성(`math.isfinite`) 및 범위 검증** 필수
 - 새 기기 지원 추가 시 `ffprobe -show_streams`로 스트림 구성을 먼저 확인할 것
 - **트랜스코딩 스킵 안전 조건**: LUT/vidstab/denoise/template intro·outro/HDR/portrait/VFR/다중오디오 중 하나라도 활성이면 반드시 스킵 차단 (`_can_skip_transcoding` early-exit 목록 참고)
-- 외부 오디오 자동 싱크는 “음역대가 비슷함”만으로 확정하지 않는다. 음역대/스펙트럼은 후보 점수로만 쓰고, 최종 offset은 clap/tone transient 또는 시간축 envelope correlation으로 검증한다.
-- 긴 외부 녹음 구간 매칭은 `--external-audio-scope long`에서 사전 분석으로 수행한다. 각 클립에 카메라 내장 오디오가 없으면 envelope 매칭을 할 수 없으므로 실패시킨다.
+- 외부 오디오 자동 싱크는 “음역대가 비슷함”만으로 확정하지 않는다. 음역대/스펙트럼은 후보 점수로만 쓰고, 최종 offset은 clap/tone transient 또는 시간축 파형 상관으로 검증한다.
+- 긴 외부 녹음의 구간은 `--external-audio-scope long`에서 촬영 시각으로 정한다. 촬영 시각이 없거나 겹치면 소리로 추측하지 않고 실패시키며, 소리로 구간을 찾는 작업은 RecorderSync에 맡긴다.
 - `external_audio_mode=mix`는 카메라 오디오가 있어야 의미가 있다. 오디오 없는 영상에서는 replace와 동일하게 외부 오디오만 사용하는 경로를 유지한다.
 
 ### FFmpeg 필터 검증

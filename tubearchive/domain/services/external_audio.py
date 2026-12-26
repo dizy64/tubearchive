@@ -3,7 +3,7 @@
 긴 외부 녹음(별도 레코더 WAV)을 여러 영상 클립에 자동 정렬하는 오케스트레이션을
 담당한다. 스캔(:mod:`scanner`)·메타데이터(:mod:`detector`)·신호 분석
 (:mod:`audio_sync`) 도메인 모듈을 조합해 클립별 :class:`ExternalAudioSegment` 를
-산출하며, 전략 선택(타임스탬프 → envelope → transient)도 이 계층이 소유한다.
+산출한다. 클립 위치는 촬영 시각으로 정하며, 소리로 구간을 찾는 일은 RecorderSync가 맡는다.
 
 순수 도메인 의존성만 가진다 (app/cli·infra에 의존하지 않음). 따라서 CLI 파이프라인과
 TUI 사전 분석이 동일 경로를 공유한다.
@@ -12,6 +12,7 @@ TUI 사전 분석이 동일 경로를 공유한다.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import replace as dc_replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +20,6 @@ from pathlib import Path
 from tubearchive.domain.media.audio_sync import (
     AudioSyncError,
     ExternalAudioSegment,
-    calculate_external_audio_segments,
     calculate_external_audio_segments_from_timestamps,
     calculate_external_audio_segments_from_wav_dir,
 )
@@ -35,6 +35,12 @@ from tubearchive.domain.media.scanner import check_source_speeds, scan_videos
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 
 logger = logging.getLogger(__name__)
+
+_RECORDERSYNC_HINT = (
+    "긴 녹음의 구간은 촬영 시각으로 정하므로 클립마다 서로 다른 시각이 필요합니다. "
+    "카메라 소리로 구간을 찾으려면 RecorderSync(https://github.com/dizy64/recordersync)로 "
+    "먼저 소리를 맞추세요."
+)
 
 
 def _auto_detect_wav_offset(
@@ -74,21 +80,12 @@ def _auto_detect_wav_offset(
 def _build_reference_durations(
     video_files: list[VideoFile],
     metadata_cache: dict[Path, VideoMetadata] | None,
-    *,
-    require_audio: bool = False,
 ) -> dict[Path, float]:
-    """각 클립의 길이를 수집한다. ``metadata_cache`` 적중 시 ffprobe 재호출을 생략한다.
-
-    ``require_audio=True`` 이면 카메라 내장 오디오가 없는 클립에서 ``ValueError`` 를 던진다.
-    """
+    """각 클립의 길이를 수집한다. ``metadata_cache`` 적중 시 ffprobe 재호출을 생략한다."""
     durations: dict[Path, float] = {}
     for video_file in video_files:
         cached = (metadata_cache or {}).get(video_file.path)
         metadata = cached if cached is not None else detect_metadata(video_file.path)
-        if require_audio and not metadata.has_audio:
-            raise ValueError(
-                f"Long external audio matching requires camera audio: {video_file.path}"
-            )
         durations[video_file.path] = metadata.duration_seconds
     return durations
 
@@ -96,16 +93,12 @@ def _build_reference_durations(
 def analyze_long_external_audio(
     video_files: list[VideoFile],
     external_audio_path: Path,
-    min_confidence: float,
-    use_clap_sync: bool = False,
     wav_start_offset_seconds: float = 0.0,
     metadata_cache: dict[Path, VideoMetadata] | None = None,
 ) -> dict[Path, ExternalAudioSegment]:
-    """긴 외부 녹음에서 각 영상 클립에 대응하는 외부 오디오 구간을 찾는다.
+    """클립의 촬영 시각 차이로 긴 외부 녹음의 구간을 정한다.
 
-    ffprobe ``creation_time`` 태그가 모든 클립에 존재하면 타임스탬프 기반으로
-    WAV 위치를 계산한다. 타임스탬프를 얻을 수 없는 클립이 하나라도 있으면
-    envelope/transient 오디오 분석으로 폴백한다.
+    ``creation_time`` 이 없거나 겹치는 클립은 위치를 정할 수 없어 ``AudioSyncError`` 로 멈춘다.
 
     ``metadata_cache`` 가 주어지면 포함된 파일은 ``detect_metadata`` 를 재호출하지 않는다.
     """
@@ -114,56 +107,39 @@ def analyze_long_external_audio(
 
     logger.info("Analyzing long external audio: %s", external_audio_path)
 
-    # 타임스탬프 기반 계산 시도
     reference_timestamps: dict[Path, datetime] = {}
     for video_file in video_files:
         ts = get_video_creation_time(video_file.path)
         if ts is None:
-            reference_timestamps = {}
-            break
+            raise AudioSyncError(
+                f"creation_time 태그를 읽지 못했습니다: {video_file.path.name}\n"
+                f"{_RECORDERSYNC_HINT}"
+            )
         reference_timestamps[video_file.path] = ts
 
-    # 타임스탬프 품질 검사(중복) → 신뢰할 수 없으면 envelope 폴백
-    # 매핑 함수가 내부에서 시간순으로 정렬하므로 입력 클립 목록의 순서는
-    # 품질 문제가 아니다. 동일 시각만 타임라인 기준을 모호하게 만든다.
-    if reference_timestamps:
-        ordered_ts = [reference_timestamps[v.path] for v in video_files]
-        if len(set(ordered_ts)) < len(ordered_ts):
-            logger.warning("타임스탬프 중복 감지 → envelope/transient 매칭으로 폴백")
-            reference_timestamps = {}
+    # 매핑 함수가 시간순으로 정렬하므로 입력 순서는 상관없지만, 같은 시각은 구분할 수 없다.
+    counts = Counter(reference_timestamps.values())
+    duplicates = [path.name for path, ts in reference_timestamps.items() if counts[ts] > 1]
+    if duplicates:
+        raise AudioSyncError(
+            f"촬영 시각이 같은 클립이 있습니다: {', '.join(duplicates)}\n{_RECORDERSYNC_HINT}"
+        )
 
-    reference_durations = _build_reference_durations(
-        video_files,
-        metadata_cache,
-        require_audio=not bool(reference_timestamps),
+    effective_offset = wav_start_offset_seconds
+    if effective_offset == 0.0:
+        effective_offset = _auto_detect_wav_offset(
+            external_audio_path, video_files[0].path, reference_timestamps
+        )
+    logger.info(
+        "Using timestamp-based external audio alignment (wav_offset=%.1fs)", effective_offset
     )
-
-    if reference_timestamps:
-        effective_offset = wav_start_offset_seconds
-        if effective_offset == 0.0:
-            effective_offset = _auto_detect_wav_offset(
-                external_audio_path, video_files[0].path, reference_timestamps
-            )
-        logger.info(
-            "Using timestamp-based external audio alignment (wav_offset=%.1fs)",
-            effective_offset,
-        )
-        segments = calculate_external_audio_segments_from_timestamps(
-            [video_file.path for video_file in video_files],
-            external_audio_path,
-            reference_durations=reference_durations,
-            reference_timestamps=reference_timestamps,
-            wav_start_offset_seconds=effective_offset,
-        )
-    else:
-        logger.info("Timestamps unavailable, falling back to audio envelope matching")
-        segments = calculate_external_audio_segments(
-            [video_file.path for video_file in video_files],
-            external_audio_path,
-            reference_durations=reference_durations,
-            min_confidence=min_confidence,
-            clap_sync_fallback=use_clap_sync,
-        )
+    segments = calculate_external_audio_segments_from_timestamps(
+        [video_file.path for video_file in video_files],
+        external_audio_path,
+        reference_durations=_build_reference_durations(video_files, metadata_cache),
+        reference_timestamps=reference_timestamps,
+        wav_start_offset_seconds=effective_offset,
+    )
 
     for video_file in video_files:
         segment = segments[video_file.path]

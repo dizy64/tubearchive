@@ -81,6 +81,6 @@ In the Pipeline tab, the external audio panel can apply an audio file or candida
 | Button | Applied option | Use case |
 |--------|----------------|----------|
 | 단일 파일 (Single file) | `--external-audio ... --external-audio-scope single` | Apply one external audio file to one video |
-| 긴 녹음 (Long recording) | `--external-audio ... --external-audio-scope long` | Match segments from one long recording to multiple clips |
+| 긴 녹음 (Long recording) | `--external-audio ... --external-audio-scope long` | Select each clip's segment of one long recording by capture time |
 | 후보 폴더 (Candidate folder) | `--external-audio-dir ...` | Auto-select the best candidate by duration and file time |
 | 긴 녹음 폴더 (Long recordings) | `--external-audio-dir ... --external-audio-scope long` | Match segments across WAV files and enable **사전 분석** (Pre-analysis) |
