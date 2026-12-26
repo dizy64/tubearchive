@@ -49,42 +49,6 @@ def create_concat_file(video_paths: list[Path], output_dir: Path) -> Path:
     return concat_file
 
 
-def probe_audio_sample_rate(path: Path, ffprobe_path: str = "ffprobe") -> int | None:
-    """ffprobe로 파일의 첫 번째 오디오 스트림 샘플레이트를 조회한다.
-
-    컨테이너 헤더만 읽으므로 파일 크기와 무관하게 즉각 반환된다.
-
-    Args:
-        path: 조회할 파일 경로
-        ffprobe_path: ffprobe 실행 파일 경로
-
-    Returns:
-        샘플레이트(Hz), 오디오 스트림 없거나 조회 실패 시 None
-    """
-    result = subprocess.run(
-        [
-            ffprobe_path,
-            "-v",
-            "quiet",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=sample_rate",
-            "-of",
-            "csv=p=0",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    try:
-        return int(result.stdout.strip())
-    except ValueError:
-        return None
-
-
 def probe_stream_durations(path: Path, ffprobe_path: str = "ffprobe") -> dict[str, float]:
     """ffprobe로 파일의 스트림별 길이를 조회한다.
 
@@ -244,31 +208,6 @@ class Merger:
 
         return cmd
 
-    def _check_sample_rates(self, video_paths: list[Path]) -> None:
-        """병합 전 모든 파일의 오디오 샘플레이트가 일치하는지 검증한다.
-
-        불일치가 있으면 경고를 로깅한다. concat demuxer(-c copy)는 첫 파일의
-        샘플레이트를 기준으로 삼기 때문에 다른 샘플레이트의 오디오는 무시된다.
-        """
-        rates: dict[str, int] = {}
-        for path in video_paths:
-            rate = probe_audio_sample_rate(path, self.ffprobe_path)
-            if rate is not None:
-                rates[path.name] = rate
-
-        if not rates:
-            return
-
-        unique_rates = set(rates.values())
-        if len(unique_rates) > 1:
-            rate_info = ", ".join(f"{name}={rate}Hz" for name, rate in rates.items())
-            logger.warning(
-                "Audio sample rate mismatch — concat may silently drop audio tracks. "
-                f"Files: {rate_info}"
-            )
-        else:
-            logger.debug(f"Audio sample rates consistent: {next(iter(unique_rates))}Hz")
-
     def _check_merged_durations(self, output_path: Path) -> None:
         """병합 결과 파일의 오디오/비디오 길이 차이를 검증한다.
 
@@ -308,8 +247,8 @@ class Merger:
         """
         영상 병합 실행.
 
-        병합 전 오디오 샘플레이트 일치를 검증하고,
-        병합 후 오디오/비디오 스트림 길이 차이를 검증한다.
+        스트림을 그대로 이어 붙이므로 호출자가 형식이 모두 같은 입력을 전달해야 한다.
+        병합 후에는 오디오/비디오 스트림 길이 차이를 검증한다.
 
         Args:
             video_paths: 병합할 영상 파일 경로 목록
@@ -362,9 +301,6 @@ class Merger:
         return output_path
 
     def _concat(self, video_paths: list[Path], output_path: Path) -> None:
-        # 병합 전 샘플레이트 일치 검증
-        self._check_sample_rates(video_paths)
-
         # concat 파일 생성
         concat_file = create_concat_file(video_paths, self.temp_dir)
 

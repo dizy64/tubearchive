@@ -82,52 +82,6 @@ def create_test_video(
     return path
 
 
-def create_test_video_with_sample_rate(
-    path: Path,
-    *,
-    duration: float = 3.0,
-    sample_rate: int = 48000,
-    codec: str = "libx264",
-) -> Path:
-    """지정 오디오 샘플레이트로 테스트 영상을 생성한다.
-
-    loudnorm 96kHz 업샘플링 재현 등 샘플레이트 불일치 시나리오 테스트용.
-
-    Args:
-        path: 출력 파일 경로
-        duration: 길이(초)
-        sample_rate: 오디오 샘플레이트(Hz)
-        codec: 비디오 코덱
-    """
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"testsrc=duration={duration}:size=320x240:rate=30",
-        "-f",
-        "lavfi",
-        "-i",
-        f"sine=frequency=440:duration={duration}:sample_rate={sample_rate}",
-        "-c:v",
-        codec,
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-ar",
-        str(sample_rate),
-        str(path),
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {result.stderr}")
-    return path
-
-
 def create_mismatched_av_video(
     path: Path,
     *,

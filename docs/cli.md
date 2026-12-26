@@ -1061,7 +1061,7 @@ tubearchive/
 │   │   ├── ordering.py   # 파일 정렬/필터링/수동 재배열
 │   │   ├── analyzers/    # FFmpeg 음량·무음·손떨림 분석
 │   │   ├── transcoder.py # 트랜스코딩 엔진 (Resume 지원)
-│   │   ├── merger.py     # concat 병합 (codec copy, 샘플레이트·길이 검증)
+│   │   ├── merger.py     # concat 병합 (codec copy, 병합 후 길이 검증)
 │   │   ├── splitter.py   # 영상 분할 (segment muxer, 재인코딩 없음)
 │   │   ├── timelapse.py  # 타임랩스 생성 (배속/해상도/오디오)
 │   │   └── archiver.py   # 원본 파일 아카이브 관리
