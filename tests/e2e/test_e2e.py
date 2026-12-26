@@ -295,7 +295,7 @@ class TestResumeAndRerun:
         monkeypatch: pytest.MonkeyPatch,
         encoded: list[str],
     ) -> None:
-        """남은 변환본을 만든 인코더가 이번과 다르면 섞지 않고 모두 다시 변환한다."""
+        """남은 변환본을 만든 인코더가 이번과 다르면 섞지 않고 다시 변환한다."""
 
         def run(name: str) -> Path:
             return run_pipeline(
@@ -320,7 +320,8 @@ class TestResumeAndRerun:
         create_test_video(two_landscape_videos / clips[-1], duration=2.0)
         encoded.clear()
         run("merged.mp4")
-        assert sorted(encoded) == sorted([*clips, clips[-1]])
+        # 이번에 변환한 클립은 한 번만 변환한다.
+        assert sorted(encoded) == clips
 
     def test_rerun_retranscodes_after_cleanup(
         self,

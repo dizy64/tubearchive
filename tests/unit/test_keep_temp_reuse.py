@@ -328,12 +328,19 @@ def test_reuse_clears_the_fingerprint_like_a_new_encode(shoot: Shoot) -> None:
 
 def test_results_of_different_encoders_are_not_mixed(shoot: Shoot) -> None:
     """복사 병합은 첫 클립의 디코딩 설정만 남기므로 섞이면 뒤쪽 화면이 깨진다."""
-    assert shoot.run(keep_temp=True, fade_duration=0.0) == 1
-    shoot.clip.with_name("b.mp4").write_bytes(b"second")
-    shoot.video_encoder.side_effect = lambda path: path.parent.name
-    # 새 클립을 변환한 뒤에야 차이를 알 수 있어 두 클립을 모두 다시 변환한다.
+    second = shoot.clip.with_name("b.mp4")
+    second.write_bytes(b"second")
+    shoot.clip.with_name("c.mp4").write_bytes(b"third")
     assert shoot.run(keep_temp=True, fade_duration=0.0) == 3
-    assert {path.parent.name for path in shoot.merged_inputs} == {"run2"}
+    second.write_bytes(b"edited")
+    shoot.video_encoder.side_effect = lambda path: path.parent.name
+    # 이번에 변환한 b는 그대로 두고, 이전 실행에서 가져온 a와 c만 다시 변환한다.
+    assert shoot.run(keep_temp=True, fade_duration=0.0) == 3
+    assert [path.read_bytes() for path in shoot.merged_inputs] == [
+        b"encoded 5",
+        b"encoded 4",
+        b"encoded 6",
+    ]
 
 
 def test_mixed_results_of_one_run_are_not_reused(shoot: Shoot) -> None:
