@@ -42,7 +42,6 @@ from .conftest import (
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard2,
 ]
 
 # ---------- probe 함수 직접 검증 ----------

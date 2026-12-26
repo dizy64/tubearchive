@@ -47,7 +47,7 @@ bash scripts/check.sh                         # 커밋 전 전체 검사
 
 `scripts/check.sh`는 Ruff(복잡도 포함)·포맷·mypy·단위 테스트를 동시에 실행한다. 통과한 검사는 한 줄, 실패한 검사는 전체 출력을 표시한다. 단위 테스트만 병렬로 돌릴 때는 `uv run pytest tests/unit/ -q -n auto`를 쓴다. 커버리지는 필요할 때 `--cov`로 확인한다. 의존성이 바뀌면 `uv run pip-audit`도 실행한다.
 
-실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 샤드 셋으로 나눠 검증한다. 새 E2E 파일에는 `e2e_shard1`–`e2e_shard3` 중 하나를 붙인다. 로컬에서는 `uv run pytest tests/e2e/ -q -n 2 --dist worksteal`로 실행한다. 루트 Markdown, `docs/`, `assets/`만 바뀌면 E2E를 건너뛴다. VideoToolbox가 없는 CI에서 E2E는 libx265 폴백을 `ultrafast`로 바꿔 실행한다. 배포 preset을 확인해야 하는 테스트에는 `production_encoder` 마커를 붙인다. 이 패치는 하위 프로세스에 닿지 않으므로 인코딩하는 CLI 테스트는 `conftest.py`의 `FAST_CLI`로 실행한다. 파이프라인 결과물만 읽는 후처리 테스트는 `pipeline_output`을 함께 쓴다.
+실제 FFmpeg가 필요한 `tests/e2e/`는 PR 워크플로에서 샤드 일곱으로 나눠 검증한다. 테스트는 수집 순서대로 자동 배정되므로 샤드 마커를 붙이지 않는다. CI의 한 샤드는 `--e2e-shard 1/7`으로 재현한다. 로컬에서는 `uv run pytest tests/e2e/ -q -n 2 --dist worksteal`로 실행한다. 루트 Markdown, `docs/`, `assets/`만 바뀌면 E2E를 건너뛴다. VideoToolbox가 없는 CI에서 E2E는 libx265 폴백을 `ultrafast`로 바꿔 실행한다. 배포 preset을 확인해야 하는 테스트에는 `production_encoder` 마커를 붙인다. 이 패치는 하위 프로세스에 닿지 않으므로 인코딩하는 CLI 테스트는 `conftest.py`의 `FAST_CLI`로 실행한다. 파이프라인 결과물만 읽는 후처리 테스트는 `pipeline_output`을 함께 쓴다.
 
 E2E의 libx265 폴백은 4K 필터를 모두 실행한 뒤 640x360으로 줄여 인코딩한다. 출력 크기를 확인하는 테스트에는 `full_resolution` 마커를 붙인다. `FAST_CLI`에는 마커가 닿지 않아 항상 640x360으로 인코딩하므로, 본편 출력 크기를 확인하는 CLI 테스트는 `python -m tubearchive`로 실행한다.
 

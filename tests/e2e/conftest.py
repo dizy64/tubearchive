@@ -19,23 +19,23 @@ from .fast_cli import fast_hevc_profiles
 
 FAST_CLI = [sys.executable, str(Path(__file__).with_name("fast_cli.py"))]
 
-E2E_SHARDS = {"e2e_shard1", "e2e_shard2", "e2e_shard3"}
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--e2e-shard", metavar="I/N", help="E2E를 N개로 나눈 묶음 중 I번째만 실행")
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """CI는 샤드 마커로만 E2E를 고르므로, 마커가 없어 어디서도 실행되지 않는 테스트를 막는다."""
-    e2e_dir = Path(__file__).parent
-    unassigned = [
-        item.nodeid
-        for item in items
-        if item.path.is_relative_to(e2e_dir)
-        and len(E2E_SHARDS & {marker.name for marker in item.iter_markers()}) != 1
-    ]
-    if unassigned:
-        raise pytest.UsageError(
-            "E2E 테스트에는 e2e_shard1, 2, 3 중 하나만 붙여야 합니다:\n" + "\n".join(unassigned)
-        )
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """수집 순서대로 번갈아 나눠, 새 테스트도 한 샤드에만 들어가고 무거운 파일이 흩어지게 한다."""
+    # tests/ 전체를 실행하면 이 conftest를 늦게 읽어 옵션이 등록되지 않는다.
+    shard = config.getoption("--e2e-shard", default=None)
+    if shard is None:
+        return
+    index, _, total = shard.partition("/")
+    if not (index.isdecimal() and total.isdecimal() and 1 <= int(index) <= int(total)):
+        raise pytest.UsageError(f"--e2e-shard는 1/7 형식이어야 합니다: {shard}")
+    selected = items[int(index) - 1 :: int(total)]
+    config.hook.pytest_deselected(items=[item for item in items if item not in selected])
+    items[:] = selected
 
 
 # ---------- 영상/오디오 생성 헬퍼 ----------

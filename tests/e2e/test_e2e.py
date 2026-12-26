@@ -23,7 +23,6 @@ from .conftest import create_test_video, probe_video
 # ffmpeg 없으면 전체 모듈 스킵
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed"),
-    pytest.mark.e2e_shard1,
 ]
 
 # ---------- Fixtures ----------
