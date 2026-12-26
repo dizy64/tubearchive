@@ -1,6 +1,6 @@
 [project]
 name = "tubearchive"
-version = "0.12.0"
+version = "0.12.1"
 description = "4K 영상 표준화 및 병합 CLI 도구 (Project Komorebi)"
 authors = [
     {name = "Donggeun Lee", email = "i@dizy.me"}
@@ -68,6 +68,7 @@ warn_unused_configs = true
 module = [
     "googleapiclient.*",
     "google_auth_oauthlib.*",
+    "httplib2.*",
 ]
 ignore_missing_imports = true
 

@@ -4,6 +4,7 @@
 업로드 전 파일 크기·길이 검증을 수행한다.
 """
 
+import errno
 import io
 import logging
 import os
@@ -11,12 +12,17 @@ import re
 import subprocess
 from collections.abc import Buffer, Callable
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
+from socket import gaierror
+from ssl import SSLCertVerificationError, SSLError
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
+from google.auth.exceptions import TransportError
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
+from httplib2 import ServerNotFoundError
 
 from tubearchive.config import MIN_CHUNK_MB, UploadChunk, get_default_upload_chunk
 from tubearchive.infra.ffmpeg.thumbnail import prepare_thumbnail_for_youtube
@@ -250,6 +256,42 @@ RETRIABLE_STATUS_CODES = [500, 502, 503, 504]
 
 # 최대 재시도 횟수
 MAX_RETRIES = 10
+
+# 연결이 끊겼을 때 httplib2와 토큰 갱신이 올리는 예외
+_DISCONNECT_ERRORS = (
+    ConnectionError,
+    TimeoutError,
+    gaierror,
+    SSLError,
+    HTTPException,
+    ServerNotFoundError,
+    TransportError,
+)
+
+# 끊긴 동안의 소켓 오류 중 ConnectionError가 아닌 것. 영상 파일을 읽지 못한 오류(EIO·ENXIO 등)도
+# 같은 OSError로 올라오므로, 재시도로 숨기지 않도록 네트워크에서만 나는 errno를 하나씩 적는다.
+_DISCONNECT_ERRNOS = frozenset(
+    {
+        errno.ENETDOWN,
+        errno.ENETUNREACH,
+        errno.ENETRESET,
+        errno.EHOSTDOWN,
+        errno.EHOSTUNREACH,
+        errno.EADDRNOTAVAIL,
+    }
+)
+
+
+def _disconnect_reason(exc: Exception) -> str | None:
+    """연결이 끊겨 생긴 오류면 표시할 이름을, 아니면 None을 반환한다."""
+    if isinstance(exc, SSLCertVerificationError):
+        # 끊김이 아니라 신뢰할 수 없는 서버에 연결된 것이므로 바로 알린다.
+        return None
+    if isinstance(exc, _DISCONNECT_ERRORS):
+        return type(exc).__name__
+    if isinstance(exc, OSError) and exc.errno in _DISCONNECT_ERRNOS:
+        return errno.errorcode[exc.errno]
+    return None
 
 
 class YouTubeUploadError(Exception):
@@ -561,11 +603,12 @@ class YouTubeUploader:
                 if exc.resp.status not in RETRIABLE_STATUS_CODES:
                     raise YouTubeUploadError(f"Upload failed: {reason}") from exc
                 cause = exc
-            except (ConnectionError, TimeoutError) as exc:
+            except Exception as exc:
+                disconnected = _disconnect_reason(exc)
                 # 기존 세션에서만 클라이언트가 서버의 수신 위치를 확인할 수 있다.
-                if not request.resumable_uri:
+                if disconnected is None or not request.resumable_uri:
                     raise
-                reason = type(exc).__name__
+                reason = disconnected
                 cause = exc
             else:
                 if response is not None:

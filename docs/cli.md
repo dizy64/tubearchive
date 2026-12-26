@@ -1061,7 +1061,7 @@ tubearchive/
 │   │   ├── ordering.py   # 파일 정렬/필터링/수동 재배열
 │   │   ├── analyzers/    # FFmpeg 음량·무음·손떨림 분석
 │   │   ├── transcoder.py # 트랜스코딩 엔진 (Resume 지원)
-│   │   ├── merger.py     # concat 병합 (codec copy, 샘플레이트·길이 검증)
+│   │   ├── merger.py     # concat 병합 (codec copy, 병합 후 길이 검증)
 │   │   ├── splitter.py   # 영상 분할 (segment muxer, 재인코딩 없음)
 │   │   ├── timelapse.py  # 타임랩스 생성 (배속/해상도/오디오)
 │   │   └── archiver.py   # 원본 파일 아카이브 관리
@@ -1265,7 +1265,8 @@ tubearchive --upload-only video.mp4  # 브라우저 인증 다시 진행
 - Google Cloud Console에서 해당 프로젝트의 YouTube Data API 할당량과 사용량을 확인하세요.
 
 **업로드 실패 (네트워크 오류)**
-- Resumable upload 사용으로 자동 재시도 (최대 10회)
+- 업로드가 시작된 뒤 연결이 끊기면 최대 10회(대기 시간 합계 약 2분) 재시도하며, 그 안에 회복하면 서버가 받은 위치부터 이어서 전송
+- 더 오래 끊기면 실패로 끝나고, 다시 실행하면 처음부터 전송
 - 지속적 실패 시 네트워크 연결 확인
 
 ## 라이선스

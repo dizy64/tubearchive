@@ -408,6 +408,32 @@ class TestCanSkipTranscoding:
         assert can_skip is False
         assert "heterogeneous codec" in reason
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("audio_codec", "mp3"),
+            ("audio_sample_rate", 96000),
+            ("audio_channels", 1),
+            ("audio_stream_count", 2),
+            ("has_audio", False),
+        ],
+    )
+    def test_blocked_by_heterogeneous_audio(
+        self, tmp_path: Path, field: str, value: object
+    ) -> None:
+        """뒤 클립의 오디오만 달라도 복사하지 않는다. 이어 붙이면 소리가 빠질 수 있다."""
+        files = [_make_video_file(tmp_path, "a.mp4"), _make_video_file(tmp_path, "b.mp4")]
+        with patch(
+            "tubearchive.app.cli.pipeline.transcode.detect_metadata",
+            side_effect=[_profile_sdr_metadata(), _profile_sdr_metadata(**{field: value})],
+        ):
+            can_skip, reason, _ = _can_skip_transcoding(
+                files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
+            )
+
+        assert not can_skip
+        assert f"heterogeneous {field}" in reason
+
     def test_blocked_by_non_square_sar(self, tmp_path: Path) -> None:
         """비-정사각 픽셀은 concat 안전성 보장 어려움 → 스킵 불가."""
         files = [_make_video_file(tmp_path)]
