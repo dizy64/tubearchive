@@ -99,12 +99,22 @@ def fake_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tools
 
 
+def _is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def _assert_stopped(folder: Path) -> None:
     """멈춘 척한 ffprobe가 한 개도 남지 않았는지 확인한다."""
-    for pid_file in folder.glob("*.pid"):
-        if pid := pid_file.read_text().strip():
-            with pytest.raises(ProcessLookupError):
-                os.kill(int(pid), 0)
+    pids = [int(pid) for file in folder.glob("*.pid") if (pid := file.read_text().strip())]
+    # 종료된 프로세스도 운영체제가 정리하기 전에는 살아 있는 것처럼 보인다.
+    deadline = time.monotonic() + 5
+    while (left := [pid for pid in pids if _is_alive(pid)]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert left == []
 
 
 class TestCopyJudgement:
