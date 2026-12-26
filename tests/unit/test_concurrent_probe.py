@@ -18,6 +18,7 @@ import pytest
 
 from tubearchive.app.cli.pipeline import TranscodeOptions, _can_skip_transcoding
 from tubearchive.domain.media import detector
+from tubearchive.domain.media.ordering import SortKey, sort_videos
 from tubearchive.domain.models.video import VideoFile, VideoMetadata
 
 # 클립 파일에 적힌 ffprobe 출력을 그대로 보여 준다. 이름으로 손상과 멈춤을 흉내 낸다.
@@ -264,3 +265,23 @@ class TestExiftool:
         can_skip, reason, cache = _judge(_clips(tmp_path, "a.mp4", "b.mp4"))
         assert can_skip, reason
         assert {m.device_model for m in cache.values()} == {None}
+
+
+class TestDeviceSort:
+    """기기 이름으로 정렬할 때의 조회."""
+
+    def test_reads_devices_at_the_same_time(self, tmp_path: Path) -> None:
+        both_started = threading.Barrier(2, timeout=5)
+
+        def device(path: Path) -> str:
+            both_started.wait()
+            return {"a.mp4": "Sony", "b.mp4": "Canon"}[path.name]
+
+        clips = _clips(tmp_path, "a.mp4", "b.mp4")
+        result = sort_videos(clips, SortKey.DEVICE, device_detector=device)
+        assert [clip.path.name for clip in result] == ["b.mp4", "a.mp4"]
+
+    def test_unreadable_clip_sorts_as_unknown(self, tmp_path: Path, fake_tools: Path) -> None:
+        clips = _clips(tmp_path, "a.mp4", "broken.mp4", "c.mp4")
+        result = sort_videos(clips, SortKey.DEVICE)
+        assert [clip.path.name for clip in result] == ["broken.mp4", "a.mp4", "c.mp4"]

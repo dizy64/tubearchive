@@ -274,7 +274,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - 오디오 필드: `audio_codec`, `audio_sample_rate`, `audio_channels` (첫 번째 스트림), `audio_stream_count` (전체 개수)
   - 영상 스트림의 `color_range`를 읽고, 필드가 없으면 `None`으로 유지한다.
   - SAR: `0:1` 또는 미감지 시 `None`으로 정규화
-- `probe_concurrently()`: 여러 파일을 최대 8개씩 동시에 조회하고 입력 순서대로 반환한다. 복사 병합 판정에서 사용한다. 실패하면 입력 순서로 첫 오류를 전파하고, 실패나 Ctrl-C로 끝날 때 실행 중인 ffprobe·exiftool을 종료한다. exiftool은 파일마다 따로 실행한다. 여러 파일을 한 번에 넘기면 한 파일의 오류가 전체 종료 코드를 바꾸고 30초 제한도 묶음 전체에 걸리기 때문이다.
+- `probe_concurrently()`: 여러 파일을 최대 8개씩 동시에 조회하고 입력 순서대로 반환한다. 복사 병합 판정과 기기 이름 정렬에서 사용한다. 실패하면 입력 순서로 첫 오류를 전파하고, 실패나 Ctrl-C로 끝날 때 실행 중인 ffprobe·exiftool을 종료한다. exiftool은 파일마다 따로 실행한다. 여러 파일을 한 번에 넘기면 한 파일의 오류가 전체 종료 코드를 바꾸고 30초 제한도 묶음 전체에 걸리기 때문이다.
 - exiftool을 통한 GPS 좌표 파싱 (ISO6709 / lat-lon 태그 형식 지원)
 - 기기 모델 감지: iPhone/GoPro/DJI는 ffprobe 태그로, Nikon·Canon·Sony 등은 exiftool MakerNote로 추출
 - `get_device_model()`: exiftool로 카메라 기기 모델 추출 (exiftool 미설치 시 경고 1회 후 None 반환)
