@@ -92,6 +92,7 @@ def upload_to_youtube(  # noqa: C901
     from tubearchive.app.cli.main import database_session, safe_input
     from tubearchive.infra.youtube.auth import YouTubeAuthError, get_authenticated_service
     from tubearchive.infra.youtube.playlist import PlaylistError, add_to_playlist
+    from tubearchive.infra.youtube.upload_session import discard_upload_sessions
     from tubearchive.infra.youtube.uploader import (
         YouTubeUploader,
         YouTubeUploadError,
@@ -121,9 +122,11 @@ def upload_to_youtube(  # noqa: C901
             else:
                 response = safe_input("\n계속 업로드하시겠습니까? (y/N): ").lower()
             if response not in ("y", "yes"):
+                discard_upload_sessions(file_path)
                 print("업로드가 취소되었습니다.")
                 return None
         except KeyboardInterrupt:
+            discard_upload_sessions(file_path)
             print("\n업로드가 취소되었습니다.")
             return None
 
@@ -149,6 +152,7 @@ def upload_to_youtube(  # noqa: C901
         print("\n🔐 YouTube 인증이 필요합니다.")
         print("   브라우저에서 Google 계정 인증을 진행합니다...\n")
 
+    uploader: YouTubeUploader | None = None
     try:
         # 인증 (토큰 없으면 자동으로 브라우저 열림)
         service = get_authenticated_service()
@@ -193,6 +197,12 @@ def upload_to_youtube(  # noqa: C901
             privacy=privacy,
             publish_at=publish_at,
             on_progress=on_progress,
+            follow_up={
+                "playlists": playlist_ids,
+                "thumbnail": thumbnail,
+                "subtitle": subtitle_path,
+                "subtitle_language": subtitle_language,
+            },
         )
 
         if thumbnail is not None and not (context and context.cancelled):
@@ -251,6 +261,7 @@ def upload_to_youtube(  # noqa: C901
             except Exception as e:
                 logger.warning(f"Failed to save YouTube ID to DB: {e}")
 
+        uploader.finish()
         return result.video_id
 
     except YouTubeAuthError as e:
@@ -262,6 +273,9 @@ def upload_to_youtube(  # noqa: C901
         logger.error(f"YouTube upload failed: {e}")
         print(f"\n❌ YouTube 업로드 실패: {e}")
         raise
+    finally:
+        if uploader is not None:
+            uploader.close()
 
 
 def _resolve_upload_thumbnail(
@@ -644,6 +658,7 @@ def _upload_after_pipeline(  # noqa: C901
         explicit_thumbnail: --set-thumbnail에서 지정한 썸네일 경로
     """
     from tubearchive.app.cli.main import database_session
+    from tubearchive.infra.youtube.upload_session import discard_upload_sessions
 
     print("\n📤 YouTube 업로드 시작...")
 
@@ -704,6 +719,7 @@ def _upload_after_pipeline(  # noqa: C901
                 )
             answer = context.prompt(f"YouTube에 업로드할까요? (y/N)\n{details}")
             if answer.lower() not in ("y", "yes"):
+                discard_upload_sessions(output_path)
                 raise PipelineCancelledError("업로드를 취소했습니다.")
             context.check_cancelled()
     playlist_ids = resolve_playlist_ids(args.playlist)
