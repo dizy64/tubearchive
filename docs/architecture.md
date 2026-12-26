@@ -66,6 +66,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - 전체 범위(`pc`)나 범위를 확인할 수 없는 입력이 하나라도 있으면 모든 클립을 재인코딩한다. FFmpeg는 프레임의 색 범위 정보를 읽고 `scale`의 `out_range=tv`로 화소값을 변환한다. FFmpeg 6.0에서 해상도와 픽셀 포맷이 그대로인 경우 `-color_range tv`만 지정하면 태그만 바뀔 수 있다.
   - 프레임에도 범위 정보가 없으면 FFmpeg가 YUV 입력을 제한 범위로 해석할 수 있어, 태그 없는 전체 범위 영상의 휘도 변환은 보장되지 않는다. 이때 `in_range=pc`를 강제하면 태그 없는 제한 범위 영상까지 다시 변환하므로 입력 범위를 임의로 지정하지 않는다.
   - 비스킵도 cache 반환 → non-skip 경로에서 ffprobe 재호출 생략
+  - 클립 정보는 `probe_concurrently()`로 동시에 읽는다. 필터나 페이드가 켜져 있으면 읽기 전에 판정이 끝나고, 각 클립은 변환 직전에 하나씩 읽는다.
 - `_run_skip_transcoding()`은 원본 경로를 DB에 `COMPLETED`로 기록하고 복사 병합을 진행한다. 병합이 중단된 뒤 재인코딩이 필요해지면 이 원본 경로는 변환 결과로 재사용하지 않는다.
 - `_apply_post_merge_loudnorm()`: 병합된 영상 전체에 EBU R128 loudnorm 2-pass 적용. AAC 인코딩 전 두 패스의 true peak 목표는 -2.8 dBTP이며 두 번째 패스의 양수 offset만 0으로 제한한다. 이 값은 인코딩 전 목표이며 인코딩 후 피크를 보장하지 않는다. `-c:v copy`로 비디오 stream copy + 오디오만 AAC 재인코딩. 오디오 없음·분석 실패 시 원본 경로 그대로 반환(graceful)
 - `_link_merge_job_to_project()`: 병합 결과를 프로젝트에 연결 (없으면 자동 생성, 날짜 범위 갱신)
@@ -273,6 +274,7 @@ _scan_inputs()  ← 스캔, 필터링, 정렬, 선택적 중복 제외
   - 오디오 필드: `audio_codec`, `audio_sample_rate`, `audio_channels` (첫 번째 스트림), `audio_stream_count` (전체 개수)
   - 영상 스트림의 `color_range`를 읽고, 필드가 없으면 `None`으로 유지한다.
   - SAR: `0:1` 또는 미감지 시 `None`으로 정규화
+- `probe_concurrently()`: 여러 파일을 최대 8개씩 동시에 조회하고 입력 순서대로 반환한다. 복사 병합 판정에서 사용한다. 실패하면 입력 순서로 첫 오류를 전파하고, 실패나 Ctrl-C로 끝날 때 실행 중인 ffprobe·exiftool을 종료한다. exiftool은 파일마다 따로 실행한다. 여러 파일을 한 번에 넘기면 한 파일의 오류가 전체 종료 코드를 바꾸고 30초 제한도 묶음 전체에 걸리기 때문이다.
 - exiftool을 통한 GPS 좌표 파싱 (ISO6709 / lat-lon 태그 형식 지원)
 - 기기 모델 감지: iPhone/GoPro/DJI는 ffprobe 태그로, Nikon·Canon·Sony 등은 exiftool MakerNote로 추출
 - `get_device_model()`: exiftool로 카메라 기기 모델 추출 (exiftool 미설치 시 경고 1회 후 None 반환)
