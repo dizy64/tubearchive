@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -240,7 +241,11 @@ class TestExiftool:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         (fake_tools / "exiftool").unlink()
-        monkeypatch.setenv("PATH", f"{fake_tools}{os.pathsep}/bin{os.pathsep}/usr/bin")
+        # /usr/bin에 exiftool이 설치된 환경에서도 찾지 못하도록 가짜 ffprobe가 쓰는 cat만 남긴다.
+        cat = shutil.which("cat")
+        assert cat is not None
+        (fake_tools / "cat").symlink_to(cat)
+        monkeypatch.setenv("PATH", str(fake_tools))
         monkeypatch.setattr(detector, "_exiftool_missing_warned", False)
 
         class SlowHandler(logging.Handler):
