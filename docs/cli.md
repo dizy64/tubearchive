@@ -1176,11 +1176,12 @@ tubearchive --auto-portrait --portrait-background black ~/Videos/
 
 회전 정보가 있는 영상은 회전 후 화면 비율로 세로 여부를 판단합니다. 방향 판정이나 전경 크기가 달라진 클립은 작업을 재개할 때 다시 변환합니다.
 
-기본 블러 필터의 구성은 다음과 같습니다.
+기본 블러 필터의 구성은 다음과 같습니다. 배경은 가로·세로를 4분의 1로 줄여 흐리게 한 뒤 다시 키우고, 가운데 영상은 원본에서 바로 출력 크기로 맞춥니다.
 
 ```bash
 [0:v]split=2[bg][fg];
-[bg]scale=3840:2160:force_original_aspect_ratio=increase,crop=3840:2160,boxblur=20:1[bg_blur];
+[bg]scale=960:540:force_original_aspect_ratio=increase,crop=960:540,
+format=yuv420p|yuv420p10le,boxblur=5:1,scale=3840:2160,setsar=sar[bg_blur];
 [fg]scale=<width>:<height>[fg_scaled];
 [bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2,
 fade=t=in:st=0:d=0.5,fade=t=out:st=<end>:d=0.5[v_out]
