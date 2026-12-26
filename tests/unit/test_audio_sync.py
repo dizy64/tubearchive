@@ -375,7 +375,7 @@ def test_timestamp_long_external_audio_allows_video_without_camera_audio() -> No
 @pytest.mark.parametrize(
     ("timestamps", "reported"),
     [
-        ({"a.mp4": datetime(2026, 1, 1), "b.mp4": None}, ["b.mp4"]),
+        ({"a.mp4": None, "b.mp4": datetime(2026, 1, 1), "c.mp4": None}, ["a.mp4", "c.mp4"]),
         (
             {
                 "a.mp4": datetime(2026, 1, 1),

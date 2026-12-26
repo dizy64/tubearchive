@@ -108,14 +108,17 @@ def analyze_long_external_audio(
     logger.info("Analyzing long external audio: %s", external_audio_path)
 
     reference_timestamps: dict[Path, datetime] = {}
+    missing: list[str] = []
     for video_file in video_files:
         ts = get_video_creation_time(video_file.path)
         if ts is None:
-            raise AudioSyncError(
-                f"creation_time 태그를 읽지 못했습니다: {video_file.path.name}\n"
-                f"{_RECORDERSYNC_HINT}"
-            )
-        reference_timestamps[video_file.path] = ts
+            missing.append(video_file.path.name)
+        else:
+            reference_timestamps[video_file.path] = ts
+    if missing:
+        raise AudioSyncError(
+            f"creation_time 태그를 읽지 못했습니다: {', '.join(missing)}\n{_RECORDERSYNC_HINT}"
+        )
 
     # 매핑 함수가 시간순으로 정렬하므로 입력 순서는 상관없지만, 같은 시각은 구분할 수 없다.
     counts = Counter(reference_timestamps.values())
