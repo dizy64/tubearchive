@@ -164,6 +164,23 @@ def _input_state(path: Path) -> tuple[str, float | None, int, int, int, int] | N
     )
 
 
+@contextmanager
+def _set_aside(software_result: Path | None) -> Iterator[Path | None]:
+    """하드웨어로 다시 변환하는 동안 소프트웨어 변환본을 옮겨 두고, 되돌리지 않았으면 지운다.
+
+    인코더가 달라도 임시 파일명이 같으므로 옮겨 두지 않으면 덮어쓴다. 옮긴 파일은 작업 기록에
+    없어 중단되거나 실패했을 때도 여기서 지워야 한다.
+    """
+    if software_result is None or not software_result.exists():
+        yield None
+        return
+    aside = software_result.replace(software_result.with_suffix(".software.mp4"))
+    try:
+        yield aside
+    finally:
+        aside.unlink(missing_ok=True)
+
+
 class Transcoder:
     """영상 파일을 HEVC 10-bit SDR로 트랜스코딩하는 엔진.
 
@@ -787,12 +804,11 @@ class Transcoder:
                 if stabilize
                 else nullcontext("")
             )
-            # 인코더가 달라도 임시 파일명이 같으므로 옮겨 두지 않으면 다시 변환할 때 덮어쓴다.
-            software_result = output_path.with_suffix(".software.mp4")
-            if software_job and output_path.exists():
-                output_path.replace(software_result)
             # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
-            with stabilization as transform:
+            with (
+                _set_aside(output_path if software_job else None) as software_result,
+                stabilization as transform,
+            ):
                 if require_edits and stabilize and not transform:
                     raise ValueError("영상 안정화 분석에 실패했습니다.")
                 if transform:
@@ -846,7 +862,7 @@ class Transcoder:
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
                                 profile = get_fallback_profile(codec)
-                                if software_job and software_result.exists():
+                                if software_job and software_result:
                                     software_result.replace(output_path)
                                     # 효과를 뺐는지는 이 변환본을 만든 작업의 기록을 따른다.
                                     recorded = software_job.temp_file_state or ""
@@ -858,7 +874,6 @@ class Transcoder:
                                 continue
                         raise
                     break
-            software_result.unlink(missing_ok=True)
 
             # 조각 단위 MP4는 중간에서 끊겨도 정상 EOF처럼 디코딩될 수 있다.
             if video_file.path.stat().st_size != video_file.size_bytes:
