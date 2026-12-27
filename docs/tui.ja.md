@@ -47,5 +47,5 @@ Pipeline タブの外部音声パネルから、音声ファイルや候補フ�
 | ボタン | 適用オプション | 用途 |
 |--------|----------------|------|
 | 単一ファイル | `--external-audio ... --external-audio-scope single` | 1つの動画に1つの外部音声を適用 |
-| 長時間録音 | `--external-audio ... --external-audio-scope long` | 1つの長時間録音から複数クリップの区間を自動照合 |
+| 長時間録音 | `--external-audio ... --external-audio-scope long` | 1つの長時間録音から撮影時刻でクリップごとの区間を選択 |
 | 候補フォルダ | `--external-audio-dir ...` | 長さとファイル時刻をもとに候補を自動選択 |

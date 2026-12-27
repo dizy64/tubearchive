@@ -97,7 +97,7 @@ tubearchive --sort name -o Trip.mp4 ./synced
 | 하고 싶은 일 | 사용 방법 |
 | --- | --- |
 | 중복 영상 찾기 | [`--check-duplicates`](docs/cli.md#중복-영상-확인과-제외)로 후보를 먼저 확인합니다. |
-| 별도 녹음 맞추기 | [`--external-audio`](docs/cli.md#오디오-처리)로 외부 녹음 파일을 지정합니다. 여러 클립에 걸친 긴 녹음 하나를 맞출 때는 `--external-audio-scope long`을 함께 지정합니다. |
+| 별도 녹음 맞추기 | [`--external-audio`](docs/cli.md#오디오-처리)로 외부 녹음 파일을 지정합니다. 여러 클립에 걸친 긴 녹음 하나는 `--external-audio-scope long`을 함께 지정하면 촬영 시각으로 맞춥니다. |
 | 중단한 작업 이어가기 | [같은 명령을 다시 실행](docs/cli.md#resume-재시작)하면 재사용 조건을 충족하는 변환본은 그대로 씁니다. 변환 도중 멈춘 클립은 처음부터 다시 처리합니다. |
 | 자주 쓰는 옵션 저장하기 | `tubearchive --init-config`로 설정 파일을 생성한 뒤 [프리셋](docs/cli.md#cli-프리셋)을 등록해 둡니다. |
 | YouTube에 올리기 | [인증 설정](docs/cli.md#youtube-업로드)을 마치고 공개 범위를 확인한 뒤 `--upload-only`로 완성본을 올립니다. |

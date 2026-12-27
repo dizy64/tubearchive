@@ -415,8 +415,6 @@ def _prepare_video_assembly(
             external_audio_segments = analyze_long_external_audio(
                 main_video_files,
                 validated_args.external_audio_path,
-                validated_args.external_audio_min_confidence,
-                use_clap_sync=validated_args.sync_audio_clap,
                 wav_start_offset_seconds=validated_args.external_audio_wav_offset,
             )
         elif validated_args.external_audio_dir:
