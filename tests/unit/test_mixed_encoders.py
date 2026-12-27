@@ -174,6 +174,20 @@ def test_failed_conversion_stops_before_merging(shoot: Shoot) -> None:
     assert not (shoot.root / "out.mp4").exists()
 
 
+def test_interrupted_hardware_retry_leaves_no_untracked_file(shoot: Shoot) -> None:
+    """옮겨 둔 소프트웨어 변환본은 작업 기록에 없어 남으면 다음 실행에서도 지워지지 않는다."""
+
+    def fails(clip: str, encoder: str) -> bool:
+        if shoot.encodes.count(("b", HARDWARE)) == 2:
+            raise KeyboardInterrupt
+        return (clip, encoder) == ("b", HARDWARE)
+
+    shoot.fails = fails
+    with pytest.raises(KeyboardInterrupt):
+        shoot.run()
+    assert list((shoot.root / "run1").glob("*.software.mp4")) == []
+
+
 def test_software_results_are_reused_by_the_next_run(shoot: Shoot) -> None:
     """소프트웨어로 맞춘 변환본도 요청한 설정대로 만든 결과이므로 다시 쓴다."""
     shoot.fails = lambda clip, encoder: (clip, encoder) == ("b", HARDWARE)
