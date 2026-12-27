@@ -6,6 +6,7 @@ import inspect
 import os
 import shutil
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime
@@ -143,6 +144,19 @@ def test_only_the_changed_clip_is_encoded_again(shoot: Shoot) -> None:
     second.write_bytes(b"edited")
     assert shoot.run(keep_temp=True, fade_duration=0.0) == 1
     assert shoot.merged_inputs[0] == first_result
+
+
+def test_encoders_of_kept_results_are_read_at_the_same_time(shoot: Shoot) -> None:
+    shoot.clip.with_name("b.mp4").write_bytes(b"second")
+    shoot.run(keep_temp=True)
+    both_started = threading.Barrier(2, timeout=5)
+
+    def read(_path: Path) -> str:
+        both_started.wait()
+        return "same"
+
+    shoot.video_encoder.side_effect = read
+    assert shoot.run(keep_temp=True) == 0
 
 
 def test_leftover_of_a_run_without_the_option_is_not_reused(shoot: Shoot) -> None:
