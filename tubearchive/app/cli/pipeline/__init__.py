@@ -72,7 +72,11 @@ from tubearchive.app.cli.progress import pause_cli_progress
 from tubearchive.app.cli.validators import PresetError, ValidatedArgs, direct_upload_if_single
 from tubearchive.config import HooksConfig
 from tubearchive.domain.media.audio_sync import ExternalAudioSegment
-from tubearchive.domain.media.detector import detect_metadata, probe_video_encoder
+from tubearchive.domain.media.detector import (
+    detect_metadata,
+    probe_concurrently,
+    probe_video_encoder,
+)
 from tubearchive.domain.media.grouper import (
     FileSequenceGroup,
     compute_fade_map,
@@ -692,7 +696,7 @@ def _find_incompatible_reuse(results: list[TranscodeResult], temp_dir: Path) -> 
     reused = [i for i, result in enumerate(results) if temp_dir not in result.output_path.parents]
     if len(results) < 2 or not reused:
         return []
-    encoders = {probe_video_encoder(result.output_path) for result in results}
+    encoders = set(probe_concurrently(probe_video_encoder, [r.output_path for r in results]))
     return reused if len(encoders) > 1 or None in encoders else []
 
 
