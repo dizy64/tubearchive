@@ -1231,12 +1231,10 @@ class TestTranscoderFallback:
             ("replace", False, None, 1, False),
             ("mix", True, None, 1, False),
             ("mix", True, None, 2, True),
-            ("replace", False, "envelope", 1, True),
-            ("replace", False, "transient", 1, True),
             ("replace", False, "bext+correlation", 1, True),
             ("replace", False, "bext", 1, False),
             ("replace", False, "timestamp", 1, False),
-            ("mix", False, "envelope", 1, False),
+            ("mix", False, "bext+correlation", 1, False),
         ],
     )
     def test_resume_rechecks_camera_audio_start(

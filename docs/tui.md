@@ -83,7 +83,7 @@ Pipeline 탭은 스캔, 변환, 병합, 업로드를 별도로 표시합니다. 
 
 ## YouTube 전송 방식
 
-기본값은 단일 요청(`single`)입니다. 청크 단위로 보내려면 `TUBEARCHIVE_UPLOAD_CHUNK_MB=512 tubearchive tui`로 시작하거나 설정 파일의 `[youtube]` 아래에 `upload_chunk_mb = 512`를 지정하세요. 청크 크기는 MiB 단위로 1 이상의 정수를 지정할 수 있습니다. 단일 요청 진행률은 파일을 읽은 위치 기준이고, 영상 ID를 받은 뒤에만 완료로 표시합니다. YouTube 탭의 업로드 로그에서 전송 방식과 소요 시간, 평균 Mbps를 확인할 수 있습니다.
+기본값은 단일 요청(`single`)입니다. 청크 단위로 보내려면 `TUBEARCHIVE_UPLOAD_CHUNK_MB=512 tubearchive tui`로 시작하거나 설정 파일의 `[youtube]` 아래에 `upload_chunk_mb = 512`를 지정하세요. 청크 크기는 MiB 단위로 1 이상의 정수를 지정할 수 있습니다. 단일 요청 진행률은 파일을 읽은 위치 기준이고, 영상 ID를 받은 뒤에만 완료로 표시합니다. YouTube 탭의 업로드 로그에서 전송 방식과 소요 시간, 평균 Mbps를 확인할 수 있습니다. 전송 도중 앱이 종료됐다면 같은 파일을 같은 설정으로 다시 올리세요. [남은 부분만 전송합니다](cli.md#중단된-업로드-이어-보내기).
 
 ## 단축키
 
@@ -105,6 +105,6 @@ Pipeline 탭의 외부 오디오 패널에서 오디오 파일이나 후보 폴�
 | 버튼 | 적용 옵션 | 용도 |
 |------|-----------|------|
 | 단일 파일 | `--external-audio ... --external-audio-scope single` | 영상 1개에 외부 오디오 파일 1개 적용 |
-| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 녹음에서 여러 클립의 구간 자동 매칭 |
+| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 녹음에서 촬영 시각으로 클립별 구간 선택 |
 | 후보 폴더 | `--external-audio-dir ...` | 폴더 안의 오디오 파일 중 길이/시각 기반 후보 자동 선택 |
 | 긴 녹음 폴더 | `--external-audio-dir ... --external-audio-scope long` | 여러 WAV에서 클립별 구간 매칭, **사전 분석** 사용 가능 |

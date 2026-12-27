@@ -23,7 +23,7 @@
 기능이 바뀌는 변경은 다음 순서로 릴리스한다.
 
 1. 최신 `main`에서 한 주기 동안 공유할 `release/next`를 만든다. 진행 중인 브랜치가 있으면 이어서 쓴다. 기능 작업 브랜치는 여기서 분기하고 개별 PR의 대상도 `release/next`로 지정한다. 각 PR의 최종 CI·자동 리뷰와 미해결 의견을 확인한 뒤 병합한다. 개별 작업에서는 프로젝트 버전을 올리거나 태그를 만들지 않는다.
-2. 포함할 작업을 모두 병합한 뒤 `main`의 최신 변경을 반영하고 함께 검증한다. GitHub Actions의 [Release](.github/workflows/release.yml)는 항상 `main`에서 수동 실행한다. `preview`로 직전 태그 이후의 변경과 다음 버전을 확인한다. 호환성을 깨는 변경은 major, 호환되는 기능 추가는 minor, 수정은 patch로 정하고 한 묶음에서 가장 큰 변경을 기준으로 삼는다.
+2. 포함할 작업을 모두 병합한 뒤 `main`의 최신 변경을 반영하고 함께 검증한다. GitHub Actions의 [Release](.github/workflows/release.yml)는 항상 `main`에서 수동 실행한다. `preview`로 직전 태그 이후의 변경과 다음 버전을 확인한다. 호환되는 기능 추가는 minor, 수정은 patch로 정하고 한 묶음에서 가장 큰 변경을 기준으로 삼는다. 호환성을 깨는 변경은 1.0.0 전까지는 minor, 그 뒤에는 major로 올리고 릴리스 노트의 **업데이트 시 참고 사항**에 필요한 조치를 적는다.
 3. 아래 기준으로 `docs/releases/vX.Y.Z.md`를 작성해 `release/next`에 포함한다. 같은 증가 단위와 확인한 버전으로 `prepare`를 한 번 실행한다. `pyproject.toml`, `tubearchive/__init__.py`, `uv.lock`의 프로젝트 버전만 함께 바뀌었는지 확인한다. 검증 중 수정이 생기면 같은 버전에서 고치고 재검증한다.
 4. `release/next`에서 `main`으로 릴리스 PR 하나를 연다. 포함된 PR·종료할 이슈·통합 검증 결과·릴리스 노트를 연결한다. 최종 CI와 자동 리뷰를 통과하고 미해결 의견이 없을 때 병합한다.
 5. 병합한 `main` 커밋의 CI 성공을 확인하고 게시 승인을 받은 범위에서 `publish`를 실행한다. 게시가 끝날 때까지 `main`에 다른 변경을 넣지 않는다. `vX.Y.Z` 태그가 해당 커밋을 가리키고 GitHub 릴리스 본문이 검토한 노트와 일치하는지 확인한다. 다음 주기는 최신 `main`에서 시작한다.
@@ -84,8 +84,8 @@ E2E의 libx265 폴백은 4K 필터를 모두 실행한 뒤 640x360으로 줄여 
 - FFmpeg 분석 출력(`loudnorm`, `silencedetect` 등)은 `float()` 변환 후 **유한성(`math.isfinite`) 및 범위 검증** 필수
 - 새 기기 지원 추가 시 `ffprobe -show_streams`로 스트림 구성을 먼저 확인할 것
 - **트랜스코딩 스킵 안전 조건**: LUT/vidstab/denoise/template intro·outro/HDR/portrait/VFR/다중오디오 중 하나라도 활성이면 반드시 스킵 차단 (`_can_skip_transcoding` early-exit 목록 참고)
-- 외부 오디오 자동 싱크는 “음역대가 비슷함”만으로 확정하지 않는다. 음역대/스펙트럼은 후보 점수로만 쓰고, 최종 offset은 clap/tone transient 또는 시간축 envelope correlation으로 검증한다.
-- 긴 외부 녹음 구간 매칭은 `--external-audio-scope long`에서 사전 분석으로 수행한다. 각 클립에 카메라 내장 오디오가 없으면 envelope 매칭을 할 수 없으므로 실패시킨다.
+- 외부 오디오 자동 싱크는 “음역대가 비슷함”만으로 확정하지 않는다. 음역대/스펙트럼은 후보 점수로만 쓰고, 최종 offset은 clap/tone transient 또는 시간축 파형 상관으로 검증한다.
+- 긴 외부 녹음의 구간은 `--external-audio-scope long`에서 촬영 시각으로 정한다. 촬영 시각이 없거나 겹치면 소리로 추측하지 않고 실패시키며, 소리로 구간을 찾는 작업은 RecorderSync에 맡긴다.
 - `external_audio_mode=mix`는 카메라 오디오가 있어야 의미가 있다. 오디오 없는 영상에서는 replace와 동일하게 외부 오디오만 사용하는 경로를 유지한다.
 
 ### FFmpeg 필터 검증

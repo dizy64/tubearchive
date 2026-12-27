@@ -93,7 +93,7 @@ class AudioBrowserPane(Widget):
                 yield Button("긴 녹음 폴더", id="audio-use-long-dir", variant="default")
                 yield Button("후보 폴더", id="audio-use-dir", variant="default")
             yield Label(
-                "단일 파일=영상 1개, 긴 녹음=여러 클립 자동 구간 매칭, "
+                "단일 파일=영상 1개, 긴 녹음=촬영 시각으로 클립별 구간 선택, "
                 "긴 녹음 폴더=2GB 분할 WAV 세션, 후보 폴더=자동 선택",
                 id="audio-browser-hint",
             )

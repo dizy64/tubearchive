@@ -62,7 +62,7 @@ def test_run_pipeline_notifier_called_on_merge(tmp_path: Path) -> None:
         merger.return_value.merge.return_value = merged
         assert pipeline.run_pipeline(args, context=ctx) == merged
 
-    mark_merged.assert_called_once_with([(93, result.output_path)])
+    mark_merged.assert_called_once_with([(93, result.output_path)], kept=True)
     assert ctx.merge_job_id == 41
     assert [(e.stage, e.status) for e in stages] == [
         ("scan", "running"),
@@ -95,7 +95,7 @@ def test_merged_jobs_warn_only_for_missing_ids(
     with patch.object(pipeline, "_mark_transcoding_jobs_merged") as mark_merged:
         pipeline._record_merged_jobs(results, [], None)
 
-    mark_merged.assert_called_once_with([(93, result.output_path)])
+    mark_merged.assert_called_once_with([(93, result.output_path)], kept=False)
     messages = [msg for msg in caplog.messages if "missing job_id" in msg]
     if missing_job:
         assert len(messages) == 1 and "video_id=42" in messages[0]
@@ -122,7 +122,7 @@ def test_changed_source_does_not_publish_stale_fingerprint(tmp_path: Path) -> No
         pytest.raises(FileNotFoundError),
     ):
         pipeline._record_merged_jobs([result], [(result, video)], scan)
-    mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={})
+    mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints={}, kept=False)
 
 
 @pytest.mark.parametrize("source_type", ["file", "directory"])

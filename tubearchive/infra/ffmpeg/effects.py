@@ -65,8 +65,10 @@ LOUDNORM_TARGET_LRA = 11.0
 # 기본 보정 기준(100ms)보다 짧은 AAC 한 패킷의 간격도 보존한다.
 _LOUDNORM_INPUT = "aresample=async=1:min_hard_comp=0.001"
 
-# 세로 영상 배경 블러 반경
+# 세로 영상 배경 블러 반경 (출력 크기 기준 픽셀)
 PORTRAIT_BLUR_RADIUS = 20
+# 배경은 반경이 이 값에 가까워지는 크기로 줄여서 흐리게 한다. 더 줄이면 정수 반경의 오차가 커진다.
+_REDUCED_BLUR_RADIUS = 5
 
 # 타임랩스 배속 범위
 TIMELAPSE_MIN_SPEED = 2
@@ -266,7 +268,7 @@ def create_portrait_layout_filter(
         source_height: 원본 영상 높이
         target_width: 타겟 너비 (기본: 3840)
         target_height: 타겟 높이 (기본: 2160)
-        blur_radius: 배경 블러 반경 (기본: 20)
+        blur_radius: 출력 크기 기준 배경 블러 반경 (기본: 20)
 
     Returns:
         FFmpeg filter_complex 문자열
@@ -760,10 +762,17 @@ def _portrait_layout(
     fg_width = int(source_width * (target_height / source_height))
     # 단독 레이아웃 API는 입력 범위를 유지하고 표준화 체인에서는 양쪽을 변환한다.
     out_range = ":out_range=tv" if limited_range else ""
+    # 흐린 배경에는 세부가 남지 않으므로 작은 크기에서 흐리게 한 뒤 키워 처리할 화소를 줄인다.
+    shrink = max(1, blur_radius // _REDUCED_BLUR_RADIUS)
+    width, height = target_width // shrink, target_height // shrink
+    # 화이트밸런스를 거친 RGB 입력도 색을 4:2:0에서 흐리게 해야 색 번짐의 세기가 유지된다.
+    # setsar는 크기를 정수로 맞출 때 생긴 화소 비율 오차(5121:5120 등)를 가까운 단순 비율로 고친다.
     return (
         "split=2[bg][fg];"
-        f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase{out_range},"
-        f"crop={target_width}:{target_height},boxblur={blur_radius}:1[bg_blur];"
+        f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase{out_range},"
+        f"crop={width}:{height},format=yuv420p|yuv420p10le,"
+        f"boxblur={round(blur_radius / shrink)}:1,"
+        f"scale={target_width}:{target_height},setsar=sar[bg_blur];"
         f"[fg]scale={fg_width}:{target_height}{out_range}[fg_scaled];"
         "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2"
     )
@@ -824,7 +833,7 @@ def create_combined_filter(
         fade_duration: 페이드 기본 지속 시간 (기본: 0.5초)
         fade_in_duration: Fade In 지속 시간 (None이면 fade_duration 사용)
         fade_out_duration: Fade Out 지속 시간 (None이면 fade_duration 사용)
-        blur_radius: 배경 블러 반경 (기본: 20)
+        blur_radius: 출력 크기 기준 배경 블러 반경 (기본: 20)
         color_transfer: 소스 영상의 color_transfer (HDR 변환 판단용)
         stabilize_filter: vidstabtransform 필터 문자열 (빈 문자열이면 미적용)
         denoise: 오디오 노이즈 제거 활성화 여부

@@ -93,12 +93,14 @@ def cmd_reset_build(path_arg: str) -> None:
 def cmd_reset_upload(path_arg: str) -> None:
     """``--reset-upload`` 옵션 처리."""
     from tubearchive.app.cli.main import _interactive_select, database_session
+    from tubearchive.infra.youtube.upload_session import discard_upload_sessions
 
     with database_session() as conn:
         repo = MergeJobRepository(conn)
 
         if path_arg:
             target_path = Path(path_arg).resolve()
+            discard_upload_sessions(target_path)
             merge_job = repo.get_by_output_path(target_path)
             if merge_job and merge_job.youtube_id:
                 if merge_job.id is not None:
@@ -133,6 +135,7 @@ def cmd_reset_upload(path_arg: str) -> None:
                 return
 
             job = jobs[idx]
+            discard_upload_sessions(job.output_path)
             if job.id is not None:
                 repo.clear_youtube_id(job.id)
             print(f"\n✅ 업로드 기록 초기화됨: {job.title or job.output_path}")

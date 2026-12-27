@@ -97,7 +97,7 @@ For partial matches or a blend of camera and recorder audio, see [RecorderSync m
 | Goal | How to do it |
 | --- | --- |
 | Find duplicates | Run `tubearchive --check-duplicates ~/Videos/Trip/` to review duplicate candidates. |
-| Sync a separate recording | Pass the audio file with `--external-audio`. Add `--external-audio-scope long` when a single recording spans multiple clips. |
+| Sync a separate recording | Pass the audio file with `--external-audio`. Add `--external-audio-scope long` to align one recording across multiple clips by capture time. |
 | Resume a job | Run the same command again. TubeArchive reuses eligible completed clips and restarts any interrupted clip from its first frame. |
 | Save settings | Run `tubearchive --init-config` to generate `~/.tubearchive/config.toml`, define a preset in that file, then select it with `--preset NAME`. |
 | Upload to YouTube | Run `tubearchive --setup-youtube` for setup instructions, then check the visibility setting before uploading your finished file with `--upload-only`. |

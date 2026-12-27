@@ -206,7 +206,7 @@ def create_parser() -> CLIArgumentParser:
     parser.add_argument(
         "--keep-temp",
         action="store_true",
-        help="임시 파일 보존 (디버깅용)",
+        help="임시 파일을 보존하고 다음 실행에서 변환본 재사용",
     )
 
     parser.add_argument(
@@ -422,7 +422,7 @@ def create_parser() -> CLIArgumentParser:
         default="single",
         help=(
             "외부 오디오 적용 범위 "
-            "(single: 영상 1개, long: 긴 녹음에서 클립별 구간 자동 매칭; 카메라 오디오 필요)"
+            "(single: 영상 1개, long: 긴 녹음에서 촬영 시각으로 클립별 구간 선택)"
         ),
     )
 
@@ -467,7 +467,7 @@ def create_parser() -> CLIArgumentParser:
         type=float,
         default=0.6,
         metavar="0.0-1.0",
-        help="clap sync/long segment 자동 보정 최소 신뢰도 (기본: 0.6)",
+        help="clap sync 자동 보정 최소 신뢰도 (기본: 0.6)",
     )
 
     parser.add_argument(
