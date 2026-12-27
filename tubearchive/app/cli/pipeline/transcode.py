@@ -110,6 +110,7 @@ class TranscodeOptions:
     watermark_alpha: float = 0.85
     require_edits: bool = dataclasses.field(default=False, kw_only=True)
     software_only: bool = dataclasses.field(default=False, kw_only=True)
+    keep_software_result: bool = dataclasses.field(default=False, kw_only=True)
     no_resume: bool = False
     codec: str = "hevc"
     template_paths: frozenset[Path] = frozenset()
@@ -315,6 +316,7 @@ def _transcode_single(
             target_height=3840 if opts.vertical_output else 2160,
             require_edits=opts.require_edits,
             software_only=opts.software_only,
+            keep_software_result=opts.keep_software_result,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,

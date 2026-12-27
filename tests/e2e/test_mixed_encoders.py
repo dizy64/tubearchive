@@ -80,7 +80,7 @@ def encoders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Encoders:
     [
         (0, []),
         (1, [("b", "hardware")]),
-        (2, [("b", "hardware"), ("b", "software"), ("a", "software")]),
+        (2, [("b", "hardware"), ("a", "software")]),
     ],
 )
 def test_result_is_decodable_when_one_clip_changes_encoder(

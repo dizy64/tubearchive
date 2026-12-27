@@ -447,6 +447,7 @@ NOT_SETTINGS = {
     "progress_info_callback",
     "require_edits",
     "software_only",
+    "keep_software_result",
     "external_audio_match_window",
     "external_audio_method",
 }

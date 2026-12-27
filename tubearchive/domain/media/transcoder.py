@@ -407,6 +407,7 @@ class Transcoder:
         external_audio_method: str | None = None,
         require_edits: bool = False,
         software_only: bool = False,
+        keep_software_result: bool = False,
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
         """
         단일 영상 트랜스코딩.
@@ -416,6 +417,8 @@ class Transcoder:
             codec: 출력 영상 코덱
             require_edits: 편집을 적용할 수 없을 때 해당 효과를 생략하지 않고 중단
             software_only: 하드웨어 인코더를 시도하지 않고 소프트웨어 인코더만 사용
+            keep_software_result: 같은 설정으로 만든 소프트웨어 변환본이 있을 때 하드웨어로 다시
+                변환하고, 실패하면 그 변환본을 그대로 사용
             target_width: 타겟 너비
             target_height: 타겟 높이
             fade_duration: 페이드 기본 지속 시간
@@ -781,6 +784,10 @@ class Transcoder:
                 if stabilize
                 else nullcontext("")
             )
+            # 인코더가 달라도 임시 파일명이 같으므로 옮겨 두지 않으면 다시 변환할 때 덮어쓴다.
+            software_result = output_path.with_suffix(".software.mp4")
+            if keep_software_result and output_path.exists():
+                output_path.replace(software_result)
             # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
             with stabilization as transform:
                 if require_edits and stabilize and not transform:
@@ -836,12 +843,16 @@ class Transcoder:
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
                                 profile = get_fallback_profile(codec)
+                                if software_result.exists():
+                                    software_result.replace(output_path)
+                                    break
                                 logger.warning(
                                     "VideoToolbox failed, retrying with %s", profile.video_codec
                                 )
                                 continue
                         raise
                     break
+            software_result.unlink(missing_ok=True)
 
             # 조각 단위 MP4는 중간에서 끊겨도 정상 EOF처럼 디코딩될 수 있다.
             if video_file.path.stat().st_size != video_file.size_bytes:

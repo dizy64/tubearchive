@@ -677,8 +677,15 @@ def _run_transcoding(
 
     results = transcode(assembly.video_files, transcode_opts)
 
-    def transcode_again(indices: list[int], *, software_only: bool = False) -> None:
-        opts = replace(transcode_opts, no_resume=True, software_only=software_only)
+    def transcode_again(
+        indices: list[int], *, software_only: bool = False, keep_software_result: bool = False
+    ) -> None:
+        opts = replace(
+            transcode_opts,
+            no_resume=True,
+            software_only=software_only,
+            keep_software_result=keep_software_result,
+        )
         encoded = transcode([assembly.video_files[i] for i in indices], opts)
         for i, result in zip(indices, encoded, strict=True):
             results[i] = result
@@ -698,9 +705,9 @@ def _unify_encoders(
 ) -> None:
     """이번에 변환한 클립 중 일부만 소프트웨어 인코더로 바뀌었으면 하나로 맞춘다.
 
-    일시적인 실패라면 그 클립만 하드웨어로 다시 변환하는 편이 훨씬 빠르다. 또 실패하면 하드웨어로
-    변환한 클립을 소프트웨어로 다시 변환한다. FFmpeg는 H.264를 이어 붙일 때만 클립마다 디코딩
-    설정을 넣어 주므로 H.264는 섞여도 된다.
+    일시적인 실패라면 그 클립만 하드웨어로 다시 변환하는 편이 훨씬 빠르다. 또 실패하면 그 클립은
+    이미 만든 소프트웨어 변환본을 쓰고, 하드웨어로 변환한 클립을 소프트웨어로 다시 변환한다.
+    FFmpeg는 H.264를 이어 붙일 때만 클립마다 디코딩 설정을 넣어 주므로 H.264는 섞여도 된다.
     """
     software = get_fallback_profile(codec).video_codec
     for software_only in (False, True):
@@ -713,7 +720,9 @@ def _unify_encoders(
         else:
             message = "인코더가 달라 그대로 합칠 수 없으므로 클립 %d개를 다시 변환합니다."
         logger.warning(message, len(indices))
-        transcode_again(indices, software_only=software_only)
+        transcode_again(
+            indices, software_only=software_only, keep_software_result=not software_only
+        )
 
 
 def _find_incompatible_reuse(results: list[TranscodeResult], temp_dir: Path) -> list[int]:

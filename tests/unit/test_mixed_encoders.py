@@ -143,11 +143,10 @@ def test_repeated_hardware_failure_moves_every_clip_to_software(
     shoot.fails = lambda clip, encoder: encoder == HARDWARE and clip in broken
     encodes = shoot.run(parallel=parallel)
     assert shoot.merged == _merged(SOFTWARE)
-    # 정상인 클립은 하드웨어와 소프트웨어로 한 번씩, 실패한 클립은 재시도까지 두 번씩만 변환한다.
+    # 느린 소프트웨어 변환은 모든 클립에 한 번씩만 하고, 하드웨어는 실패한 클립만 다시 시도한다.
     for clip in "abc":
-        attempts = 2 if clip in broken else 1
-        assert encodes.count((clip, HARDWARE)) == attempts
-        assert encodes.count((clip, SOFTWARE)) == attempts
+        assert encodes.count((clip, HARDWARE)) == (2 if clip in broken else 1)
+        assert encodes.count((clip, SOFTWARE)) == 1
 
 
 @pytest.mark.parametrize("available", [True, False])
