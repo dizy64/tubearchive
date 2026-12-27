@@ -148,6 +148,46 @@ class TestDetector:
 
         assert metadata.color_range == color_range
 
+    def test_decoder_config_ignores_encoder_notes(
+        self, sample_ffprobe_output: dict, tmp_path: Path
+    ) -> None:
+        """화면 해석에 필요한 VPS·SPS·PPS만 비교한다. x265는 옵션을 적은 SEI도 함께 남긴다."""
+
+        def config(*units: tuple[int, bytes], codec: str = "hevc") -> str | None:
+            data = b"\x01" + bytes(21) + bytes([len(units)])
+            for kind, unit in units:
+                data += bytes([0x80 | kind, 0, 1]) + len(unit).to_bytes(2) + unit
+            return detect(codec, data)
+
+        def detect(codec: str, data: bytes) -> str | None:
+            # ffprobe -show_data의 출력 형식
+            rows = [data[i : i + 16] for i in range(0, len(data), 16)]
+            stream = sample_ffprobe_output["streams"][0] | {
+                "codec_name": codec,
+                "extradata": "\n"
+                + "".join(
+                    f"{i * 16:08x}: {row.hex(' ', -2):<40}{'.' * len(row)}\n"
+                    for i, row in enumerate(rows)
+                ),
+            }
+            probed = sample_ffprobe_output | {"streams": [stream]}
+            with patch("tubearchive.domain.media.detector._run_ffprobe", return_value=probed):
+                return detect_metadata(tmp_path / "clip.mp4").decoder_config
+
+        sets = (32, b"video"), (33, b"sequence set"), (34, b"picture")
+        expected = config(*sets, (39, b"crf=20"))
+        assert expected is not None
+        assert config(*sets, (39, b"crf=30, and more")) == config(*sets) == expected
+        for index, (kind, unit) in enumerate(sets):
+            changed = [*sets]
+            changed[index] = (kind, unit + b"!")
+            assert config(*changed) not in (None, expected)
+        # 형식을 알 수 없으면 추측하지 않는다.
+        assert config(*sets, codec="h264") is None
+        assert detect("hevc", b"") is None
+        assert detect("hevc", b"\x00\x00\x00\x01" + bytes(30)) is None
+        assert detect("hevc", b"\x01" + bytes(21) + b"\x03\xa0") is None
+
     @pytest.mark.parametrize(
         ("start", "expected"),
         [("5.379", 0.379), ("5", 0.0), (None, None), ("N/A", None), ("inf", None), ("1e12", None)],
