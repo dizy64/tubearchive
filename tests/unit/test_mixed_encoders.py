@@ -13,7 +13,8 @@ import pytest
 from tubearchive.app.cli import pipeline
 from tubearchive.app.cli.validators import ValidatedArgs
 from tubearchive.domain.models.video import VideoMetadata
-from tubearchive.infra.ffmpeg.executor import FFmpegError
+from tubearchive.infra.ffmpeg.executor import ClipTiming, FFmpegError
+from tubearchive.infra.ffmpeg.parsers import SilenceSegment
 
 HARDWARE = "hevc_videotoolbox"
 SOFTWARE = "libx265"
@@ -112,6 +113,7 @@ def shoot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Shoot]:
         executor.return_value = MagicMock()
         executor.return_value.build_transcode_command.side_effect = state.command
         executor.return_value.run.side_effect = state.encode
+        executor.return_value.probe_clip_timing.return_value = ClipTiming(5, 5, 0)
         merger.return_value.merge.side_effect = state.merge
         yield state
 
@@ -178,6 +180,23 @@ def test_software_results_are_reused_by_the_next_run(shoot: Shoot) -> None:
     shoot.run(keep_temp=True)
     assert shoot.run(keep_temp=True) == []
     assert shoot.merged == _merged(SOFTWARE)
+
+
+def test_software_result_without_a_requested_effect_is_encoded_again(shoot: Shoot) -> None:
+    """무음 분석이 처음에만 실패했으면 무음이 남은 변환본을 다음 실행에서 다시 쓰지 않는다."""
+    shoot.fails = lambda clip, encoder: (clip, encoder) == ("b", HARDWARE)
+    failed: list[Path] = []
+
+    def analyze(path: Path, **_kwargs: object) -> list[SilenceSegment]:
+        if path.stem == "b" and not failed:
+            failed.append(path)
+            raise FFmpegError("failed")
+        return []
+
+    with patch("tubearchive.domain.media.transcoder.SilenceAnalyzer") as analyzer:
+        analyzer.return_value.analyze.side_effect = analyze
+        shoot.run(keep_temp=True, trim_silence=True)
+        assert shoot.run(keep_temp=True, trim_silence=True) == [("b", HARDWARE), ("b", SOFTWARE)]
 
 
 def test_kept_results_follow_a_clip_that_only_software_can_encode(shoot: Shoot) -> None:

@@ -638,6 +638,9 @@ class Transcoder:
                 return existing_path, video_id, None
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
+        software_job = (
+            self.job_repo.get_latest_by_video_id(video_id) if keep_software_result else None
+        )
         with self._transcode_job(video_id, output_path) as job_id:
             resolved_external_audio_offset = external_audio_offset + camera_start_offset
             resolved_external_audio_tempo = 1.0
@@ -786,7 +789,7 @@ class Transcoder:
             )
             # 인코더가 달라도 임시 파일명이 같으므로 옮겨 두지 않으면 다시 변환할 때 덮어쓴다.
             software_result = output_path.with_suffix(".software.mp4")
-            if keep_software_result and output_path.exists():
+            if software_job and output_path.exists():
                 output_path.replace(software_result)
             # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
             with stabilization as transform:
@@ -843,8 +846,11 @@ class Transcoder:
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
                                 profile = get_fallback_profile(codec)
-                                if software_result.exists():
+                                if software_job and software_result.exists():
                                     software_result.replace(output_path)
+                                    # 효과를 뺐는지는 이 변환본을 만든 작업의 기록을 따른다.
+                                    recorded = software_job.temp_file_state or ""
+                                    self._effect_skipped = FINISHED_RESULT_MARK not in recorded
                                     break
                                 logger.warning(
                                     "VideoToolbox failed, retrying with %s", profile.video_codec
