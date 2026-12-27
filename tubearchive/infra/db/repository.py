@@ -43,6 +43,9 @@ from tubearchive.infra.db.base import BaseRepository, transactional
 
 logger = logging.getLogger(__name__)
 
+# 병합을 마친 뒤에도 --keep-temp로 남겨 둔 변환본의 파일 상태 뒤에 붙인다.
+KEPT_RESULT_MARK = " kept"
+
 
 class VideoRepository(BaseRepository[VideoRecord]):
     """``videos`` 테이블 CRUD 저장소.
@@ -485,17 +488,35 @@ class TranscodingJobRepository(BaseRepository[TranscodingJob]):
         results: list[tuple[int, Path]],
         *,
         fingerprints: dict[int, str] | None = None,
+        kept: bool = False,
     ) -> int:
-        """작업과 출력 경로가 모두 일치할 때만 상태와 해당 원본의 지문을 함께 확정한다."""
+        """작업과 출력 경로가 모두 일치할 때만 상태와 해당 원본의 지문을 함께 확정한다.
+
+        ``kept``는 이번에 병합 완료로 바뀌는 변환본에 남겨 두었다는 표시를 붙인다.
+        남겨 둔 변환본을 다시 병합한 작업은 이미 병합 완료이므로 지문만 갱신한다.
+        """
         if not results:
             return 0
         count = 0
         with self.transaction():
             for job_id, path in results:
                 cursor = self.conn.execute(
-                    "UPDATE transcoding_jobs SET status = ? "
-                    "WHERE id = ? AND temp_file_path = ? AND status = ?",
-                    (JobStatus.MERGED.value, job_id, str(path), JobStatus.COMPLETED.value),
+                    """
+                    UPDATE transcoding_jobs
+                    SET status = ?, temp_file_state =
+                        CASE status WHEN ? THEN temp_file_state || ? ELSE temp_file_state END
+                    WHERE id = ? AND temp_file_path = ? AND status IN (?, ?)
+                    """,
+                    (
+                        JobStatus.MERGED.value,
+                        JobStatus.COMPLETED.value,
+                        KEPT_RESULT_MARK if kept else "",
+                        job_id,
+                        str(path),
+                        JobStatus.COMPLETED.value,
+                        # 지문을 확정할 때는 이번 실행이 끝낸 작업인지 확인해야 한다.
+                        (JobStatus.MERGED if fingerprints is None else JobStatus.COMPLETED).value,
+                    ),
                 )
                 if not cursor.rowcount:
                     continue

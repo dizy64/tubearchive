@@ -206,7 +206,7 @@ def create_parser() -> CLIArgumentParser:
     parser.add_argument(
         "--keep-temp",
         action="store_true",
-        help="임시 파일 보존 (디버깅용)",
+        help="임시 파일을 보존하고 다음 실행에서 변환본 재사용",
     )
 
     parser.add_argument(

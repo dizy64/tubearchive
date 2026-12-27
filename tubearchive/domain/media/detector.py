@@ -745,6 +745,15 @@ def probe_video_codec(video_path: Path, *, ffprobe_path: str = "ffprobe") -> str
     return None
 
 
+def probe_video_encoder(video_path: Path) -> str | None:
+    """영상 스트림을 만든 FFmpeg 라이브러리 버전과 인코더 이름을 반환한다."""
+    for stream in _run_ffprobe(video_path).get("streams", []):
+        if stream.get("codec_type") == "video":
+            encoder = stream.get("tags", {}).get("encoder")
+            return encoder if isinstance(encoder, str) else None
+    return None
+
+
 def get_video_creation_time(video_path: Path) -> datetime | None:
     """영상 파일의 촬영 시각을 UTC datetime으로 반환한다.
 

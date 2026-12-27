@@ -374,4 +374,6 @@ def test_backup_copies_only_the_scanned_original(tmp_path: Path, source_state: s
             ]
             archive.assert_called_once_with([(1, source)], args, context=context)
     fingerprints = {17: "checked"} if source_state == "unchanged" else {}
-    mark_merged.assert_called_once_with([(17, result.output_path)], fingerprints=fingerprints)
+    mark_merged.assert_called_once_with(
+        [(17, result.output_path)], fingerprints=fingerprints, kept=False
+    )
