@@ -23,6 +23,7 @@ from tubearchive.domain.media.audio_sync import (
 )
 from tubearchive.domain.media.detector import (
     detect_metadata,
+    probe_concurrently,
 )
 from tubearchive.domain.media.transcoder import Transcoder
 from tubearchive.domain.models.clip import ClipInfo
@@ -592,7 +593,7 @@ def _can_skip_transcoding(  # noqa: C901
 
     # --- 메타데이터 균질성 + PROFILE_SDR 정합 검사 ---
     try:
-        metadatas = [detect_metadata(vf.path) for vf in video_files]
+        metadatas = probe_concurrently(detect_metadata, [vf.path for vf in video_files])
     except Exception as e:
         return False, f"metadata probe failed: {e}", {}
 

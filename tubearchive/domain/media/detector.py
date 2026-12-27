@@ -15,13 +15,17 @@ ffprobe를 서브프로세스로 실행하여 영상 파일의 기술 메타데�
     :class:`~tubearchive.domain.models.video.VideoMetadata` 데이터클래스
 """
 
+import _thread
 import contextlib
 import json
 import logging
 import math
 import re
 import subprocess
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
@@ -30,6 +34,9 @@ from typing import Any
 from tubearchive.domain.models.video import VideoMetadata
 
 logger = logging.getLogger(__name__)
+
+# 조회 하나가 CPU 코어 하나를 쓰므로 더 늘려도 CPU 시간만 늘고 거의 빨라지지 않는다.
+_MAX_CONCURRENT_PROBES = 8
 
 _ISO6709_RE = re.compile(
     r"(?P<lat>[+-]\d+(?:\.\d+)?)(?P<lon>[+-]\d+(?:\.\d+)?)(?:[+-]\d+(?:\.\d+)?)?/?"
@@ -552,8 +559,114 @@ _MAKE_OVERRIDES: dict[str, str] = {
     "APPLE": "Apple",
 }
 
-# exiftool 미설치 경고는 1회만 출력
+# exiftool 미설치 경고는 여러 스레드가 동시에 조회해도 1회만 출력
 _exiftool_missing_warned = False
+_exiftool_warning_lock = threading.Lock()
+
+
+class _ProbeProcesses:
+    """동시 조회에서 실행 중인 ffprobe·exiftool을 모아 한꺼번에 종료한다."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: set[subprocess.Popen[str]] = set()
+        self._stopped = False
+
+    def run(self, cmd: list[str], timeout: float | None) -> subprocess.CompletedProcess[str]:
+        """``subprocess.run(check=True)`` 과 같은 결과와 예외를 낸다."""
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("probe stopped")
+            process = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            self._running.add(process)
+        try:
+            with process:
+                try:
+                    stdout, stderr = process.communicate(timeout=timeout)
+                except BaseException:
+                    process.kill()
+                    raise
+        finally:
+            with self._lock:
+                self._running.discard(process)
+        result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+        result.check_returncode()
+        return result
+
+    def stop(self) -> None:
+        """실행 중인 조회를 종료하고 새 조회를 막는다."""
+        with self._lock:
+            self._stopped = True
+            for process in self._running:
+                process.kill()
+
+
+_probe_processes: ContextVar[_ProbeProcesses | None] = ContextVar("_probe_processes", default=None)
+
+
+def probe_concurrently[T](probe: Callable[[Path], T], paths: Sequence[Path]) -> list[T]:
+    """여러 파일을 동시에 조회하고 입력 순서대로 결과를 반환한다.
+
+    실패하면 차례로 조회할 때 처음 만났을 예외를 전파한다. 실패나 Ctrl-C로 끝날 때는
+    응답하지 않는 파일을 기다리지 않도록 실행 중인 ffprobe·exiftool을 종료한다.
+
+    Args:
+        probe: 파일 하나를 조회하는 함수. 여러 스레드에서 호출된다.
+        paths: 조회할 파일 경로.
+
+    Returns:
+        ``paths`` 와 같은 순서의 조회 결과.
+    """
+    if len(paths) < 2:
+        return [probe(path) for path in paths]
+    processes = _ProbeProcesses()
+    results: list[T] = []
+    failure: BaseException | None = None
+    finished = threading.Lock()
+    finished.acquire()
+
+    def read_all() -> None:
+        nonlocal failure
+        try:
+            with ThreadPoolExecutor(
+                max_workers=min(len(paths), _MAX_CONCURRENT_PROBES),
+                initializer=_probe_processes.set,
+                initargs=(processes,),
+            ) as pool:
+                try:
+                    results.extend(pool.map(probe, paths))
+                finally:
+                    processes.stop()
+        except BaseException as exc:
+            failure = exc
+        finally:
+            finished.release()
+
+    # Thread와 스레드 풀은 파이썬으로 만든 잠금을 쓴다. 메인 스레드가 그 안에서 Ctrl-C를 받으면
+    # 잠금이 풀리지 않아 멈추거나 중단 신호가 다른 오류로 바뀐다. 그래서 풀은 별도 스레드에서만
+    # 다루고, 여기서는 기본 잠금만 기다리며 신호를 놓치지 않도록 주기적으로 깨어난다.
+    try:
+        _thread.start_new_thread(read_all, ())
+        while not finished.acquire(timeout=0.2):
+            pass
+    except BaseException:
+        processes.stop()
+        raise
+    if failure is not None:
+        raise failure
+    return results
+
+
+def _run_probe_command(
+    cmd: list[str], *, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
+    """ffprobe나 exiftool을 실행한다. 동시 조회 중이면 함께 종료할 수 있게 등록한다."""
+    processes = _probe_processes.get()
+    if processes is not None:
+        return processes.run(cmd, timeout)
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout)
 
 
 def _normalize_apple_model(raw: str) -> str:
@@ -630,22 +743,18 @@ def _run_exiftool(video_path: Path) -> dict[str, Any]:
 
     cmd = ["exiftool", "-j", "-Make", "-Model", str(video_path)]
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
+        result = _run_probe_command(cmd, timeout=30)
         data: list[dict[str, Any]] = json.loads(result.stdout)
         return data[0] if data else {}
     except FileNotFoundError:
-        if not _exiftool_missing_warned:
+        with _exiftool_warning_lock:
+            already_warned = _exiftool_missing_warned
+            _exiftool_missing_warned = True
+        if not already_warned:
             logger.warning(
                 "exiftool을 찾을 수 없습니다. Nikon/Canon/Sony 등의 카메라 모델 감지가 "
                 "제한됩니다. 설치: brew install exiftool  (https://exiftool.org)"
             )
-            _exiftool_missing_warned = True
         return {}
     except subprocess.CalledProcessError, json.JSONDecodeError, subprocess.TimeoutExpired:
         return {}
@@ -720,12 +829,7 @@ def _run_ffprobe(video_path: Path, *, ffprobe_path: str = "ffprobe") -> dict[str
     ]
 
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        result = _run_probe_command(cmd)
         data: dict[str, Any] = json.loads(result.stdout)
         return data
     except subprocess.CalledProcessError as e:

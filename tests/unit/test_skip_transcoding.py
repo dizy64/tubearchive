@@ -106,7 +106,11 @@ class TestCanSkipTranscoding:
         """첫 클립의 범위가 뒤의 다른 클립에 적용되지 않도록 복사를 막는다."""
         files = [_make_video_file(tmp_path, "a.mp4"), _make_video_file(tmp_path, "b.mp4")]
         metadata = [_profile_sdr_metadata(color_range=value) for value in ranges]
-        with patch("tubearchive.app.cli.pipeline.transcode.detect_metadata", side_effect=metadata):
+        by_path = {file.path: item for file, item in zip(files, metadata, strict=True)}
+        with patch(
+            "tubearchive.app.cli.pipeline.transcode.detect_metadata",
+            side_effect=by_path.__getitem__,
+        ):
             can_skip, reason, cache = _can_skip_transcoding(
                 files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
             )
