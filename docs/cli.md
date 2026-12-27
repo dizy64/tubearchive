@@ -316,7 +316,7 @@ tubearchive --external-audio ~/Audio/mic.wav --external-audio-mode mix --camera-
 # 박수/클랩 같은 공통 피크를 찾아 외부 오디오 자동 싱크
 tubearchive --external-audio ~/Audio/mic.wav --sync-audio-clap video.mp4
 
-# 긴 외부 녹음 하나를 여러 영상 클립에 자동 구간 매칭
+# 긴 외부 녹음 하나에서 촬영 시각에 맞는 구간을 클립별로 사용
 tubearchive --external-audio ~/Audio/recorder.wav --external-audio-scope long ~/Videos/day1/
 
 # WAV 디렉토리의 BEXT 타임스탬프로 클립별 자동 매핑 (TASCAM 등 BWF 녹음)
@@ -333,7 +333,7 @@ tubearchive --external-audio ~/Audio/mic.wav --sync-audio-clap --external-audio-
 tubearchive --external-audio ~/Audio/mic.wav --sync-audio-clap --external-audio-offset 0.12 video.mp4
 ```
 
-> `--external-audio-scope long`은 긴 외부 녹음 1개를 여러 영상 클립에 자동 구간 매칭합니다. 각 영상에는 매칭 기준이 되는 카메라 내장 오디오가 필요합니다.
+> `--external-audio-scope long`은 긴 외부 녹음 1개에서 각 영상의 촬영 시각에 맞는 구간을 골라 씁니다. 모든 영상에 서로 다른 촬영 시각(`creation_time`)이 필요합니다. 촬영 시각이 없거나 카메라 소리를 비교해 구간을 찾아야 하면 [RecorderSync](../README.md#recordersync와-함께-쓰기)로 먼저 소리를 맞추세요.
 >
 > `--external-audio-dir`을 `--external-audio-scope long`과 함께 쓰면, WAV 파일의 BEXT `time_reference`(녹음 시작 시각)와 영상 촬영 시각을 비교해 클립별로 알맞은 WAV 구간을 자동 매핑합니다. 클립이 두 WAV 경계에 걸치면 자동으로 이어 붙입니다. 시계 오차가 있으면 `--external-audio-wav-offset`(초)로 보정하세요. 선택한 세션 폴더의 WAV 중 BEXT가 없거나 material gap/overlap이 있으면 누락·무음 padding을 막기 위해 실패합니다.
 
@@ -342,7 +342,7 @@ TUI에서는 Pipeline 탭 오른쪽의 **외부 오디오 선택** 패널에서 
 | TUI 버튼 | 적용 옵션 | 용도 |
 |----------|-----------|------|
 | 단일 파일 | `--external-audio ... --external-audio-scope single` | 영상 1개에 외부 오디오 파일 1개를 적용합니다. |
-| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 외부 녹음 1개에서 여러 영상 클립의 구간을 자동으로 찾아 적용합니다. |
+| 긴 녹음 | `--external-audio ... --external-audio-scope long` | 긴 외부 녹음 1개에서 클립별 구간을 촬영 시각으로 정해 적용합니다. |
 | 긴 녹음 폴더 | `--external-audio-dir ... --external-audio-scope long` | 2GB 단위로 분할된 BEXT WAV 세션을 타임라인으로 이어 여러 클립에 적용합니다. |
 | 후보 폴더 | `--external-audio-dir ...` | 폴더 안의 오디오 파일 중 길이/시각이 가까운 후보를 자동 선택합니다. |
 
@@ -358,23 +358,23 @@ Audio 옵션 섹션에서 `replace`/`mix`, 카메라 오디오 볼륨, clap sync
 |------|-----------|------|
 | 영상 1개와 외부 오디오 1개 | `--external-audio ... --external-audio-scope single` | 기본값입니다. 외부 오디오 전체를 해당 영상에 적용합니다. |
 | 영상 1개와 외부 오디오 후보 폴더 | `--external-audio-dir ...` | 후보 폴더에서 영상 길이와 파일 시각이 가까운 파일을 자동 선택합니다. |
-| 여러 영상 클립과 긴 외부 녹음 1개 | `--external-audio ... --external-audio-scope long` | 긴 외부 녹음에서 각 영상 클립에 대응하는 구간을 찾아 잘라 씁니다. |
+| 여러 영상 클립과 긴 외부 녹음 1개 | `--external-audio ... --external-audio-scope long` | 긴 외부 녹음에서 각 영상의 촬영 시각에 해당하는 구간을 잘라 씁니다. |
 
 `long` 모드는 아래 순서로 동작합니다.
 
 1. 영상 클립을 촬영 시간/정렬 규칙에 따라 최종 순서로 정렬합니다.
-2. 각 영상 클립의 카메라 내장 오디오를 저해상도 energy envelope로 분석합니다.
-3. 긴 외부 녹음의 envelope에서 각 클립과 가장 비슷한 구간을 순서대로 찾습니다.
+2. 각 클립의 `creation_time`을 읽습니다. 하나라도 없거나 서로 같으면 변환을 시작하지 않고 멈춥니다.
+3. 첫 클립과의 촬영 시각 차이에 녹음 시작 보정값을 더해 녹음에서 읽을 위치를 정합니다.
 4. 트랜스코딩 시 외부 오디오 입력에 `-ss <시작초> -t <클립길이>`를 적용해 해당 구간만 사용합니다.
 
-이 방식은 “음역대가 비슷한 파일”을 고르는 것이 아니라, 시간축의 소리 변화 패턴이 실제로 맞는 구간을 찾습니다.
+녹음 시작 보정값은 DJI 파일명과 WAV의 BEXT 시각이 모두 있으면 자동으로 계산합니다. 그 밖에는 녹음과 첫 클립이 동시에 시작했다고 보므로, 녹음을 먼저 켰다면 그 차이를 `--external-audio-wav-offset`(초)으로 지정하세요. 소리를 비교하지 않으므로 `--sync-audio-clap`과 `--external-audio-min-confidence`는 이 모드에 적용되지 않습니다.
 
 ##### 주요 옵션
 
 - `--external-audio-mode replace`: 영상 내장 오디오를 외부 오디오로 완전 교체합니다. 기본값입니다.
 - `--external-audio-dir`: 디렉토리 안의 지원 오디오 파일 중 영상 길이와 파일 시각이 가장 가까운 후보를 자동 선택합니다.
 - `--external-audio-scope single`: 외부 오디오 파일 1개를 영상 1개에 적용합니다. 기본값입니다.
-- `--external-audio-scope long`: 긴 외부 녹음에서 각 영상 클립과 맞는 구간을 사전 분석 후 자동으로 잘라 적용합니다.
+- `--external-audio-scope long`: 긴 외부 녹음에서 각 영상의 촬영 시각에 맞는 구간을 잘라 적용합니다.
 - `--external-audio-mode mix`: 외부 오디오를 메인으로 사용하고 카메라 내장 오디오를 낮은 볼륨으로 섞습니다.
 - `--camera-audio-volume`: `mix` 모드에서 카메라 내장 오디오 볼륨을 지정합니다. 권장 시작값은 `0.08`~`0.12`입니다.
 - `--sync-audio-clap`: 양쪽 오디오에서 박수/딱 소리 같은 공통 피크를 찾아 자동 offset을 계산합니다.
@@ -395,7 +395,7 @@ Audio 옵션 섹션에서 `replace`/`mix`, 카메라 오디오 볼륨, clap sync
 
 - 녹화 시작 직후 박수 1회 또는 보이스레코더의 카메라 싱크용 톤처럼 명확한 기준음을 넣으면 자동 싱크 성공률이 높습니다.
 - 장시간 촬영은 시작/끝에 기준음을 한 번씩 넣어야 drift 보정을 사용할 수 있습니다.
-- 여러 클립에 긴 외부 녹음 하나를 쓸 때는 각 클립 시작부에 짧은 기준음을 남기면 구간 매칭 신뢰도가 올라갑니다.
+- 여러 클립에 긴 외부 녹음 하나를 쓸 때는 촬영 전에 카메라와 레코더의 시계를 맞추세요.
 - 전용 보이스레코더는 영상 작업 기준으로 WAV 48kHz, 가능하면 32-bit float로 녹음하는 것을 권장합니다.
 - 자동 싱크 실패 시 먼저 `--external-audio-offset`으로 수동 보정하고, 디렉토리 자동 매칭은 길이/시각이 가까운 파일명 구조와 함께 사용합니다.
 
@@ -403,10 +403,11 @@ Audio 옵션 섹션에서 `replace`/`mix`, 카메라 오디오 볼륨, clap sync
 
 | 증상 | 원인 | 대응 |
 |------|------|------|
-| `long` 모드에서 매칭 실패 | 카메라 내장 오디오가 없거나 무음에 가까움 | 해당 클립은 외부 녹음 자동 구간 매칭이 불가능합니다. 카메라 오디오가 있는 원본을 사용하세요. |
-| 잘못된 외부 구간이 선택됨 | 비슷한 박수/소리 패턴이 여러 번 반복됨 | 클립 시작부마다 서로 구분되는 기준음을 넣거나 `--external-audio-min-confidence`를 높입니다. |
+| `long` 모드에서 `creation_time` 또는 같은 촬영 시각 오류 | 편집이나 변환 과정에서 촬영 시각이 사라졌거나 여러 클립의 시각이 같음 | 촬영 시각이 남아 있는 원본을 사용하거나 RecorderSync로 카메라 소리와 녹음을 맞춘 뒤 병합합니다. |
+| 모든 클립의 소리가 같은 간격으로 어긋남 | 녹음과 첫 클립의 시작 시각이 다름 | `--external-audio-wav-offset`에 녹음을 먼저 시작한 시간(초)을 지정합니다. |
+| 일부 클립의 소리만 어긋남 | 카메라가 기록한 촬영 시각의 오차 | `--external-audio-clip-adjust`로 해당 클립만 보정합니다. |
 | BEXT/세션 연속성 오류 | 분할 WAV 일부의 BEXT가 없거나 파일 사이 gap/overlap이 큼 | 원본 WAV 전체를 같은 폴더에 두고 BEXT를 보존합니다. 실제 gap/coverage 부족은 자동 무음 padding하지 않고 중단합니다. |
-| 긴 촬영 후반부 싱크가 조금 밀림 | 카메라와 외부 레코더의 클럭 차이 | 단일 긴 클립에는 `--external-audio-drift-correction`을 사용하고, 여러 클립은 클립별 구간 매칭으로 누적 drift를 줄입니다. |
+| 긴 촬영 후반부 싱크가 조금 밀림 | 카메라와 외부 레코더의 클럭 차이 | 단일 긴 클립에는 `--external-audio-drift-correction`을 사용하고, 여러 클립은 클립마다 촬영 시각으로 구간을 다시 정해 누적 drift를 줄입니다. |
 | 출력이 너무 일찍 끝남 | 외부 오디오가 영상보다 짧음 | `replace` 경로는 짧은 외부 오디오를 패딩해 영상 길이를 보존합니다. 계속 재현되면 원본 길이를 `ffprobe`로 확인하세요. |
 
 권장 검증 절차:
@@ -414,7 +415,7 @@ Audio 옵션 섹션에서 `replace`/`mix`, 카메라 오디오 볼륨, clap sync
 1. 먼저 `--dry-run`으로 정렬 순서와 옵션을 확인합니다.
 2. 짧은 샘플 폴더로 `--external-audio-scope long`을 실행합니다.
 3. 결과 영상 초반/클립 경계/후반부를 들어보고 싱크가 유지되는지 확인합니다.
-4. 매칭이 흔들리면 각 클립 시작부에 기준음을 추가한 촬영 방식으로 재시도합니다.
+4. 어긋나면 `--external-audio-wav-offset`으로 전체를, `--external-audio-clip-adjust`로 클립별 위치를 보정합니다. 소리로 맞춰야 하면 RecorderSync를 사용합니다.
 
 ### 무음 구간 감지/제거
 

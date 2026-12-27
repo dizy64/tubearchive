@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from array import array
 from datetime import datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -53,10 +54,13 @@ def create_external_wav(path: Path, *, duration: float = 2.0, frequency: int = 8
     return path
 
 
-def create_pulse_audio(path: Path, *, duration: float, pulses: tuple[float, ...]) -> Path:
+def create_pulse_audio(
+    path: Path, *, duration: float, pulses: tuple[float, ...], frequency: int = 1000
+) -> Path:
     """긴 외부 녹음 매칭 테스트용 pulse WAV 생성."""
     terms = [
-        f"if(between(t\\,{pulse}\\,{pulse + 0.05})\\,0.9*sin(2*PI*1000*t)\\,0)" for pulse in pulses
+        f"if(between(t\\,{pulse}\\,{pulse + 0.05})\\,0.9*sin(2*PI*{frequency}*t)\\,0)"
+        for pulse in pulses
     ]
     expr = "+".join(terms) if terms else "0"
     cmd = [
@@ -146,10 +150,12 @@ def create_pulse_video(
     pulses: tuple[float, ...],
     audio_delay: float = 0.0,
     multitrack: bool = False,
+    creation_time_utc: datetime | None = None,
+    frequency: int = 1000,
 ) -> Path:
     """기준음이 있는 카메라 테스트 영상을 생성한다."""
     audio_path = path.with_suffix(".wav")
-    create_pulse_audio(audio_path, duration=duration, pulses=pulses)
+    create_pulse_audio(audio_path, duration=duration, pulses=pulses, frequency=frequency)
     cmd = [
         "ffmpeg",
         "-y",
@@ -167,6 +173,8 @@ def create_pulse_video(
         cmd += ["-f", "lavfi", "-i", f"anullsrc=d={duration}"]
         cmd += ["-map", "0:v", "-map", "1:a", "-map", "2:a"]
         cmd += ["-disposition:a:0", "0", "-disposition:a:1", "default"]
+    if creation_time_utc is not None:
+        cmd += ["-metadata", f"creation_time={creation_time_utc.isoformat()}Z"]
     cmd += [
         "-c:v",
         "libx264",
@@ -749,23 +757,40 @@ class TestExternalAudio:
         e2e_db: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """PCM으로 매칭한 긴 녹음도 카메라 트랙의 시작 지연을 반영한다."""
+        """파형으로 보정한 긴 녹음도 카메라 트랙의 시작 지연을 반영한다."""
         from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
 
+        recording_start = datetime(2026, 7, 16, 1, 0, 0)
         clip = create_pulse_video(
-            e2e_video_dir / "camera.mp4", duration=3, pulses=(1.0, 2.0), audio_delay=0.4
+            e2e_video_dir / "DJI_20260716100001_0001_D.MP4",
+            duration=3,
+            pulses=(1.0, 2.0),
+            audio_delay=0.4,
+            creation_time_utc=recording_start + timedelta(seconds=1),
+            frequency=20,
         )
-        recording = create_pulse_audio(e2e_output_dir / "long.wav", duration=6, pulses=(2.0, 3.0))
+        # 파형 보정은 100Hz로 낮춘 소리를 앞뒤 12초까지 비교한다.
+        recording = create_pulse_audio(
+            e2e_output_dir / "long.wav", duration=17, pulses=(2.2, 3.2), frequency=20
+        )
+        wav_dir = e2e_output_dir / "recorder"
+        wav_dir.mkdir()
+        create_bext_wav_part(
+            wav_dir / "long.wav",
+            recording,
+            source_start=0.0,
+            duration=17.0,
+            start_utc=recording_start,
+        )
         args = make_pipeline_args(
             [clip],
             e2e_output_dir / "matched.mp4",
             db_path=e2e_db,
             monkeypatch=monkeypatch,
-            external_audio_path=recording,
+            external_audio_dir=wav_dir,
             external_audio_scope="long",
             external_audio_mode="replace",
             fade_duration=0,
-            external_audio_min_confidence=0.5,
         )
         output = run_pipeline(args)
         streams = {s["codec_type"]: float(s["start_time"]) for s in probe_video(output)["streams"]}
@@ -780,40 +805,39 @@ class TestExternalAudio:
         e2e_db: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """긴 외부 녹음 하나를 여러 영상 클립 구간에 자동 매칭한다."""
-        clip1 = create_pulse_video(
-            e2e_video_dir / "clip_001.mov",
-            duration=2.0,
-            pulses=(0.3, 1.2),
-        )
-        clip2 = create_pulse_video(
-            e2e_video_dir / "clip_002.mov",
-            duration=2.0,
-            pulses=(0.4, 1.4),
-        )
-        long_audio = create_pulse_audio(
-            e2e_output_dir / "long_recorder.wav",
-            duration=5.5,
-            pulses=(1.0, 1.9, 3.6, 4.6),
+        """촬영 시각이 3초 떨어진 두 클립에 긴 녹음의 해당 구간이 각각 들어간다."""
+        from tubearchive.domain.media.audio_sync import extract_mono_pcm_samples
+
+        camera = create_external_wav(e2e_output_dir / "camera.wav", frequency=440)
+        clips = [
+            create_video_from_audio_segment(
+                e2e_video_dir / f"clip_00{second}.mp4",
+                camera,
+                source_start=0.0,
+                duration=2.0,
+                creation_time_utc=datetime(2026, 1, 1, 0, 0, second),
+            )
+            for second in (0, 3)
+        ]
+        output = run_pipeline(
+            make_pipeline_args(
+                clips,
+                e2e_output_dir / "output.mp4",
+                db_path=e2e_db,
+                monkeypatch=monkeypatch,
+                external_audio_path=create_pulse_audio(
+                    e2e_output_dir / "long.wav", duration=5.5, pulses=(0.3, 1.2, 2.5, 3.4, 4.4)
+                ),
+                external_audio_scope="long",
+                fade_duration=0,
+            )
         )
 
-        output = e2e_output_dir / "external_long_output.mp4"
-        args = make_pipeline_args(
-            [clip1, clip2],
-            output,
-            db_path=e2e_db,
-            monkeypatch=monkeypatch,
-            external_audio_path=long_audio,
-            external_audio_scope="long",
-            external_audio_min_confidence=0.5,
-        )
-
-        result_path = run_pipeline(args)
-
-        assert result_path.exists()
-        assert result_path.stat().st_size > 0
-        assert get_audio_stream_count(result_path) >= 1
-        assert abs(get_video_duration(result_path) - 4.0) < 1.0
+        assert_clip_timing(output, expected_frames=120)
+        pcm = extract_mono_pcm_samples(output, sample_rate=8000)
+        loud = [i / 8000 for i, sample in enumerate(pcm) if abs(sample) > 0.1]
+        starts = [now for before, now in pairwise([-1.0, *loud]) if now - before > 0.2]
+        assert starts == pytest.approx([0.3, 1.2, 2.4, 3.4], abs=0.03)
 
     def test_external_audio_dir_long_scope_spans_split_bext_wavs(
         self,
