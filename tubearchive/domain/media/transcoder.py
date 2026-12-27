@@ -164,6 +164,23 @@ def _input_state(path: Path) -> tuple[str, float | None, int, int, int, int] | N
     )
 
 
+@contextmanager
+def _set_aside(software_result: Path | None) -> Iterator[Path | None]:
+    """하드웨어로 다시 변환하는 동안 소프트웨어 변환본을 옮겨 두고, 되돌리지 않았으면 지운다.
+
+    인코더가 달라도 임시 파일명이 같으므로 옮겨 두지 않으면 덮어쓴다. 옮긴 파일은 작업 기록에
+    없어 중단되거나 실패했을 때도 여기서 지워야 한다.
+    """
+    if software_result is None or not software_result.exists():
+        yield None
+        return
+    aside = software_result.replace(software_result.with_suffix(".software.mp4"))
+    try:
+        yield aside
+    finally:
+        aside.unlink(missing_ok=True)
+
+
 class Transcoder:
     """영상 파일을 HEVC 10-bit SDR로 트랜스코딩하는 엔진.
 
@@ -202,6 +219,8 @@ class Transcoder:
         self.job_repo = self.resume_mgr.job_repo
         self.executor = FFmpegExecutor()
         self._completed_job_id: int | None = None
+        # 직전 호출에서 실제로 쓴 영상 인코더. 이전 변환본을 재사용하면 None이다.
+        self.completed_encoder: str | None = None
         self._effect_skipped = False
         self.temp_dir = temp_dir
         self.temp_dir.mkdir(exist_ok=True)
@@ -404,6 +423,8 @@ class Transcoder:
         portrait_background: str = "blur",
         external_audio_method: str | None = None,
         require_edits: bool = False,
+        software_only: bool = False,
+        keep_software_result: bool = False,
     ) -> tuple[Path, int, list[SilenceSegment] | None]:
         """
         단일 영상 트랜스코딩.
@@ -412,6 +433,9 @@ class Transcoder:
             video_file: 입력 영상 파일
             codec: 출력 영상 코덱
             require_edits: 편집을 적용할 수 없을 때 해당 효과를 생략하지 않고 중단
+            software_only: 하드웨어 인코더를 시도하지 않고 소프트웨어 인코더만 사용
+            keep_software_result: 같은 설정으로 만든 소프트웨어 변환본이 있을 때 하드웨어로 다시
+                변환하고, 실패하면 그 변환본을 그대로 사용
             target_width: 타겟 너비
             target_height: 타겟 높이
             fade_duration: 페이드 기본 지속 시간
@@ -461,6 +485,7 @@ class Transcoder:
             FFmpegError: 트랜스코딩 실패
         """
         self._completed_job_id = None
+        self.completed_encoder = None
         # 요청한 효과를 빼고 만든 결과는 효과를 적용할 수 있게 된 뒤에 다시 쓰면 안 된다.
         self._effect_skipped = False
         # 1. 메타데이터 감지 및 DB 등록
@@ -630,6 +655,9 @@ class Transcoder:
                 return existing_path, video_id, None
             logger.info("Re-encoding previous result for %s: %s", codec, video_file.path)
 
+        software_job = (
+            self.job_repo.get_latest_by_video_id(video_id) if keep_software_result else None
+        )
         with self._transcode_job(video_id, output_path) as job_id:
             resolved_external_audio_offset = external_audio_offset + camera_start_offset
             resolved_external_audio_tempo = 1.0
@@ -716,7 +744,11 @@ class Transcoder:
                     resolved_external_audio_tempo,
                 )
 
-            profile = get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
+            profile = (
+                get_fallback_profile(codec)
+                if software_only
+                else get_profiles(codec, ffmpeg_path=self.executor.ffmpeg_path)[0]
+            )
             silence_segments: list[SilenceSegment] | None = None
             duration = metadata.duration_seconds
             if trim_silence and resolved_external_audio_path is not None:
@@ -773,7 +805,10 @@ class Transcoder:
                 else nullcontext("")
             )
             # 분석 결과와 모션 파일은 모든 인코더 재시도가 끝날 때까지 유지한다.
-            with stabilization as transform:
+            with (
+                _set_aside(output_path if software_job else None) as software_result,
+                stabilization as transform,
+            ):
                 if require_edits and stabilize and not transform:
                     raise ValueError("영상 안정화 분석에 실패했습니다.")
                 if transform:
@@ -827,6 +862,12 @@ class Transcoder:
                                 continue
                             if "videotoolbox" in profile.video_codec.lower():
                                 profile = get_fallback_profile(codec)
+                                if software_job and software_result:
+                                    software_result.replace(output_path)
+                                    # 효과를 뺐는지는 이 변환본을 만든 작업의 기록을 따른다.
+                                    recorded = software_job.temp_file_state or ""
+                                    self._effect_skipped = FINISHED_RESULT_MARK not in recorded
+                                    break
                                 logger.warning(
                                     "VideoToolbox failed, retrying with %s", profile.video_codec
                                 )
@@ -842,6 +883,7 @@ class Transcoder:
                 self.executor.trim_padded_audio(output_path)
 
         self._completed_job_id = job_id
+        self.completed_encoder = profile.video_codec
         logger.info("Transcoding completed with %s: %s", profile.name, output_path)
         return output_path, video_id, silence_segments
 

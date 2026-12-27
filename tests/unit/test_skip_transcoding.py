@@ -438,6 +438,25 @@ class TestCanSkipTranscoding:
         assert not can_skip
         assert f"heterogeneous {field}" in reason
 
+    @pytest.mark.parametrize(
+        ("configs", "expected"),
+        [(("a", "a"), True), (("a", "b"), False), (("a", None), False), ((None, None), True)],
+    )
+    def test_copy_requires_the_same_decoder_config(
+        self, tmp_path: Path, configs: tuple[str | None, str | None], expected: bool
+    ) -> None:
+        """이어 붙인 파일에는 첫 클립의 디코딩 설정만 남아 뒤 클립의 설정이 다르면 깨진다."""
+        files = [_make_video_file(tmp_path, "a.mp4"), _make_video_file(tmp_path, "b.mp4")]
+        with patch(
+            "tubearchive.app.cli.pipeline.transcode.detect_metadata",
+            side_effect=[_profile_sdr_metadata(decoder_config=value) for value in configs],
+        ):
+            can_skip, _, _ = _can_skip_transcoding(
+                files, TranscodeOptions(), _make_validated_args(tmp_path), None, None
+            )
+
+        assert can_skip is expected
+
     def test_blocked_by_non_square_sar(self, tmp_path: Path) -> None:
         """비-정사각 픽셀은 concat 안전성 보장 어려움 → 스킵 불가."""
         files = [_make_video_file(tmp_path)]

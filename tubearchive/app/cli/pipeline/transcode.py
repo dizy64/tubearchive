@@ -109,6 +109,8 @@ class TranscodeOptions:
     watermark_color: str = "white"
     watermark_alpha: float = 0.85
     require_edits: bool = dataclasses.field(default=False, kw_only=True)
+    software_only: bool = dataclasses.field(default=False, kw_only=True)
+    keep_software_result: bool = dataclasses.field(default=False, kw_only=True)
     no_resume: bool = False
     codec: str = "hevc"
     template_paths: frozenset[Path] = frozenset()
@@ -126,6 +128,7 @@ class TranscodeResult:
         clip_info: 클립 메타데이터 (파일명, 길이, 기기명, 촬영시각)
         silence_segments: 무음 구간 리스트 (trim_silence 활성화 시)
         job_id: 병합에 사용할 변환 작업 ID (기존 호출에서 생략 가능)
+        encoder: 이번 실행에서 쓴 영상 인코더. 원본이나 이전 변환본을 그대로 쓰면 ``None``
     """
 
     output_path: Path
@@ -134,6 +137,7 @@ class TranscodeResult:
     silence_segments: list[SilenceSegment] | None = None
     _: KW_ONLY
     job_id: int | None = None
+    encoder: str | None = None
 
 
 def _build_transcode_options(
@@ -311,6 +315,8 @@ def _transcode_single(
             target_width=2160 if opts.vertical_output else 3840,
             target_height=3840 if opts.vertical_output else 2160,
             require_edits=opts.require_edits,
+            software_only=opts.software_only,
+            keep_software_result=opts.keep_software_result,
             denoise=opts.denoise,
             denoise_level=opts.denoise_level,
             external_audio_path=external_audio_path,
@@ -360,6 +366,7 @@ def _transcode_single(
             output_path=output_path,
             video_id=video_id,
             job_id=worker.completed_job_id,
+            encoder=worker.completed_encoder,
             clip_info=clip_info,
             silence_segments=silence_segments,
         )
@@ -539,7 +546,8 @@ def _can_skip_transcoding(  # noqa: C901
     조건:
         1. 어떤 필터/이펙트도 활성화되지 않았다 (denoise, LUT, WB, vidstab, fade 등).
         2. 인트로/아웃트로 템플릿이 없다.
-        3. 모든 입력 파일이 동질적인 메타데이터(코덱·해상도·fps·SAR·오디오 포맷)를 갖는다.
+        3. 모든 입력 파일이 동질적인 메타데이터(코덱·디코딩 설정·해상도·fps·SAR·오디오 포맷)를
+           갖는다.
         4. 그 메타데이터가 :data:`PROFILE_SDR` 의 출력 사양과 일치한다.
 
     조건 중 하나라도 실패하면 일반 트랜스코딩 경로를 그대로 사용한다.
@@ -619,6 +627,7 @@ def _can_skip_transcoding(  # noqa: C901
         "has_audio",
         "is_portrait",
         "is_vfr",
+        "decoder_config",
     )
     # 메타데이터 단계까지 probe가 진행되면, 스킵 자격이 없더라도 일반 트랜스코딩
     # 경로(_transcode_parallel/sequential)에서 캐시를 재사용할 수 있도록 늘 동봉한다.
