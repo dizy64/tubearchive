@@ -9,7 +9,10 @@ E2E 파이프라인 테스트.
     uv run pytest tests/test_e2e.py -v -k transcode  # 트랜스코딩만
 """
 
+import math
+import re
 import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +20,7 @@ import pytest
 
 from tubearchive.app.cli.main import ValidatedArgs, run_pipeline
 from tubearchive.domain.media.subtitle import SubtitleGenerationResult
+from tubearchive.infra.ffmpeg.effects import create_combined_filter, create_wb_filter
 
 from .conftest import create_test_video, probe_video
 
@@ -170,6 +174,63 @@ class TestTranscodePipeline:
         # 3840x2160으로 표준화
         assert int(video_stream["width"]) == 3840
         assert int(video_stream["height"]) == 2160
+
+    @pytest.mark.parametrize("wb_kelvin", [None, 4500])
+    def test_reduced_blur_keeps_portrait_foreground(
+        self, wb_kelvin: int | None, tmp_path: Path
+    ) -> None:
+        """배경을 줄여서 흐리게 해도 원래 크기에서 흐리게 할 때와 전경은 같고 배경도 비슷하다."""
+        source = create_test_video(
+            tmp_path / "portrait.mov", width=1080, height=1920, duration=0.2, audio=False
+        )
+        # 화이트밸런스를 거친 RGB 화면도 색은 4:2:0 크기에서 흐리게 해야 이전 결과와 같다.
+        white_balance = f"{create_wb_filter(wb_kelvin)}," if wb_kelvin else ""
+        full_size = (
+            f"[0:v]{white_balance}split=2[bg][fg];"
+            "[bg]scale=3840:2160:force_original_aspect_ratio=increase:out_range=tv,"
+            "crop=3840:2160,boxblur=20:1[bg_blur];"
+            "[fg]scale=1215:2160:out_range=tv[fg_scaled];"
+            "[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2[v_out]"
+        )
+        current, _ = create_combined_filter(
+            1080, 1920, 0.2, True, fade_duration=0, wb_kelvin=wb_kelvin
+        )
+
+        def psnr(crop: str) -> list[float]:
+            """두 결과에서 잘라낸 영역의 밝기와 두 색 성분의 PSNR. 화소가 모두 같으면 무한대다."""
+            graph = ";".join(
+                [
+                    full_size.replace("[v_out]", f",{crop}[before]"),
+                    re.sub(r"\[(\w+)\]", r"[new_\1]", current)
+                    .replace("[new_v_out]", f",{crop}[after]")
+                    .replace("[0:v]", "[1:v]"),
+                    "[before][after]psnr",
+                ]
+            )
+            result = subprocess.run(
+                ["ffmpeg", "-i", source, "-i", source, "-filter_complex", graph, "-f", "null", "-"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+            match = re.search(r"PSNR y:(\S+) u:(\S+) v:(\S+)", result.stderr)
+            assert match is not None
+            return [float(value) for value in match.groups()]
+
+        assert psnr("crop=1214:2160:1312:0") == [math.inf] * 3
+        assert min(psnr("crop=1312:2160:0:0")) > 40
+
+    @pytest.mark.parametrize("sar", ["1:1", "4:3"])
+    def test_portrait_blur_keeps_pixel_aspect(self, sar: str, tmp_path: Path) -> None:
+        """배경을 줄였다 키울 때 생기는 반올림 오차가 화소 비율에 남아 화면이 늘어나지 않는다."""
+        source = f"testsrc=size=1080x1920,setsar={sar.replace(':', '/')}"
+        layout, _ = create_combined_filter(1080, 1920, 0.2, True, fade_duration=0)
+        output = tmp_path / "layout.mov"
+        cmd = ["ffmpeg", "-f", "lavfi", "-i", source, "-filter_complex", layout, "-map", "[v_out]"]
+        cmd += ["-frames:v", "1", "-c:v", "ffv1", str(output)]
+        subprocess.run(cmd, capture_output=True, timeout=60, check=True)
+        assert probe_video(output)["streams"][0]["sample_aspect_ratio"] == sar
 
     def test_quality_report_printed(
         self,

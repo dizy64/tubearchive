@@ -1,5 +1,6 @@
 """FFmpeg 효과 테스트."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -50,17 +51,26 @@ class TestPortraitLayoutFilter:
         assert "overlay" in filter_str  # 오버레이
         assert "scale=" in filter_str  # 스케일링
 
-    def test_filter_contains_blur_parameters(self) -> None:
-        """블러 파라미터 포함 확인."""
-        filter_str = create_portrait_layout_filter(
-            source_width=1080,
-            source_height=1920,
-            target_width=3840,
-            target_height=2160,
-        )
+    @pytest.mark.parametrize(
+        ("target", "blur_radius", "expected"),
+        [
+            ((3840, 2160), 20, ((960, 540), 5)),
+            ((3840, 2160), 30, ((640, 360), 5)),
+            ((3840, 2160), 12, ((1920, 1080), 6)),
+            ((3840, 2160), 8, ((3840, 2160), 8)),
+            ((1920, 1080), 20, ((480, 270), 5)),
+        ],
+    )
+    def test_background_is_blurred_at_reduced_size(
+        self, target: tuple[int, int], blur_radius: int, expected: tuple[tuple[int, int], int]
+    ) -> None:
+        """배경은 반경이 5에 가까워지도록 화면과 반경을 같은 비율로 줄여서 흐리게 한다."""
+        filter_str = create_portrait_layout_filter(1080, 1920, *target, blur_radius)
 
-        # boxblur 설정 확인 (기본값: 20)
-        assert "boxblur=20" in filter_str
+        blur = re.search(r"crop=(\d+):(\d+),[^;]*boxblur=(\d+):1", filter_str)
+        assert blur is not None
+        width, height, radius = map(int, blur.groups())
+        assert ((width, height), radius) == expected
 
     def test_filter_centers_foreground(self) -> None:
         """전경 중앙 정렬 확인."""
@@ -74,18 +84,6 @@ class TestPortraitLayoutFilter:
         # overlay 중앙 정렬 수식
         assert "(W-w)/2" in filter_str
         assert "(H-h)/2" in filter_str
-
-    def test_custom_blur_radius(self) -> None:
-        """커스텀 블러 반경."""
-        filter_str = create_portrait_layout_filter(
-            source_width=1080,
-            source_height=1920,
-            target_width=3840,
-            target_height=2160,
-            blur_radius=30,
-        )
-
-        assert "boxblur=30" in filter_str
 
     def test_target_resolution_in_scale(self) -> None:
         """타겟 해상도가 스케일에 적용되는지."""
