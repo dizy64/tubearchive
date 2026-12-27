@@ -17,6 +17,7 @@ ffprobe를 서브프로세스로 실행하여 영상 파일의 기술 메타데�
 
 import _thread
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -538,7 +539,36 @@ def detect_metadata(video_path: Path) -> VideoMetadata:
         audio_channels=audio_channels,
         audio_start_offset=audio_start_offset,
         audio_stream_count=audio_stream_count,
+        decoder_config=_hevc_decoder_config(video_stream) if codec == "hevc" else None,
     )
+
+
+def _hevc_decoder_config(video_stream: Mapping[str, Any]) -> str | None:
+    """MP4·MOV의 HEVC 설정값에서 VPS·SPS·PPS만 해시로 요약한다.
+
+    x265처럼 인코더 옵션을 SEI로 함께 적는 파일이 있다. SEI는 화면 해석에 쓰이지 않으므로
+    비교에서 제외한다. 형식이 다르거나 잘린 값은 ``None`` 을 반환한다.
+    """
+    # "00000000: 0102 2000 ...  ASCII" 형식에서 16진수 열만 읽는다.
+    dump = video_stream.get("extradata", "").splitlines()
+    try:
+        data = bytes.fromhex("".join(line[10:50] for line in dump))
+    except ValueError:
+        return None
+    # ISO/IEC 14496-15의 HEVCDecoderConfigurationRecord
+    if len(data) < 23 or data[0] != 1:
+        return None
+    parameter_sets = hashlib.sha256()
+    position = 23
+    for _ in range(data[22]):
+        header = data[position : position + 3]
+        position += 3
+        for _ in range(int.from_bytes(header[1:])):
+            end = position + 2 + int.from_bytes(data[position : position + 2])
+            if header[0] & 0x3F in (32, 33, 34):
+                parameter_sets.update(data[position:end])
+            position = end
+    return parameter_sets.hexdigest() if position <= len(data) else None
 
 
 _GOPRO_FIRMWARE_RE = re.compile(r"^HD(\d+)\.", re.IGNORECASE)
@@ -806,7 +836,7 @@ def _run_ffprobe(video_path: Path, *, ffprobe_path: str = "ffprobe") -> dict[str
     """ffprobe를 실행하여 스트림·포맷 정보를 JSON으로 반환한다.
 
     ``-show_streams -show_format`` 옵션으로 모든 스트림과
-    컨테이너 메타데이터를 한 번에 추출한다.
+    컨테이너 메타데이터를 한 번에 추출한다. ``-show_data`` 는 디코딩 설정값을 더한다.
 
     Args:
         video_path: 분석할 영상 파일 경로.
@@ -824,6 +854,7 @@ def _run_ffprobe(video_path: Path, *, ffprobe_path: str = "ffprobe") -> dict[str
         "-print_format",
         "json",
         "-show_streams",
+        "-show_data",
         "-show_format",
         str(video_path),
     ]

@@ -113,3 +113,40 @@ def test_result_is_decodable_when_one_clip_changes_encoder(
     _assert_fully_decodable(merged)
     first = [("a", "hardware"), ("b", "hardware"), *[("b", "software")] * bool(failures)]
     assert encoders.attempts == first + retried
+
+
+@pytest.mark.parametrize(
+    ("options", "copied"),
+    [(("-crf", "40"), True), (("-preset", "medium"), False)],
+)
+def test_originals_are_copied_only_with_the_same_decoder_config(
+    e2e_video_dir: Path,
+    e2e_output_dir: Path,
+    e2e_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    encoders: Encoders,
+    options: tuple[str, str],
+    copied: bool,
+) -> None:
+    """화질만 다른 원본은 그대로 합치고 디코딩 설정이 다른 원본은 모두 다시 변환한다."""
+    software = CODEC_PROFILES["hevc"][-1]
+    source = ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=30000/1001:duration=0.3"]
+    color = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+    base = [*software.to_ffmpeg_args(), "-b:v", "0", "-s", "3840x2160", "-crf", "35"]
+    for name, extra in (("a", ()), ("b", options)):
+        output = e2e_video_dir / f"{name}.mp4"
+        command = ["ffmpeg", "-v", "error", *source, *base, *color, *extra, output]
+        subprocess.run(command, check=True, timeout=120)
+
+    merged = run_pipeline(
+        make_pipeline_args(
+            [e2e_video_dir],
+            e2e_output_dir / "merged.mp4",
+            db_path=e2e_db,
+            monkeypatch=monkeypatch,
+            fade_duration=0.0,
+        )
+    )
+
+    _assert_fully_decodable(merged)
+    assert encoders.attempts == ([] if copied else [("a", "hardware"), ("b", "hardware")])

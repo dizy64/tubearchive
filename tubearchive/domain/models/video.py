@@ -80,6 +80,8 @@ class VideoMetadata:
         audio_start_offset: 입력 기준 첫 오디오의 상대 시작 시각(초). 미보고 시 ``None``
         audio_stream_count: 오디오 스트림 개수. 다중 마이크/외부 녹음기 등 다중
             오디오 트랙 파일을 스킵 분기에서 안전하게 판정하기 위해 사용한다.
+        decoder_config: HEVC 화면을 해석하는 설정(VPS·SPS·PPS)의 해시. 확인할 수 없으면 ``None``.
+            이어 붙인 파일에는 첫 클립의 설정만 남으므로 원본끼리 같은지 비교한다.
         location: 위치 정보 문자열 (감지 시 값, 예: "37.500000, 127.000000")
         location_latitude: 위도 값 (있을 경우)
         location_longitude: 경도 값 (있을 경우)
@@ -109,6 +111,7 @@ class VideoMetadata:
     location: str | None = None
     color_range: str | None = None
     audio_start_offset: float | None = None
+    decoder_config: str | None = None
 
     def __post_init__(self) -> None:
         """검증."""
