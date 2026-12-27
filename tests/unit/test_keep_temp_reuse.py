@@ -446,6 +446,7 @@ NOT_SETTINGS = {
     "metadata",
     "progress_info_callback",
     "require_edits",
+    "software_only",
     "external_audio_match_window",
     "external_audio_method",
 }

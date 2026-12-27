@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -100,6 +101,7 @@ from tubearchive.domain.services.external_audio import (
     apply_clip_adjustments,
 )
 from tubearchive.infra.db.repository import SplitJobRepository
+from tubearchive.infra.ffmpeg.profiles import get_fallback_profile
 from tubearchive.shared.progress import format_size
 from tubearchive.shared.validators import validate_output_path
 
@@ -674,16 +676,44 @@ def _run_transcoding(
         )
 
     results = transcode(assembly.video_files, transcode_opts)
+
+    def transcode_again(indices: list[int], *, software_only: bool = False) -> None:
+        opts = replace(transcode_opts, no_resume=True, software_only=software_only)
+        encoded = transcode([assembly.video_files[i] for i in indices], opts)
+        for i, result in zip(indices, encoded, strict=True):
+            results[i] = result
+
     if incompatible := _find_incompatible_reuse(results, assembly.temp_dir):
         logger.warning(
             "인코더가 달라 그대로 합칠 수 없으므로 이전 변환본 %d개를 다시 변환합니다.",
             len(incompatible),
         )
-        videos = [assembly.video_files[i] for i in incompatible]
-        encoded = transcode(videos, replace(transcode_opts, no_resume=True))
-        for i, result in zip(incompatible, encoded, strict=True):
-            results[i] = result
+        transcode_again(incompatible)
+    _unify_encoders(results, transcode_opts.codec, transcode_again)
     return results
+
+
+def _unify_encoders(
+    results: list[TranscodeResult], codec: str, transcode_again: Callable[..., None]
+) -> None:
+    """이번에 변환한 클립 중 일부만 소프트웨어 인코더로 바뀌었으면 하나로 맞춘다.
+
+    일시적인 실패라면 그 클립만 하드웨어로 다시 변환하는 편이 훨씬 빠르다. 또 실패하면 하드웨어로
+    변환한 클립을 소프트웨어로 다시 변환한다. FFmpeg는 H.264를 이어 붙일 때만 클립마다 디코딩
+    설정을 넣어 주므로 H.264는 섞여도 된다.
+    """
+    software = get_fallback_profile(codec).video_codec
+    for software_only in (False, True):
+        # 재사용한 변환본은 _find_incompatible_reuse()가 이미 이번 결과와 맞췄다.
+        if codec == "h264" or len({r.encoder for r in results if r.encoder}) < 2:
+            return
+        indices = [i for i, r in enumerate(results) if (r.encoder == software) != software_only]
+        if software_only:
+            message = "하드웨어 인코더가 다시 실패해 나머지 클립 %d개도 소프트웨어로 변환합니다."
+        else:
+            message = "인코더가 달라 그대로 합칠 수 없으므로 클립 %d개를 다시 변환합니다."
+        logger.warning(message, len(indices))
+        transcode_again(indices, software_only=software_only)
 
 
 def _find_incompatible_reuse(results: list[TranscodeResult], temp_dir: Path) -> list[int]:
