@@ -1,0 +1,185 @@
+name: CI cache maintenance
+
+on:
+  schedule:
+    # 한 번 실패해도 7일 만료 전에 다시 복원한다.
+    # 공개 저장소에서 60일간 활동이 없으면 GitHub가 예약 워크플로를 자동으로 비활성화한다.
+    - cron: '17 3 */3 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: cache-maintenance
+  cancel-in-progress: false
+
+jobs:
+  keep-alive-linux:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        run: |
+          : "${ImageOS:?}" "${RUNNER_ARCH:?}"
+          echo "prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+          echo "restore-prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-" >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-linux-ffmpeg.sh') }}
+          fail-on-cache-miss: true
+          restore-keys: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과 검증
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          FFMPEG_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit || 'false' }}
+          FFMPEG_KEY: ${{ steps.ffmpeg-cache.outputs.cache-matched-key }}
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### ubuntu-24.04'
+            printf -- '- FFmpeg cache-hit=%s, cache-matched-key=`%s`\n' "$FFMPEG_HIT" "${FFMPEG_KEY:--}"
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$FFMPEG_KEY" || "$UV_HIT" != 'true' || -z "$UV_KEY" ]]; then
+            message='캐시를 복원하지 못했습니다. main 브랜치의 CI를 다시 실행해 캐시를 생성하세요.'
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  keep-alive-ubuntu-latest:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과 검증
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### ubuntu-latest'
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UV_HIT" != 'true' || -z "$UV_KEY" ]]; then
+            message='캐시를 복원하지 못했습니다. main 브랜치의 CI를 다시 실행해 캐시를 생성하세요.'
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  keep-alive-macos:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    timeout-minutes: 10
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        run: |
+          : "${ImageOS:?}" "${RUNNER_ARCH:?}"
+          echo "prefix=ffmpeg-full-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+          echo "restore-prefix=ffmpeg-full-$ImageOS-$RUNNER_ARCH-" >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-macos-ffmpeg.sh') }}
+          fail-on-cache-miss: true
+          restore-keys: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과 검증
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          FFMPEG_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit || 'false' }}
+          FFMPEG_KEY: ${{ steps.ffmpeg-cache.outputs.cache-matched-key }}
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### macos-latest'
+            printf -- '- FFmpeg cache-hit=%s, cache-matched-key=`%s`\n' "$FFMPEG_HIT" "${FFMPEG_KEY:--}"
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$FFMPEG_KEY" || "$UV_HIT" != 'true' || -z "$UV_KEY" ]]; then
+            message='캐시를 복원하지 못했습니다. main 브랜치의 CI를 다시 실행해 캐시를 생성하세요.'
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  purge:
+    # main 캐시의 접근 시각을 먼저 갱신하되 복원에 실패해도 종료된 PR 캐시는 정리한다.
+    needs: [keep-alive-linux, keep-alive-ubuntu-latest, keep-alive-macos]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: 종료된 PR 캐시 정리
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/cache_maintenance.py
