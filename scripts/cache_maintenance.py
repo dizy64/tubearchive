@@ -32,17 +32,29 @@ def list_caches() -> list[Cache]:
     if (
         not pages
         or any(page["total_count"] != len(caches) for page in pages)
+        or any(type(cache["id"]) is not int or cache["id"] <= 0 for cache in caches)
         or len({cache["id"] for cache in caches}) != len(caches)
     ):
         raise ValueError("전체 캐시 목록을 확인할 수 없습니다.")
     return caches
 
 
+def pr_number(pr: object) -> int:
+    number = pr.get("number") if isinstance(pr, dict) else None
+    if type(number) is not int or number <= 0:
+        raise ValueError("PR 번호를 확인할 수 없습니다.")
+    return number
+
+
 def closed_pr_refs(caches: list[Cache]) -> set[str]:
     pages = json.loads(gh_api("pulls?state=open&per_page=100", "--paginate", "--slurp"))
-    if not pages or not all(isinstance(page, list) for page in pages):
+    if (
+        not isinstance(pages, list)
+        or not pages
+        or not all(isinstance(page, list) for page in pages)
+    ):
         raise ValueError("열린 PR 목록을 확인할 수 없습니다.")
-    open_numbers = {pr["number"] for page in pages for pr in page}
+    open_numbers = {pr_number(pr) for page in pages for pr in page}
     numbers = {
         int(match[1])
         for cache in caches
@@ -52,7 +64,7 @@ def closed_pr_refs(caches: list[Cache]) -> set[str]:
     # 목록에서 빠졌거나 다시 열린 PR을 보호한다. 모든 확인이 끝나야 삭제를 시작한다.
     for number in sorted(numbers - open_numbers):
         pr = json.loads(gh_api(f"pulls/{number}"))
-        if pr["number"] != number or pr["state"] not in ("open", "closed"):
+        if pr_number(pr) != number or pr.get("state") not in ("open", "closed"):
             raise ValueError(f"PR #{number} 상태를 확인할 수 없습니다.")
         if pr["state"] == "closed":
             closed.add(f"refs/pull/{number}/merge")
@@ -67,10 +79,19 @@ def uv_prefix(key: str) -> str:
     return match[1]
 
 
+def parse_timestamp(value: str) -> datetime:
+    # fromisoformat은 날짜만 있거나 시간대가 빠진 값도 받아들인다.
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)", value
+    ):
+        raise ValueError("캐시 시각 형식을 확인할 수 없습니다.")
+    return datetime.fromisoformat(value)
+
+
 def recency(cache: Cache) -> tuple[datetime, datetime, int]:
     return (
-        datetime.fromisoformat(cache["last_accessed_at"]),
-        datetime.fromisoformat(cache["created_at"]),
+        parse_timestamp(cache["last_accessed_at"]),
+        parse_timestamp(cache["created_at"]),
         cache["id"],
     )
 
@@ -93,9 +114,10 @@ def obsolete_main_ids(caches: list[Cache]) -> set[int]:
 
     seen = set()
     obsolete = set()
-    main = (cache for cache in caches if cache["ref"] == "refs/heads/main")
-    for cache in sorted(main, key=recency, reverse=True):
+    for cache in sorted(caches, key=recency, reverse=True):
         key = cache["key"]
+        if cache["ref"] != "refs/heads/main" or not key.startswith(("ffmpeg-", "setup-uv-")):
+            continue
         # macOS 잡은 실패해도 정리를 진행하므로 출력이 없는 종류는 다음 실행까지 보존한다.
         if (not macos_ffmpeg and key.startswith("ffmpeg-full-")) or (
             not macos_uv and key.startswith("setup-uv-") and "-apple-darwin-" in key

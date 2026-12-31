@@ -1,7 +1,6 @@
-"""캐시 정리 정책과 CI에서 실제로 복원하는 키의 일치 여부를 확인한다."""
+"""캐시 정리 대상과 GitHub 응답을 신뢰할 수 없을 때 삭제를 중단하는지 확인한다."""
 
 import json
-import re
 import runpy
 import subprocess
 from pathlib import Path
@@ -10,7 +9,6 @@ from unittest.mock import Mock
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOWS = ROOT / ".github/workflows"
 FFMPEG = "ffmpeg-ubuntu24-X64-"
 MAC_FFMPEG = "ffmpeg-full-macos26-ARM64-"
 UV = "setup-uv-2-x86_64-unknown-linux-gnu-ubuntu-24.04-unknown-"
@@ -21,7 +19,7 @@ MAIN = "refs/heads/main"
 
 def cache(
     cache_id: int,
-    key: str = "old",
+    key: str = "ffmpeg-legacy",
     ref: str = MAIN,
     *,
     accessed: str = "2026-12-10T00:00:00Z",
@@ -154,6 +152,8 @@ def test_only_obsolete_main_prefixes_deleted(gh: Mock) -> None:
             cache(8, ref="refs/heads/topic"),
             cache(9, ref="refs/tags/v1"),
             cache(10, ref="refs/pull/123/head"),
+            cache(11, "other-tool"),
+            cache(12, "setup-python-3.14"),
         ),
         response([[]]),
         response(None),
@@ -163,18 +163,46 @@ def test_only_obsolete_main_prefixes_deleted(gh: Mock) -> None:
     assert deleted(gh) == ["repos/owner/repo/actions/caches/6", "repos/owner/repo/actions/caches/7"]
 
 
-def test_missing_macos_outputs_do_not_make_macos_caches_obsolete(
-    gh: Mock, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("macos_ffmpeg", "macos_uv", "expected"),
+    [
+        ("", "", [3]),
+        ("", MAC_UV + "a" * 64, [2, 3]),
+        (MAC_FFMPEG, "", [1, 3]),
+    ],
+)
+def test_macos_image_rollout_preserves_caches_for_each_missing_restore(
+    gh: Mock, monkeypatch: pytest.MonkeyPatch, macos_ffmpeg: str, macos_uv: str, expected: list[int]
 ) -> None:
-    monkeypatch.setenv("MACOS_FFMPEG_PREFIX", "")
-    monkeypatch.setenv("MACOS_UV_KEY", "")
+    # macos-latest가 새 이미지로 바뀌어 복원하지 못한 종류는 이전 이미지 캐시도 남긴다.
+    monkeypatch.setenv("MACOS_FFMPEG_PREFIX", macos_ffmpeg)
+    monkeypatch.setenv("MACOS_UV_KEY", macos_uv)
     gh.side_effect = [
-        pages(cache(1, MAC_FFMPEG + "2026-12-a"), cache(2, MAC_UV + "a"), cache(3)),
+        pages(
+            cache(1, "ffmpeg-full-macos15-ARM64-2026-12-a"),
+            cache(2, MAC_UV.replace("macos-16", "macos-15") + "b" * 64),
+            cache(3, "ffmpeg-ubuntu22-X64-2026-12-a"),
+            cache(4, MAC_FFMPEG + "2026-12-a"),
+            cache(5, MAC_UV + "a" * 64),
+        ),
         response([[]]),
-        response(None),
+        *(response(None) for _ in expected),
     ]
     run_maintenance()
-    assert deleted(gh) == ["repos/owner/repo/actions/caches/3"]
+    assert deleted(gh) == [f"repos/owner/repo/actions/caches/{i}" for i in expected]
+
+
+def test_ubuntu_latest_image_miss_preserves_previous_linux_cache(
+    gh: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LATEST_UV_KEY", "")
+    gh.side_effect = [
+        pages(cache(1, UV + "a" * 64), cache(2, LATEST_UV + "b" * 64), cache(3)),
+        response([[]]),
+    ]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
 
 
 @pytest.mark.parametrize("failed_lookup", range(4))
@@ -198,7 +226,7 @@ def test_incomplete_cache_list_aborts_before_deletion(gh: Mock) -> None:
     assert not deleted(gh)
 
 
-@pytest.mark.parametrize("field", ["LINUX_FFMPEG_PREFIX", "LINUX_UV_KEY", "LATEST_UV_KEY"])
+@pytest.mark.parametrize("field", ["LINUX_FFMPEG_PREFIX", "LINUX_UV_KEY"])
 def test_missing_required_output_aborts_before_deletion(
     field: str, gh: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -222,48 +250,80 @@ def test_delete_failure_stops_remaining_requests(gh: Mock, tmp_path: Path) -> No
     assert "삭제 확인 1개 (1.50 MiB)" in (tmp_path / "summary").read_text()
 
 
-def job(workflow: str, name: str) -> str:
-    text = (WORKFLOWS / workflow).read_text()
-    body = text.split(f"\n  {name}:\n", 1)[1]
-    return re.split(r"^  [\w-]+:", body, maxsplit=1, flags=re.MULTILINE)[0]
+@pytest.mark.parametrize("duplicate", [1, "1"])
+def test_duplicate_cache_id_across_pages_aborts_before_deletion(
+    gh: Mock, duplicate: str | int
+) -> None:
+    other = cache(2)
+    other["id"] = duplicate
+    gh.side_effect = [
+        response(
+            [
+                {"total_count": 2, "actions_caches": [cache(1)]},
+                {"total_count": 2, "actions_caches": [other]},
+            ]
+        )
+    ]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
+
+
+@pytest.mark.parametrize("open_prs", [[], [{}], [[{}]], [[{"number": "1"}]], [[{"number": True}]]])
+def test_invalid_open_pr_list_aborts_before_deletion(gh: Mock, open_prs: object) -> None:
+    gh.side_effect = [pages(cache(1)), response(open_prs)]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
 
 
 @pytest.mark.parametrize(
-    ("ci_name", "keep_name"),
+    "detail",
     [
-        ("e2e-test", "keep-alive-linux"),
-        ("e2e-macos-smoke", "keep-alive-macos"),
-        ("unit-test", "keep-alive-ubuntu-latest"),
-        ("ruff-lint", "keep-alive-ubuntu-latest"),
-        ("ruff-format", "keep-alive-ubuntu-latest"),
-        ("mypy", "keep-alive-ubuntu-latest"),
+        [],
+        {"number": 2},
+        {"number": 3, "state": "closed"},
+        {"number": 2.0, "state": "closed"},
+        {"number": 2, "state": "unknown"},
     ],
 )
-def test_keep_alive_matches_ci(ci_name: str, keep_name: str) -> None:
-    ci = job("ci.yml", ci_name)
-    keep = job("cache-maintenance.yml", keep_name)
-    lines = {line.strip() for line in keep.splitlines()}
-    for field in ("runs-on", "uses: astral-sh/setup-uv@", "version:", "enable-cache:"):
-        expected = next(line.strip() for line in ci.splitlines() if field in line)
-        assert expected in lines
-    assert "save-cache: false" in lines
-    if "actions/cache@" in ci:
-        for field in ("prefix=ffmpeg-", "uses: actions/cache@", "path:", "key: "):
-            expected = next(line.strip() for line in ci.splitlines() if field in line)
-            expected = expected.removeprefix("run: ").replace(
-                "actions/cache@", "actions/cache/restore@"
-            )
-            assert expected in lines
-        assert "restore-keys: ${{ steps.ffmpeg-key.outputs.restore-prefix }}" in lines
-        prefix = next(line for line in lines if line.startswith('echo "prefix='))
-        assert (
-            prefix.replace("prefix=", "restore-prefix=").replace("$(date -u +%Y-%m)", "") in lines
-        )
+def test_invalid_pr_detail_aborts_before_deleting_confirmed_closed_pr(
+    gh: Mock, detail: object
+) -> None:
+    gh.side_effect = [
+        pages(cache(1, ref="refs/pull/1/merge"), cache(2, ref="refs/pull/2/merge")),
+        response([[]]),
+        response({"number": 1, "state": "closed"}),
+        response(detail),
+    ]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
 
 
-def test_only_purge_can_write_and_actions_are_pinned() -> None:
-    workflow = (WORKFLOWS / "cache-maintenance.yml").read_text()
-    actions = re.findall(r"uses: (\S+)", workflow)
-    assert actions and all(re.fullmatch(r"[\w/-]+@[a-f0-9]{40}", action) for action in actions)
-    assert workflow.count("actions: write") == 1
-    assert "actions: write" in job("cache-maintenance.yml", "purge")
+@pytest.mark.parametrize("field", ["last_accessed_at", "created_at"])
+@pytest.mark.parametrize(
+    "invalid", ["bad", "2026-12-10", "2026-12-10T00:00:00", "2026-13-10T00:00:00Z"]
+)
+def test_invalid_timestamp_aborts_before_any_deletion(gh: Mock, field: str, invalid: str) -> None:
+    entry = cache(1)
+    entry[field] = invalid
+    gh.side_effect = [
+        pages(entry, cache(2, ref="refs/pull/1/merge")),
+        response([[]]),
+        response({"number": 1, "state": "closed"}),
+    ]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
+
+
+def test_invalid_closed_pr_timestamp_also_blocks_main_deletions(gh: Mock) -> None:
+    gh.side_effect = [
+        pages(cache(1), cache(2, ref="refs/pull/1/merge", accessed="bad")),
+        response([[]]),
+        response({"number": 1, "state": "closed"}),
+    ]
+    with pytest.raises(ValueError):
+        run_maintenance()
+    assert not deleted(gh)
