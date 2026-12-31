@@ -101,15 +101,10 @@ def test_restore_permissions_and_action_pins() -> None:
                 assert step["with"]["persist-credentials"] is False
 
 
-def test_purge_requires_linux_success_and_no_cancellation_on_main() -> None:
+def test_purge_waits_for_restores_but_runs_after_failure_on_main_unless_cancelled() -> None:
     purge = workflow("cache-maintenance.yml")["jobs"]["purge"]
     assert set(purge["needs"]) == set(RESTORES)
-    assert purge["if"] == (
-        "${{ !cancelled() && github.ref == 'refs/heads/main' "
-        "&& needs.keep-alive-linux.result == 'success' "
-        "&& needs.keep-alive-ubuntu-latest.result == 'success' "
-        "&& needs.keep-alive-macos.result != 'cancelled' }}"
-    )
+    assert purge["if"] == "${{ !cancelled() && github.ref == 'refs/heads/main' }}"
     assert purge["timeout-minutes"] == 5
 
 

@@ -165,12 +165,9 @@ jobs:
           fi
 
   purge:
+    # main 캐시의 접근 시각을 먼저 갱신하되 복원에 실패해도 종료된 PR 캐시는 정리한다.
     needs: [keep-alive-linux, keep-alive-ubuntu-latest, keep-alive-macos]
-    if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/main'
-      && needs.keep-alive-linux.result == 'success'
-      && needs.keep-alive-ubuntu-latest.result == 'success'
-      && needs.keep-alive-macos.result != 'cancelled' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
