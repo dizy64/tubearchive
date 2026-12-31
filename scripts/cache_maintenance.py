@@ -1,10 +1,10 @@
-"""CI에서 복원한 캐시의 접두사와 PR 상태를 기준으로 GitHub Actions 캐시를 정리한다."""
+"""종료가 확인된 PR의 GitHub Actions 캐시만 정리한다."""
 
+import argparse
 import json
 import os
 import re
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import TypedDict
 
@@ -12,9 +12,6 @@ from typing import TypedDict
 class Cache(TypedDict):
     id: int
     ref: str
-    key: str
-    last_accessed_at: str
-    created_at: str
     size_in_bytes: int
 
 
@@ -27,14 +24,33 @@ def gh_api(endpoint: str, *options: str) -> str:
 
 def list_caches() -> list[Cache]:
     pages = json.loads(gh_api("actions/caches?per_page=100", "--paginate", "--slurp"))
-    caches: list[Cache] = [cache for page in pages for cache in page["actions_caches"]]
-    # 조회 중 페이지가 밀려 최신 항목이 빠졌을 수 있는 경우 정리하지 않는다.
-    if (
-        not pages
-        or any(page["total_count"] != len(caches) for page in pages)
-        or any(type(cache["id"]) is not int or cache["id"] <= 0 for cache in caches)
-        or len({cache["id"] for cache in caches}) != len(caches)
-    ):
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("전체 캐시 목록을 확인할 수 없습니다.")
+
+    caches: list[Cache] = []
+    for page in pages:
+        if (
+            not isinstance(page, dict)
+            or type(page.get("total_count")) is not int
+            or not isinstance(page.get("actions_caches"), list)
+        ):
+            raise ValueError("캐시 목록 형식을 확인할 수 없습니다.")
+        caches.extend(page["actions_caches"])
+
+    for cache in caches:
+        if (
+            not isinstance(cache, dict)
+            or type(cache.get("id")) is not int
+            or cache["id"] <= 0
+            or not isinstance(cache.get("ref"), str)
+            or type(cache.get("size_in_bytes")) is not int
+            or cache["size_in_bytes"] < 0
+        ):
+            raise ValueError("캐시 정보를 확인할 수 없습니다.")
+
+    # 조회 중 페이지가 밀려 항목이 빠지거나 중복된 경우 정리하지 않는다.
+    ids = {cache["id"] for cache in caches}
+    if len(ids) != len(caches) or any(page["total_count"] != len(caches) for page in pages):
         raise ValueError("전체 캐시 목록을 확인할 수 없습니다.")
     return caches
 
@@ -71,71 +87,25 @@ def closed_pr_refs(caches: list[Cache]) -> set[str]:
     return closed
 
 
-def uv_prefix(key: str) -> str:
-    # setup-uv는 실행 환경별 접두사 뒤에 의존성 파일의 SHA-256을 붙인다.
-    match = re.fullmatch(r"(setup-uv-.+-)[0-9a-f]{64}", key)
-    if not match:
-        raise ValueError("setup-uv 캐시 키 형식을 확인할 수 없습니다.")
-    return match[1]
-
-
-def parse_timestamp(value: str) -> datetime:
-    # fromisoformat은 날짜만 있거나 시간대가 빠진 값도 받아들인다.
-    if not isinstance(value, str) or not re.fullmatch(
-        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)", value
-    ):
-        raise ValueError("캐시 시각 형식을 확인할 수 없습니다.")
-    return datetime.fromisoformat(value)
-
-
-def recency(cache: Cache) -> tuple[datetime, datetime, int]:
-    return (
-        parse_timestamp(cache["last_accessed_at"]),
-        parse_timestamp(cache["created_at"]),
-        cache["id"],
-    )
-
-
-def obsolete_main_ids(caches: list[Cache]) -> set[int]:
-    linux_ffmpeg = os.environ["LINUX_FFMPEG_PREFIX"]
-    macos_ffmpeg = os.environ["MACOS_FFMPEG_PREFIX"]
-    macos_uv = os.environ["MACOS_UV_KEY"]
-    if not linux_ffmpeg.startswith("ffmpeg-"):
-        raise ValueError("Linux FFmpeg 캐시 접두사가 없습니다.")
-    restored_uv_keys = [os.environ["LINUX_UV_KEY"], os.environ["LATEST_UV_KEY"]]
-    if macos_uv:
-        restored_uv_keys.append(macos_uv)
-    prefixes = [linux_ffmpeg, *(uv_prefix(key) for key in restored_uv_keys)]
-    if macos_ffmpeg:
-        prefixes.append(macos_ffmpeg)
-
-    seen = set()
-    obsolete = set()
-    for cache in sorted(caches, key=recency, reverse=True):
-        key = cache["key"]
-        if cache["ref"] != "refs/heads/main" or not key.startswith(("ffmpeg-", "setup-uv-")):
-            continue
-        # macOS 잡은 실패해도 정리를 진행하므로 출력이 없는 종류는 다음 실행까지 보존한다.
-        if (not macos_ffmpeg and key.startswith("ffmpeg-full-")) or (
-            not macos_uv and key.startswith("setup-uv-") and "-apple-darwin-" in key
-        ):
-            continue
-        prefix = next((p for p in prefixes if key.startswith(p)), None)
-        # 이전 uv.lock을 쓰는 CI가 뒤늦게 접근해도 이번에 복원한 키는 남긴다.
-        if prefix is not None and prefix not in seen:
-            seen.add(prefix)
-        elif key not in restored_uv_keys:
-            obsolete.add(cache["id"])
-    return obsolete
-
-
 def main() -> None:
-    summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="삭제 대상 수와 용량만 표시")
+    args = parser.parse_args()
+
     caches = list_caches()
     closed = closed_pr_refs(caches)
-    obsolete = obsolete_main_ids(caches)
-    targets = [cache for cache in caches if cache["ref"] in closed or cache["id"] in obsolete]
+    targets = [cache for cache in caches if cache["ref"] in closed]
     total_bytes = sum(cache["size_in_bytes"] for cache in caches)
+    if args.dry_run:
+        target_bytes = sum(cache["size_in_bytes"] for cache in targets)
+        print(
+            f"전체 {len(caches)}개 ({total_bytes / 2**20:.2f} MiB), "
+            f"종료된 PR {len(closed)}건, "
+            f"삭제 대상 {len(targets)}개 ({target_bytes / 2**20:.2f} MiB)"
+        )
+        return
+
+    summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
     deleted_count = deleted_bytes = 0
     with summary.open("a", encoding="utf-8") as report:
         print("### CI 캐시 정리", file=report)

@@ -1,6 +1,5 @@
 """CI의 캐시 사용 단계와 유지보수 워크플로의 복원·정리 조건을 대조한다."""
 
-import ast
 import re
 import subprocess
 from itertools import pairwise
@@ -76,6 +75,16 @@ def workflow(name: str) -> dict[str, Any]:
     return parsed
 
 
+def test_restore_schedule_and_job_guards() -> None:
+    maintenance = workflow("cache-maintenance.yml")
+    assert maintenance["on"]["schedule"] == [{"cron": "17 3 */3 * *"}]
+    for name in RESTORES:
+        job = maintenance["jobs"][name]
+        assert job["if"] == "${{ github.ref == 'refs/heads/main' }}"
+        assert job["timeout-minutes"] == 10
+        assert "outputs" not in job
+
+
 def test_restore_permissions_and_action_pins() -> None:
     jobs = workflow("cache-maintenance.yml")["jobs"]
     for name, job in jobs.items():
@@ -92,24 +101,29 @@ def test_restore_permissions_and_action_pins() -> None:
                 assert step["with"]["persist-credentials"] is False
 
 
-def test_purge_dependencies_and_script_inputs() -> None:
-    jobs = workflow("cache-maintenance.yml")["jobs"]
-    purge = jobs["purge"]
-    assert set(purge["needs"]) == jobs.keys() - {"purge"}
+def test_purge_requires_linux_success_and_no_cancellation_on_main() -> None:
+    purge = workflow("cache-maintenance.yml")["jobs"]["purge"]
+    assert set(purge["needs"]) == set(RESTORES)
+    assert purge["if"] == (
+        "${{ !cancelled() && github.ref == 'refs/heads/main' "
+        "&& needs.keep-alive-linux.result == 'success' "
+        "&& needs.keep-alive-ubuntu-latest.result == 'success' "
+        "&& needs.keep-alive-macos.result != 'cancelled' }}"
+    )
+    assert purge["timeout-minutes"] == 5
 
-    script = "scripts/cache_maintenance.py"
-    (cleanup,) = [step for step in purge["steps"] if script in step.get("run", "")]
-    tree = ast.parse((WORKFLOWS.parents[1] / script).read_text())
-    inputs = {
-        node.slice.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Subscript)
-        and ast.unparse(node.value) == "os.environ"
-        and isinstance(node.slice, ast.Constant)
+
+def test_purge_only_runs_checkout_and_cleanup_with_token() -> None:
+    purge = workflow("cache-maintenance.yml")["jobs"]["purge"]
+    assert purge["permissions"] == {
+        "contents": "read",
+        "actions": "write",
+        "pull-requests": "read",
     }
-    # GitHub가 기본 변수를 제공하고 gh가 토큰을 직접 읽는다.
-    provided = {"GITHUB_REPOSITORY", "GITHUB_STEP_SUMMARY"}
-    assert cleanup["env"].keys() == (inputs - provided) | {"GH_TOKEN"}
+    checkout, cleanup = purge["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert cleanup["run"] == "python3 -I scripts/cache_maintenance.py"
+    assert cleanup["env"] == {"GH_TOKEN": "${{ github.token }}"}
 
 
 def test_every_ci_cache_job_has_a_restore_job() -> None:
@@ -163,14 +177,18 @@ def test_restore_actions_match_ci(ci_name: str, restore_name: str) -> None:
 
 @pytest.mark.parametrize(
     ("name", "missing"),
-    [(name, outcome) for name in RESTORES for outcome in (None, "uv")]
+    [(name, outcome) for name in RESTORES for outcome in (None, "uv", "uv-key")]
     + [(LINUX, "ffmpeg"), (MACOS, "ffmpeg")],
 )
 def test_restore_summary_and_failure(name: str, missing: str | None, tmp_path: Path) -> None:
     verify = workflow("cache-maintenance.yml")["jobs"][name]["steps"][-1]
     report = tmp_path / "summary"
     uv_hit = "false" if missing == "uv" else "true"
-    env = {"GITHUB_STEP_SUMMARY": str(report), "UV_HIT": uv_hit, "UV_KEY": "setup-uv-example"}
+    env = {
+        "GITHUB_STEP_SUMMARY": str(report),
+        "UV_HIT": uv_hit,
+        "UV_KEY": "" if missing == "uv-key" else "setup-uv-example",
+    }
     expected = {
         "UV_HIT": "${{ steps.uv.outputs.cache-hit || 'false' }}",
         "UV_KEY": "${{ steps.uv.outputs.cache-key }}",
