@@ -102,15 +102,12 @@ def obsolete_main_ids(caches: list[Cache]) -> set[int]:
     macos_uv = os.environ["MACOS_UV_KEY"]
     if not linux_ffmpeg.startswith("ffmpeg-"):
         raise ValueError("Linux FFmpeg 캐시 접두사가 없습니다.")
-    prefixes = [
-        linux_ffmpeg,
-        uv_prefix(os.environ["LINUX_UV_KEY"]),
-        uv_prefix(os.environ["LATEST_UV_KEY"]),
-    ]
+    restored_uv_keys = [os.environ["LINUX_UV_KEY"], os.environ["LATEST_UV_KEY"]]
+    if macos_uv:
+        restored_uv_keys.append(macos_uv)
+    prefixes = [linux_ffmpeg, *(uv_prefix(key) for key in restored_uv_keys)]
     if macos_ffmpeg:
         prefixes.append(macos_ffmpeg)
-    if macos_uv:
-        prefixes.append(uv_prefix(macos_uv))
 
     seen = set()
     obsolete = set()
@@ -124,10 +121,11 @@ def obsolete_main_ids(caches: list[Cache]) -> set[int]:
         ):
             continue
         prefix = next((p for p in prefixes if key.startswith(p)), None)
-        if prefix is None or prefix in seen:
-            obsolete.add(cache["id"])
-        else:
+        # 이전 uv.lock을 쓰는 CI가 뒤늦게 접근해도 이번에 복원한 키는 남긴다.
+        if prefix is not None and prefix not in seen:
             seen.add(prefix)
+        elif key not in restored_uv_keys:
+            obsolete.add(cache["id"])
     return obsolete
 
 

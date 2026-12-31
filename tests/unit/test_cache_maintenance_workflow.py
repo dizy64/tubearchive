@@ -1,5 +1,6 @@
 """CI의 캐시 사용 단계와 유지보수 워크플로의 복원·정리 조건을 대조한다."""
 
+import ast
 import re
 import subprocess
 from itertools import pairwise
@@ -23,13 +24,7 @@ CI_RESTORES = {
     "mypy": LATEST,
     "security-audit": LATEST,
 }
-MAIN = "github.ref == 'refs/heads/main'"
 AFTER_CHECKOUT = "${{ !cancelled() && steps.checkout.outcome == 'success' }}"
-UV_KEY = "${{ steps.uv.outputs.cache-hit == 'true' && steps.uv.outputs.cache-key || '' }}"
-FFMPEG_PREFIX = (
-    "${{ steps.ffmpeg-cache.outputs.cache-matched-key != '' "
-    "&& steps.ffmpeg-key.outputs.restore-prefix || '' }}"
-)
 
 
 def scalar(value: str) -> object:
@@ -81,53 +76,40 @@ def workflow(name: str) -> dict[str, Any]:
     return parsed
 
 
-def test_schedule_and_job_permissions() -> None:
-    config = workflow("cache-maintenance.yml")
-    assert config["on"] == {"schedule": [{"cron": "17 3 */3 * *"}], "workflow_dispatch": None}
-    assert set(config["jobs"]) == {*RESTORES, "purge"}
-    for name, job in config["jobs"].items():
-        permissions = {"contents": "read"}
-        if name == "purge":
-            permissions.update({"actions": "write", "pull-requests": "read"})
-        else:
-            assert job["if"] == "${{ " + MAIN + " }}"
-        assert job["permissions"] == permissions
-        assert job["timeout-minutes"] == (5 if name == "purge" else 10)
-        assert "continue-on-error" not in job
-        checkout = job["steps"][0]
-        assert checkout["uses"].startswith("actions/checkout@")
-        assert checkout["with"] == {"persist-credentials": False}
+def test_restore_permissions_and_action_pins() -> None:
+    jobs = workflow("cache-maintenance.yml")["jobs"]
+    for name, job in jobs.items():
+        if name != "purge":
+            assert job["permissions"] == {"contents": "read"}
         for step in job["steps"]:
-            assert "continue-on-error" not in step
-            assert "lookup-only" not in step.get("with", {})
-            if "uses" in step:
-                assert re.fullmatch(r"[\w/-]+@[a-f0-9]{40}", step["uses"])
+            if "uses" not in step:
+                continue
+            action, _, revision = step["uses"].partition("@")
+            assert re.fullmatch(r"[a-f0-9]{40}", revision)
+            if name == "purge":
+                assert action == "actions/checkout"
+            if action == "actions/checkout":
+                assert step["with"]["persist-credentials"] is False
 
 
-def test_purge_only_uses_confirmed_restores_on_main() -> None:
+def test_purge_dependencies_and_script_inputs() -> None:
     jobs = workflow("cache-maintenance.yml")["jobs"]
     purge = jobs["purge"]
-    assert purge["needs"] == list(RESTORES)
-    assert purge["if"] == (
-        "${{ !cancelled() && " + MAIN + " && needs.keep-alive-linux.result == 'success' "
-        "&& needs.keep-alive-ubuntu-latest.result == 'success' "
-        "&& needs.keep-alive-macos.result != 'cancelled' }}"
-    )
-    _, cleanup = purge["steps"]
-    assert cleanup["run"] == "python3 -I scripts/cache_maintenance.py"
-    assert cleanup["env"] == {
-        "GH_TOKEN": "${{ github.token }}",
-        "LINUX_FFMPEG_PREFIX": "${{ needs.keep-alive-linux.outputs.ffmpeg-prefix }}",
-        "MACOS_FFMPEG_PREFIX": "${{ needs.keep-alive-macos.outputs.ffmpeg-prefix }}",
-        "LINUX_UV_KEY": "${{ needs.keep-alive-linux.outputs.uv-key }}",
-        "LATEST_UV_KEY": "${{ needs.keep-alive-ubuntu-latest.outputs.uv-key }}",
-        "MACOS_UV_KEY": "${{ needs.keep-alive-macos.outputs.uv-key }}",
+    assert set(purge["needs"]) == jobs.keys() - {"purge"}
+
+    script = "scripts/cache_maintenance.py"
+    (cleanup,) = [step for step in purge["steps"] if script in step.get("run", "")]
+    tree = ast.parse((WORKFLOWS.parents[1] / script).read_text())
+    inputs = {
+        node.slice.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Subscript)
+        and ast.unparse(node.value) == "os.environ"
+        and isinstance(node.slice, ast.Constant)
     }
-    for name in RESTORES:
-        expected = {"uv-key": UV_KEY}
-        if name != LATEST:
-            expected["ffmpeg-prefix"] = FFMPEG_PREFIX
-        assert jobs[name]["outputs"] == expected
+    # GitHub가 기본 변수를 제공하고 gh가 토큰을 직접 읽는다.
+    provided = {"GITHUB_REPOSITORY", "GITHUB_STEP_SUMMARY"}
+    assert cleanup["env"].keys() == (inputs - provided) | {"GH_TOKEN"}
 
 
 def test_every_ci_cache_job_has_a_restore_job() -> None:

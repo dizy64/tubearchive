@@ -121,6 +121,21 @@ def test_keep_most_recent_access_even_after_rollback(gh: Mock) -> None:
     assert deleted(gh) == ["repos/owner/repo/actions/caches/2"]
 
 
+@pytest.mark.parametrize("prefix", [UV, LATEST_UV, MAC_UV])
+def test_keep_restored_uv_key_when_older_lock_is_accessed_later(gh: Mock, prefix: str) -> None:
+    gh.side_effect = [
+        pages(
+            cache(1, prefix + "a" * 64),
+            cache(2, prefix + "b" * 64, accessed="2026-12-10T00:00:01Z"),
+            cache(3, prefix + "c" * 64, accessed="2026-12-09T00:00:00Z"),
+        ),
+        response([[]]),
+        response(None),
+    ]
+    run_maintenance()
+    assert deleted(gh) == ["repos/owner/repo/actions/caches/3"]
+
+
 def test_break_access_ties_by_creation_then_id(gh: Mock) -> None:
     gh.side_effect = [
         pages(
