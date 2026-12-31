@@ -1,0 +1,166 @@
+name: CI cache maintenance
+
+on:
+  schedule:
+    - cron: '17 3 */5 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: cache-maintenance
+  cancel-in-progress: false
+
+jobs:
+  keep-alive-linux:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      ffmpeg-prefix: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+      uv-key: ${{ steps.uv.outputs.cache-key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        run: |
+          : "${ImageOS:?}" "${RUNNER_ARCH:?}"
+          echo "prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+          echo "restore-prefix=ffmpeg-$ImageOS-$RUNNER_ARCH-" >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-linux-ffmpeg.sh') }}
+          restore-keys: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과
+        if: ${{ !cancelled() }}
+        env:
+          FFMPEG_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit || 'false' }}
+          FFMPEG_KEY: ${{ steps.ffmpeg-cache.outputs.cache-matched-key }}
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### ubuntu-24.04'
+            printf -- '- FFmpeg cache-hit=%s, cache-matched-key=`%s`\n' "$FFMPEG_HIT" "${FFMPEG_KEY:--}"
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  keep-alive-ubuntu-latest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      uv-key: ${{ steps.uv.outputs.cache-key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과
+        if: ${{ !cancelled() }}
+        env:
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### ubuntu-latest'
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  keep-alive-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      ffmpeg-prefix: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+      uv-key: ${{ steps.uv.outputs.cache-key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: FFmpeg 캐시 키 준비
+        id: ffmpeg-key
+        run: |
+          : "${ImageOS:?}" "${RUNNER_ARCH:?}"
+          echo "prefix=ffmpeg-full-$ImageOS-$RUNNER_ARCH-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+          echo "restore-prefix=ffmpeg-full-$ImageOS-$RUNNER_ARCH-" >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg 캐시 복원
+        id: ffmpeg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg-bundle
+          key: ${{ steps.ffmpeg-key.outputs.prefix }}-${{ hashFiles('scripts/bundle-macos-ffmpeg.sh') }}
+          restore-keys: ${{ steps.ffmpeg-key.outputs.restore-prefix }}
+
+      - name: uv 캐시 복원
+        if: ${{ !cancelled() }}
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: true
+          save-cache: false
+
+      - name: 복원 결과
+        if: ${{ !cancelled() }}
+        env:
+          FFMPEG_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit || 'false' }}
+          FFMPEG_KEY: ${{ steps.ffmpeg-cache.outputs.cache-matched-key }}
+          UV_HIT: ${{ steps.uv.outputs.cache-hit || 'false' }}
+          UV_KEY: ${{ steps.uv.outputs.cache-key }}
+        run: |
+          {
+            echo '### macos-latest'
+            printf -- '- FFmpeg cache-hit=%s, cache-matched-key=`%s`\n' "$FFMPEG_HIT" "${FFMPEG_KEY:--}"
+            printf -- '- uv cache-hit=%s, cache-key=`%s`\n' "$UV_HIT" "$UV_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  purge:
+    needs: [keep-alive-linux, keep-alive-ubuntu-latest, keep-alive-macos]
+    if: ${{ !cancelled() && needs.keep-alive-linux.result == 'success' && needs.keep-alive-ubuntu-latest.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: 종료된 PR과 이전 세대 main 캐시 정리
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX_FFMPEG_PREFIX: ${{ needs.keep-alive-linux.outputs.ffmpeg-prefix }}
+          MACOS_FFMPEG_PREFIX: ${{ needs.keep-alive-macos.outputs.ffmpeg-prefix }}
+          LINUX_UV_KEY: ${{ needs.keep-alive-linux.outputs.uv-key }}
+          LATEST_UV_KEY: ${{ needs.keep-alive-ubuntu-latest.outputs.uv-key }}
+          MACOS_UV_KEY: ${{ needs.keep-alive-macos.outputs.uv-key }}
+        run: python3 -I scripts/cache_maintenance.py
